@@ -22,7 +22,9 @@ const h = vi.hoisted(() => ({
   clearAll: vi.fn(),
   clearSessionFiles: vi.fn(),
   deps: [] as any[],
-  wakeEnsureAwake: vi.fn(async () => ({ ok: true })),
+  wakeEnsureAwake: vi.fn(async (_name: string, _options?: { manual?: boolean }) => ({ ok: true })),
+  disposition: vi.fn((_name: string) => "running" as string),
+  inspectorDeps: [] as any[],
   wakeIntercept: vi.fn(() => false),
   wakeOnMemberEvent: vi.fn(),
   wakeClearAll: vi.fn(),
@@ -50,7 +52,7 @@ vi.mock("./process/idle-release", () => ({
 
 vi.mock("./process/member-sleep", () => ({
   createMemberSleepRegistry: () => ({
-    disposition: () => "running",
+    disposition: (name: string) => h.disposition(name),
     isReleased: () => false,
     stampIdle: () => {},
     clearIdle: () => {},
@@ -80,6 +82,13 @@ vi.mock("./process/member-process", () => ({
   hasSessionFiles: () => false,
 }));
 
+vi.mock("./ui/member-inspector", () => ({
+  openMemberInspector: (_ctx: any, deps: any) => {
+    h.inspectorDeps.push(deps);
+    return { isOpen: () => true, close: vi.fn(), markDirty: vi.fn(), onMemberEvent: vi.fn() };
+  },
+}));
+
 vi.mock("./ui/team-mode-editor", () => ({
   isBashModeText: () => false,
   TeamModeEditor: class {
@@ -103,6 +112,10 @@ describe("idle-release wiring (阶段 1)", () => {
     h.clearAll.mockClear();
     h.clearSessionFiles.mockClear();
     h.wakeClearAll.mockClear();
+    h.wakeEnsureAwake.mockClear();
+    h.disposition.mockReset();
+    h.disposition.mockReturnValue("running");
+    h.inspectorDeps.length = 0;
     h.wakeDeps.length = 0;
     h.deps.length = 0;
     delete process.env.TEAM_ROLE;
@@ -250,6 +263,41 @@ describe("idle-release wiring (阶段 1)", () => {
     handler("session_shutdown")({ type: "session_shutdown", reason: "reload" });
 
     expect(h.wakeClearAll).toHaveBeenCalled();
+  });
+
+  it("工具层适配器透传 {manual:true}（M1 回归：两端各自测了、中间不能漏传）", async () => {
+    const ctx = createMockContext();
+    handler("session_start")({ type: "session_start", reason: "new" }, ctx);
+    await command("dynamic", ctx);
+
+    // 成员处于休眠 → start_member 走人工唤醒分支
+    h.disposition.mockReturnValue("released");
+    const startMember = pi.registerTool.mock.calls
+      .map(([def]: any[]) => def)
+      .find((def: any) => def.name === "start_member");
+    expect(startMember).toBeDefined();
+
+    const result = await startMember.execute("call-1", { name: "coder" });
+
+    // 适配器必须把第二个参数原样交给服务；丢掉它 → 耗尽后 start_member 又被守卫拒绝
+    expect(h.wakeEnsureAwake).toHaveBeenCalledWith("coder", { manual: true });
+    expect(result.content[0].text).toContain("已唤醒");
+  });
+
+  it("浮窗适配器同样透传 options（不成为第二处漏点）", async () => {
+    const ctx = createMockContext();
+    handler("session_start")({ type: "session_start", reason: "new" }, ctx);
+    await command("dynamic", ctx);
+
+    // 触发 alt+t 打开浮窗 → 捕获 index 传入的 deps
+    const shortcut = pi.registerShortcut.mock.calls.find(
+      ([key]: any[]) => key === "alt+t"
+    )![1];
+    await shortcut.handler(ctx);
+    expect(h.inspectorDeps).toHaveLength(1);
+
+    await h.inspectorDeps[0].ensureAwake("coder", { manual: true });
+    expect(h.wakeEnsureAwake).toHaveBeenCalledWith("coder", { manual: true });
   });
 
   it("团队改名清空缓存的成员会话文件路径（搬目录后旧路径失效）", async () => {

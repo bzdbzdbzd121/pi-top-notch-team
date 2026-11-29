@@ -293,8 +293,10 @@ export default function (pi: ExtensionAPI) {
         isCompacting: (name) => overviewStore?.isCompacting(name) ?? false,
         // 阶段 2：浮窗直发到休眠成员 → 先唤醒再发送；控制命令对休眠成员 no-op。
         isReleased: (name) => sleepRegistry.isReleased(name, teamCtx.getHandle(name)),
-        ensureAwake: (name) =>
-          memberWakeService?.ensureAwake(name) ??
+        // 与工具层适配器同形态：透传 options（浮窗当前只传 name，但不得成为
+        // 第二处「两端各自测了、中间漏传」的漏点）。
+        ensureAwake: (name: string, options?: { manual?: boolean }) =>
+          memberWakeService?.ensureAwake(name, options) ??
           Promise.resolve({ ok: false, reason: "wake-unavailable", message: "唤醒服务未就绪" }),
       });
     },
@@ -708,8 +710,10 @@ export default function (pi: ExtensionAPI) {
     getHandle: (name: string) => teamCtx.getHandle(name),
     // 阶段 2（休眠语义）：三态判定的唯一来源 + 显式目标的屏障前唤醒。
     getSleepDisposition: (name: string) => sleepRegistry.disposition(name, teamCtx.getHandle(name)),
-    ensureAwake: (name: string) =>
-      memberWakeService?.ensureAwake(name) ??
+    // 透传 options（M1）：start_member 依赖 {manual:true} 跳过「自动唤醒已暂停」，
+    // 适配器丢掉第二个参数会让耗尽后的人工恢复重新被守卫拦住。
+    ensureAwake: (name: string, options?: { manual?: boolean }) =>
+      memberWakeService?.ensureAwake(name, options) ??
       Promise.resolve({ ok: false, reason: "wake-unavailable", message: "唤醒服务未就绪" }),
     onMemberStarted: (name: string) => {
       sleepRegistry.clearReleased(name);
