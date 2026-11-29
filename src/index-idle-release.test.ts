@@ -22,6 +22,23 @@ const h = vi.hoisted(() => ({
   clearAll: vi.fn(),
   clearSessionFiles: vi.fn(),
   deps: [] as any[],
+  wakeEnsureAwake: vi.fn(async () => ({ ok: true })),
+  wakeIntercept: vi.fn(() => false),
+  wakeOnMemberEvent: vi.fn(),
+  wakeClearAll: vi.fn(),
+  wakeDeps: [] as any[],
+}));
+
+vi.mock("./process/member-wake", () => ({
+  createMemberWakeService: (deps: any) => {
+    h.wakeDeps.push(deps);
+    return {
+      ensureAwake: h.wakeEnsureAwake,
+      interceptDispatch: h.wakeIntercept,
+      onMemberEvent: h.wakeOnMemberEvent,
+      clearAll: h.wakeClearAll,
+    };
+  },
 }));
 
 vi.mock("./process/idle-release", () => ({
@@ -85,6 +102,8 @@ describe("idle-release wiring (阶段 1)", () => {
     h.runOnce.mockClear();
     h.clearAll.mockClear();
     h.clearSessionFiles.mockClear();
+    h.wakeClearAll.mockClear();
+    h.wakeDeps.length = 0;
     h.deps.length = 0;
     delete process.env.TEAM_ROLE;
     root = mkdtempSync(join(tmpdir(), "idle-release-wiring-"));
@@ -139,15 +158,17 @@ describe("idle-release wiring (阶段 1)", () => {
     expect(typeof deps.probe).toBe("function");
   });
 
-  it("生产接线不绕过阶段闸门：未注入 resolveSettings，YAML 开启也不释放", () => {
+  it("阶段 2：手动开启即生效（默认仍关闭），生产接线不带测试后门", () => {
     const deps = h.deps[0];
+    // 测试专用解析注入已随闸门打开移除；生产只走真实 resolver。
     expect(deps.resolveSettings).toBeUndefined();
     expect(
       resolveIdleRelease({
         ...structuredClone(DEFAULT_SETTINGS),
         idleRelease: { enabled: true, idleMinutes: 1 },
       }).enabled
-    ).toBe(false);
+    ).toBe(true);
+    expect(resolveIdleRelease(structuredClone(DEFAULT_SETTINGS)).enabled).toBe(false);
   });
 
   it("会话开始启动扫描器，并先清掉上一会话的休眠登记", async () => {
@@ -185,6 +206,50 @@ describe("idle-release wiring (阶段 1)", () => {
     handler("session_shutdown")({ type: "session_shutdown", reason: "reload" });
 
     expect(h.stop).toHaveBeenCalled();
+  });
+
+  it("唤醒服务注入：配置重建/创建入口/探测/清单/通知/结算/重放 全部接线", () => {
+    expect(h.wakeDeps).toHaveLength(1);
+    const deps = h.wakeDeps[0];
+    for (const key of [
+      "getSession",
+      "registry",
+      "getHandle",
+      "memberOpsStates",
+      "buildConfig",
+      "createMember",
+      "queryState",
+      "syncManifestStarted",
+      "notifyTl",
+      "cancelWait",
+      "redispatch",
+    ]) {
+      expect(deps[key], `missing wake dep: ${key}`).toBeDefined();
+    }
+    // 重放必须把 to 改写成具体接收者（广播原样重放会再广播给所有人）
+    expect(typeof deps.redispatch).toBe("function");
+  });
+
+  it("会话开始与结束都会中止在飞唤醒（epoch guard），/team stop 也走同一路径", async () => {
+    const ctx = createMockContext();
+    handler("session_start")({ type: "session_start", reason: "new" }, ctx);
+    await command("dynamic", ctx);
+    expect(h.wakeClearAll).toHaveBeenCalled();
+
+    h.wakeClearAll.mockClear();
+    await command("stop", ctx);
+    expect(h.wakeClearAll).toHaveBeenCalled();
+  });
+
+  it("session_shutdown 同样中止在飞唤醒", async () => {
+    const ctx = createMockContext();
+    handler("session_start")({ type: "session_start", reason: "new" }, ctx);
+    await command("dynamic", ctx);
+    h.wakeClearAll.mockClear();
+
+    handler("session_shutdown")({ type: "session_shutdown", reason: "reload" });
+
+    expect(h.wakeClearAll).toHaveBeenCalled();
   });
 
   it("团队改名清空缓存的成员会话文件路径（搬目录后旧路径失效）", async () => {

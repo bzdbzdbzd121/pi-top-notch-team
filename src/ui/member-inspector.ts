@@ -69,6 +69,13 @@ export interface MemberInspectorDeps {
   getTimelineInfo?: (name: string) => TimelineInfo;
   /** Team-wide last activity for the frozen-window anchor (P1 store query). */
   getLastActivityAt?: () => number | undefined;
+  /**
+   * 休眠视角（阶段 2）：休眠成员直发时先唤醒再发送；控制命令对休眠成员 no-op。
+   * Absent = 旧的「未运行，无法发送」行为。
+   */
+  isReleased?: (name: string) => boolean;
+  /** 唤醒（单飞，与派发路径同一服务）。Absent = 无法从浮窗唤醒。 */
+  ensureAwake?: (name: string) => Promise<{ ok: boolean; reason?: string; message?: string }>;
 }
 
 /** Handle exposed to index.ts for event-hook + lifecycle integration. */
@@ -1068,27 +1075,101 @@ export class MemberInspectorComponent {
       return;
     }
 
+    const isSlash = text.startsWith("/");
+    const payload = isSlash ? text : `${USER_DIRECT_PREFIX}\n${text}`;
+
+    // ── 休眠成员：先唤醒再发送（阶段 2，方案 §4.11 交互点 8）──
+    // 不静默丢弃用户输入，也不让用户误以为已送达：明确提示正在唤醒。
+    if (this.deps.isReleased?.(tab.name)) {
+      this.state.notice = `⏳ 成员 "${tab.label}" 处于休眠，正在唤醒…`;
+      this.state.closeInput();
+      this.requestRenderSafe(true);
+      void this.wakeAndSend(tab, payload, mode);
+      return;
+    }
+
     const opState = this.deps.memberOpsStates.get(tab.name);
-    const handle = this.deps.getHandle(tab.name);
-    if (!handle || opState === "stopped" || opState === "crashed") {
+    if (!this.deps.getHandle(tab.name) || opState === "stopped" || opState === "crashed") {
       this.state.notice = `✗ 成员 "${tab.label}" 未运行，无法发送`;
       this.state.closeInput();
       this.requestRenderSafe(true);
       return;
     }
 
-    const isSlash = text.startsWith("/");
-    const payload = isSlash ? text : `${USER_DIRECT_PREFIX}\n${text}`;
+    this.deliverInput(tab, payload, mode, opState);
+    this.state.closeInput();
+    // The member's subsequent activity events will mark the tab dirty
+    this.requestRenderSafe(true);
+  }
 
+  /**
+   * 唤醒后发送（浮窗直发到休眠成员）。唤醒失败给出可读原因；
+   * 唤醒成功后按唤醒后的状态走同一条发送逻辑。
+   */
+  private async wakeAndSend(
+    tab: InspectorTab,
+    payload: string,
+    mode: "auto" | "steer"
+  ): Promise<void> {
+    const ensureAwake = this.deps.ensureAwake;
+    if (!ensureAwake) {
+      this.state.notice = `✗ 成员 "${tab.label}" 处于休眠，当前未接线唤醒能力`;
+      this.requestRenderSafe(true);
+      return;
+    }
     try {
-      const busy = opState === "working" || opState === "compacting";
+      const outcome = await ensureAwake(tab.name);
+      if (!outcome.ok) {
+        this.state.notice = `✗ 唤醒失败：${outcome.message ?? outcome.reason ?? "未知原因"}`;
+        this.requestRenderSafe(true);
+        return;
+      }
+      this.deliverInput(
+        tab,
+        payload,
+        mode,
+        this.deps.memberOpsStates.get(tab.name)
+      );
+    } catch (err) {
+      this.state.notice = `✗ 唤醒失败：${err instanceof Error ? err.message : String(err)}`;
+    }
+    this.requestRenderSafe(true);
+  }
+
+  /**
+   * 实际发送（输入框直发）。空闲成员发送前标记 working（与通道派发一致），
+   * 失败回滚——否则释放扫描会把刚收到用户输入的成员当成空闲并立刻休眠。
+   */
+  private deliverInput(
+    tab: InspectorTab,
+    payload: string,
+    mode: "auto" | "steer",
+    opState: MemberOperationalState | undefined
+  ): void {
+    const handle = this.deps.getHandle(tab.name);
+    if (!handle) {
+      this.state.notice = `✗ 成员 "${tab.label}" 未运行，无法发送`;
+      return;
+    }
+    const busy = opState === "working" || opState === "compacting";
+    try {
       if (busy) {
         handle.sendCommand({
           type: mode === "steer" ? "steer" : "follow_up",
           message: payload,
         });
       } else {
-        handle.sendCommand({ type: "prompt", message: payload });
+        const previous = opState ?? "idle";
+        this.deps.memberOpsStates.set(tab.name, "working");
+        try {
+          handle.sendCommand({ type: "prompt", message: payload });
+        } catch (err) {
+          // 只回滚自己写入的值：发送期间进程退出事件可能已写入真实状态。
+          if (this.deps.memberOpsStates.get(tab.name) === "working") {
+            this.deps.memberOpsStates.set(tab.name, previous);
+          }
+          throw err;
+        }
       }
       this.state.notice =
         opState === "compacting"
@@ -1101,16 +1182,18 @@ export class MemberInspectorComponent {
     } catch (err) {
       this.state.notice = `✗ 发送失败：${err instanceof Error ? err.message : String(err)}`;
     }
-
-    this.state.closeInput();
-    // The member's subsequent activity events will mark the tab dirty
-    this.requestRenderSafe(true);
   }
 
   /** Send a control command (abort / compact) to the active member. */
   private sendControl(type: "abort" | "compact"): void {
     const tab = this.state.activeTab;
     if (!tab) return;
+    // 休眠成员没有可中断/压缩的回合：no-op + 明确提示（方案 §4.11 交互点 9）。
+    if (this.deps.isReleased?.(tab.name)) {
+      this.state.notice = `成员 "${tab.label}" 处于休眠（进程已释放），无需执行 ${type}；派发任务会自动唤醒`;
+      this.requestRenderSafe(true);
+      return;
+    }
     const opState = this.deps.memberOpsStates.get(tab.name);
     const handle = this.deps.getHandle(tab.name);
     if (!handle || opState === "stopped" || opState === "crashed") {

@@ -1,8 +1,5 @@
 import type { TeamSettings } from "../settings/settings";
-import {
-  resolveIdleRelease,
-  type ResolvedIdleRelease,
-} from "../settings/resolve-idle-release";
+import { resolveIdleRelease } from "../settings/resolve-idle-release";
 import type { MemberOperationalState } from "../session/context";
 import type { MemberProcessHandle, StopOutcome } from "./member-process";
 import type { RuntimeProbe } from "./member-session";
@@ -14,10 +11,8 @@ export type { ReleaseOutcome } from "./member-sleep";
  * 闲置成员自动释放（方案 §3.1 / §3.2 / §5 阶段 1）。
  *
  * 职责：判断「这个成员现在可以安全释放」并安全地把它停掉。
- * 阶段 1 只做释放地基——不接派发唤醒（阶段 2），且 resolver 的阶段闸门
- * `IDLE_RELEASE_AVAILABLE = false` 使**任何配置都不生效**（默认 `enabled=false`
- * 只是默认值，不是闸门），因此用户侧不可感知（方案 §5 阶段 1）。
- * 测试通过注入 `resolveSettings` 打开闸门以验证算法本身；生产接线不得注入。
+ * 阶段闸门 `IDLE_RELEASE_AVAILABLE`（resolver）在阶段 1 为 false、阶段 2 接入
+ * 唤醒后改为 true；默认 `enabled=false` 让升级行为零变化，手动开启即完整可用（方案 §5 阶段 2）。
  *
  * 两条硬纪律：
  *  1. **失败方向一律「不释放」**。任何一条件无法确认（探测失败、依赖未接线、
@@ -42,11 +37,6 @@ export interface IdleReleaseDeps {
   pollMs?: number;
   getSession: () => IdleReleaseSession;
   getSettings: () => TeamSettings;
-  /**
-   * 设置解析入口（默认 resolveIdleRelease，带阶段闸门 IDLE_RELEASE_AVAILABLE）。
-   * 注入点只用于测试验证释放算法本身——生产不得传（否则闸门被绕过）。
-   */
-  resolveSettings?: (settings: TeamSettings) => ResolvedIdleRelease;
   getHandle: (name: string) => MemberProcessHandle | undefined;
   memberOpsStates: Map<string, MemberOperationalState>;
   lastPendingCorrId: Map<string, string>;
@@ -89,6 +79,16 @@ export interface IdleReleaseService {
   stop(): void;
   /** 立即扫描一轮（测试与手动入口）。 */
   runOnce(now?: number): Promise<IdleScanResult>;
+  /**
+   * 事件驱动的空闲计时（前置修正，阶段 2）：
+   *  - `agent_end` → 从此刻重新计时空闲（回合真的结束了）；
+   *  - 其它任何成员事件（agent_start / tool / message / compaction / 进程事件）
+   *    → 清零。
+   * 为什么必须事件驱动：只靠 60s 扫描盖章时，「空闲超阈值 → 短任务 → 下一次扫描」
+   * 之间若没有扫描，旧起点不会被清，扫描会立刻把刚干完活的成员释放掉。
+   * 扫描时的盖章保留为兜底（成员启动后从不产生事件也能计时）。
+   */
+  onMemberEvent(name: string, event: any): void;
 }
 
 /** 退出码 0（正常收尾）或 143（128+SIGTERM 的 shell 约定）视为正常退出。 */
@@ -285,7 +285,7 @@ export function createIdleReleaseService(deps: IdleReleaseDeps): IdleReleaseServ
       // 设置读取异常 → 本轮不释放（与 resolver 同方向：结束进程需要确定性）。
       return result;
     }
-    const resolved = (deps.resolveSettings ?? resolveIdleRelease)(settings);
+    const resolved = resolveIdleRelease(settings);
     if (!resolved.enabled) return result;
 
     let session: IdleReleaseSession;
@@ -402,6 +402,16 @@ export function createIdleReleaseService(deps: IdleReleaseDeps): IdleReleaseServ
       if (!timerHandle) return;
       timerApi.clearInterval(timerHandle);
       timerHandle = null;
+    },
+
+    onMemberEvent(name: string, event: any) {
+      if (!event || typeof event !== "object") return;
+      const now = deps.now?.() ?? Date.now();
+      if (event.type === "agent_end") {
+        deps.registry.stampIdle(name, now);
+        return;
+      }
+      deps.registry.clearIdle(name);
     },
 
     async runOnce(nowOverride?: number) {

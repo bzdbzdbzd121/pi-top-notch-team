@@ -30,13 +30,13 @@ describe("resolveIdleRelease", () => {
     expect(resolveIdleRelease(settings).enabled).toBe(false);
   });
 
-  it("阶段闸门关闭（默认）：即使 YAML 开启也不生效（唤醒尚不存在）", () => {
-    expect(IDLE_RELEASE_AVAILABLE).toBe(false);
+  it("阶段闸门（阶段 2 起开启）：默认反映用户意图；显式 false 仍能拦住（机制保留）", () => {
+    expect(IDLE_RELEASE_AVAILABLE).toBe(true);
     const enabledByYaml = makeSettings({ idleRelease: { enabled: true, idleMinutes: 30 } });
-    // 默认可用性参数 = IDLE_RELEASE_AVAILABLE = false → 不释放
-    expect(resolveIdleRelease(enabledByYaml).enabled).toBe(false);
-    // 显式传入可用性（仅测试/阶段 2 使用）才反映用户意图
-    expect(resolveIdleRelease(enabledByYaml, true).enabled).toBe(true);
+    // 阶段 2：手动开启即生效（默认值仍关闭，升级零行为变化）
+    expect(resolveIdleRelease(enabledByYaml).enabled).toBe(true);
+    // 闸门机制本身没被删除：显式 false 时无论配置如何都不释放
+    expect(resolveIdleRelease(enabledByYaml, false).enabled).toBe(false);
   });
 
   it("显式 enabled: true → 开启；false → 关闭（闸门打开时）", () => {
@@ -124,9 +124,12 @@ describe("describeIdleReleaseSetting", () => {
     ).toBe("关闭");
   });
 
-  it("阶段闸门关闭时即便 YAML 开启也显示「关闭」（这个构建确实不释放）", () => {
+  it("闸门被显式关闭时即便 YAML 开启也显示「关闭」（这个构建确实不释放）", () => {
     expect(
-      describeIdleReleaseSetting(makeSettings({ idleRelease: { enabled: true, idleMinutes: 45 } }))
+      describeIdleReleaseSetting(
+        makeSettings({ idleRelease: { enabled: true, idleMinutes: 45 } }),
+        false
+      )
     ).toBe("关闭");
   });
 });

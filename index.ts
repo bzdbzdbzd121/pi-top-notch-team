@@ -31,7 +31,9 @@ import { createProcessManager } from "./src/process/manager";
 import type { MemberProcessHandle, MemberProcessConfig } from "./src/process/member-process";
 import { createMemberSleepRegistry } from "./src/process/member-sleep";
 import { createIdleReleaseService } from "./src/process/idle-release";
+import { createMemberWakeService, type MemberWakeService } from "./src/process/member-wake";
 import { queryMemberRuntimeState } from "./src/process/member-session";
+import type { DispatchSleepGate } from "./src/channel/event-handler";
 import { createTeamStatusWidget } from "./src/ui/team-status-widget";
 import { createEditModeWidget } from "./src/ui/edit-mode-widget";
 import { createCreateModeWidget } from "./src/ui/create-mode-widget";
@@ -289,6 +291,11 @@ export default function (pi: ExtensionAPI) {
         getTimelineInfo: (name) => overviewStore?.getTimelineInfo(name) ?? { truncated: false, turns: [] },
         getLastActivityAt: () => overviewStore?.getLastActivityAt(),
         isCompacting: (name) => overviewStore?.isCompacting(name) ?? false,
+        // 阶段 2：浮窗直发到休眠成员 → 先唤醒再发送；控制命令对休眠成员 no-op。
+        isReleased: (name) => sleepRegistry.isReleased(name, teamCtx.getHandle(name)),
+        ensureAwake: (name) =>
+          memberWakeService?.ensureAwake(name) ??
+          Promise.resolve({ ok: false, reason: "wake-unavailable", message: "唤醒服务未就绪" }),
       });
     },
   });
@@ -350,6 +357,31 @@ export default function (pi: ExtensionAPI) {
     }
   };
 
+  // ── 休眠登记表（阶段 1/2）：纯状态；唤醒服务与释放扫描器共用 ────────────
+  // outbox 溢出（>100 条待发消息）时给 TL 一条提示：静默丢旧消息等于静默丢任务。
+  const sleepRegistry = createMemberSleepRegistry({
+    onOutboxOverflow: (name, dropped) => {
+      try {
+        pi.sendMessage({
+          customType: "team-route",
+          content:
+            `⚠️ 成员 "${name}" 的待发消息已超过上限，最旧的一条被丢弃（来自 ${dropped.message.from}）。` +
+            `唤醒可能持续失败，请检查该成员状态。`,
+          display: true,
+        });
+      } catch {
+        /* fail-open */
+      }
+    },
+  });
+  // 唤醒服务晚于 message channel 创建（它需要 router 做重放），因此发送层通过
+  // 这个晚绑定适配器拿拦截能力：会话开始前恒返回 false（旧行为）。
+  let memberWakeService: MemberWakeService | null = null;
+  const sleepGate: DispatchSleepGate = {
+    interceptDispatch: (receiver, message) =>
+      memberWakeService?.interceptDispatch(receiver, message) ?? false,
+  };
+
   // ── Message channel: queue → router (extracted to src/setup/message-channel.ts) ──
   const { router, messageQueue, responseWaiter, autoCompact, coalescer, tlWaitGate } = createMessageChannel({
     pi,
@@ -366,6 +398,8 @@ export default function (pi: ExtensionAPI) {
     // P2 (peer-messaging 强制层): per-route 即时生效（与 getCoalescing 同构）。
     // resolvePeerMessaging 内部 fail-open（异常/缺省 → allowed），resolver 不会 throw。
     getPeerMessagingAllowed: () => resolvePeerMessaging(getEffectiveSettings()) === "allowed",
+    // 阶段 2：休眠接收者 → 待发队列 + 后台唤醒（广播/互发/合并包/压缩补发全覆盖）。
+    sleep: sleepGate,
   });
 
   teamCtx.router = router;
@@ -374,10 +408,8 @@ export default function (pi: ExtensionAPI) {
   teamCtx.memberOperationalStates = memberOpsStates;
 
   // ── 闲置成员自动释放（阶段 1：释放地基；默认关闭、不接唤醒）──────────
-  // 休眠登记表（纯状态）+ 释放扫描器。阶段 1 只提供「能安全释放」的地基：
-  // idleRelease.enabled 默认 false，扫描器随会话启动（定时器空转、零副作用），
-  // 因此会话中开启开关后下一次扫描即生效；唤醒在阶段 2 接入。
-  const sleepRegistry = createMemberSleepRegistry();
+  // 释放扫描器（阶段 1/2）：idleRelease.enabled 默认 false（升级零行为变化），
+  // 扫描器随会话启动（定时器空转、零副作用），会话中开启后下一次扫描即生效。
   const idleReleaseService = createIdleReleaseService({
     getSession: () => {
       const session = getSessionState();
@@ -414,6 +446,8 @@ export default function (pi: ExtensionAPI) {
   teamCtx.lastPendingCorrId = lastPendingCorrId;
   teamCtx.onTeardownStart = () => {
     idleReleaseService.stop();
+    // 唤醒服务先中止（epoch++）：在飞唤醒在下一个 await 边界发现后立即停掉迟到进程。
+    memberWakeService?.clearAll();
     sleepRegistry.clearAll();
     lastPendingCorrId.clear();
   };
@@ -476,6 +510,18 @@ export default function (pi: ExtensionAPI) {
       } catch {
         /* isolate */
       }
+      // 事件驱动的空闲计时（阶段 2 前置修正）：agent_end 重新盖章，其它事件清零。
+      try {
+        idleReleaseService.onMemberEvent(memberName, event);
+      } catch {
+        /* isolate */
+      }
+      // 唤醒生命周期：process_exit/process_error 时结算待发消息（静默，避免双通知）。
+      try {
+        memberWakeService?.onMemberEvent(memberName, event);
+      } catch {
+        /* isolate */
+      }
     },
   };
 
@@ -508,6 +554,53 @@ export default function (pi: ExtensionAPI) {
     };
     return handle;
   };
+
+  // ── 唤醒服务（阶段 2）────────────────────────────────────────────────
+  // 单飞唤醒：重建配置（当前名册/设置）→ 新句柄（与 start_member 同一创建入口）
+  // → 乐观 working → 启动（20s 预算）→ get_state 就绪/续接校验 → 清休眠标记 +
+  // 待发队列 FIFO 重放。会话身份在 createTrackedMember 的 isCurrent 里也有一层。
+  memberWakeService = createMemberWakeService({
+    getSession: () => {
+      const session = getSessionState();
+      return { active: session.active, sessionId: session.sessionId ?? undefined };
+    },
+    registry: sleepRegistry,
+    getHandle: (name) => teamCtx.getHandle(name),
+    memberOpsStates,
+    buildConfig: (name, resumeSessionFile) => {
+      const config = buildMemberConfig(name, getSessionState(), {
+        tlCurrentModel,
+        tlThinkingLevel,
+        lookupSupportedThinkingLevels,
+        settings: getEffectiveSettings(),
+      });
+      return config
+        ? { ...config, ...(resumeSessionFile ? { resumeSessionFile } : {}) }
+        : null;
+    },
+    createMember: (config) => {
+      const handle = createTrackedMember(config);
+      teamCtx.setHandle(config.name, handle);
+      return handle;
+    },
+    queryState: (handle) => queryMemberRuntimeState(handle, 5000),
+    syncManifestStarted: (name, pid) => syncActiveManifest({ startedMember: { name, pid } }),
+    notifyTl: (text) => {
+      try {
+        pi.sendMessage({ customType: "team-route", content: text, display: true });
+      } catch {
+        /* fail-open */
+      }
+    },
+    cancelWait: (name, corrId, reason) => {
+      if (!corrId) return;
+      responseWaiter.resolveIfWaiting(corrId, name, reason);
+      // 值比较：同成员更新过的 corrId 不得被误删（与等待收尾一致）。
+      if (lastPendingCorrId.get(name) === corrId) lastPendingCorrId.delete(name);
+    },
+    redispatch: (receiver, message) => router.route({ ...message, to: receiver }),
+    onWoken: () => teamStatusWidget?.refresh(),
+  });
 
   // ── TL current model tracking (for /team setting "follow" mode) ──────
   // Updated on session_start and model_select so buildMemberConfig can pass
@@ -613,6 +706,19 @@ export default function (pi: ExtensionAPI) {
     // P2：start_member 附注三态（跟随 TL）需要 TL 当前思考级别快照
     getTlThinkingLevel: () => tlThinkingLevel,
     getHandle: (name: string) => teamCtx.getHandle(name),
+    // 阶段 2（休眠语义）：三态判定的唯一来源 + 显式目标的屏障前唤醒。
+    getSleepDisposition: (name: string) => sleepRegistry.disposition(name, teamCtx.getHandle(name)),
+    ensureAwake: (name: string) =>
+      memberWakeService?.ensureAwake(name) ??
+      Promise.resolve({ ok: false, reason: "wake-unavailable", message: "唤醒服务未就绪" }),
+    onMemberStarted: (name: string) => {
+      sleepRegistry.clearReleased(name);
+      sleepRegistry.noteWakeSuccess(name);
+    },
+    onMemberStopped: (name: string) => {
+      sleepRegistry.clearReleased(name);
+    },
+    getSleepReleasedAt: (name: string) => sleepRegistry.releasedAt(name),
   };
 
   // ── Session-only tools: register on-demand, never at extension load ──
@@ -1133,6 +1239,7 @@ export default function (pi: ExtensionAPI) {
     // 闲置释放生命周期：先清上一会话的残留（休眠登记 + corrId），再启动扫描器。
     // 顺序确保上一会话的残留不参与本会话（/team resume 也走这里）。
     lastPendingCorrId.clear();
+    memberWakeService?.clearAll();
     sleepRegistry.clearAll();
     idleReleaseService.start();
 
@@ -1193,6 +1300,7 @@ export default function (pi: ExtensionAPI) {
     // 闲置释放：停扫描器 + 清登记（teardown 已在开头做过一次；这里兼顾
     // session_shutdown 与陈旧会话清理两条不走 teardown 的路径）。
     idleReleaseService.stop();
+    memberWakeService?.clearAll();
     sleepRegistry.clearAll();
     lastPendingCorrId.clear();
 

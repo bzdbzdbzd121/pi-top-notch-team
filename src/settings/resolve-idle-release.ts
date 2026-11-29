@@ -15,12 +15,13 @@ import type { TeamSettings } from "./settings";
  */
 
 /**
- * 阶段闸门（阶段 1/2 必修）：唤醒尚不存在，释放出去的成员无法被派发重新拉起，
- * 而用户提示会承诺「派发任务时自动唤醒」。所以**即使 settings.yaml 手写
- * `idleRelease.enabled: true`（或临时快照里是开启）也不生效**——默认值只是默认，
- * 不是闸门。阶段 2 接入唤醒后把这里改成 true（一处改动）。
+ * 阶段闸门：阶段 1 为 false（唤醒尚不存在，释放出去的成员无法被派发重新拉起）；
+ * 阶段 2 接入唤醒后改为 true —— 手动开启（settings.yaml / 临时设置）即完整可用，
+ * 默认值仍是关闭（`DEFAULT_IDLE_RELEASE_ENABLED = false`，升级零行为变化；阶段 3
+ * 才改默认值）。保留这个常量而不是直接删闸门：它是「唤醒能力是否就绪」的单一
+ * 事实来源，未来若出现同类分阶段能力可复用同一模式。
  */
-export const IDLE_RELEASE_AVAILABLE = false;
+export const IDLE_RELEASE_AVAILABLE = true;
 
 /** 默认阈值（分钟）。方案建议 30 分钟：避开多轮派发节奏、MCP 索引重建与提示缓存窗口。 */
 export const DEFAULT_IDLE_RELEASE_MINUTES = 30;

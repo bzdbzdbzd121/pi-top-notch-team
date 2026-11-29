@@ -38,7 +38,10 @@ export interface ReleaseOutcome {
 /** 一次唤醒的结果（阶段 2 消费；阶段 1 只由登记表承载单飞语义）。 */
 export interface WakeOutcome {
   ok: boolean;
+  /** 机器可读原因码（工具层/诊断分流用）。 */
   reason?: string;
+  /** 给人看的一行原因（工具结果与通知文案用；reason 的补充，不替代）。 */
+  message?: string;
   alreadyRunning?: boolean;
   resume?: "session" | "continue" | "fresh";
   /** 已唤醒但续接校验不一致（如实告知，不算失败）。 */

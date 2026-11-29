@@ -85,6 +85,12 @@ export interface EventHandlerDeps {
    * behavior in legacy minimal setups).
    */
   coalescer?: MessageCoalescer;
+  /**
+   * 休眠拦截（阶段 2）：压缩结束后补发的积压消息同样走发送层——目标是休眠
+   * 成员时进待发队列并唤醒（结构上罕见：释放前置条件要求压缩积压为空）。
+   * Absent = 旧行为。
+   */
+  sleep?: DispatchSleepGate;
 }
 
 // ── Dedup helpers ───────────────────────────────────────────
@@ -726,6 +732,15 @@ function drainCoalescerOnProcessExit(memberName: string, deps: EventHandlerDeps)
  * the compaction_end flush path (createMemberEventHandler). Both dispatch
  * channel prompts to member handles with identical semantics.
  */
+/**
+ * 休眠/唤醒期的发送层拦截（阶段 2，方案 §4.6）：由 member-wake 服务实现。
+ * 返回 true = 消息已被接管（进入待发队列 + 后台唤醒），调用方立即返回；
+ * 返回 false = 交给原有派发路径（含「未运行」拒绝文案）。
+ */
+export interface DispatchSleepGate {
+  interceptDispatch(receiver: string, message: TeamMessage): boolean;
+}
+
 export interface PromptDispatchDeps {
   pi: ExtensionAPI;
   memberOpsStates: Map<string, MemberOperationalState>;
@@ -738,6 +753,12 @@ export interface PromptDispatchDeps {
    * package (核对退回 1). Absent = plain per-message notification.
    */
   coalescer?: MessageCoalescer;
+  /**
+   * 休眠拦截（阶段 2）：休眠/释放中/唤醒中的成员 → 入 outbox + 后台唤醒。
+   * 必须在 `isHandleDefinitelyNotRunning` 早退之前判定（否则会被当成
+   * 「已停止」直接通知未送达）。缺省 = 旧行为。
+   */
+  sleep?: DispatchSleepGate;
 }
 
 /** Build the channel prompt text for a TeamMessage. */
@@ -800,6 +821,10 @@ export function dispatchPromptToMember(
   memberName: string,
   msg: TeamMessage
 ): void {
+  // 休眠拦截（阶段 2）：入 outbox + 后台唤醒后，用**原始信封**重放
+  // （不会多加一层 `[消息通道 - 来自 …]` 前缀）。放在这里而不是
+  // dispatchPromptTextToMember 里，是因为文本重放无法还原信封。
+  if (deps.sleep?.interceptDispatch(memberName, msg)) return;
   dispatchPromptTextToMember(deps, memberName, buildPromptMessage(msg));
 }
 
@@ -816,6 +841,13 @@ export function dispatchPromptTextToMember(
 ): void {
   const handle = deps.memberHandles.get(memberName);
   if (!handle) return;
+
+  // 说明（阶段 2）：休眠拦截放在 dispatchPromptToMember（有原始信封可重放）与
+  // dispatchWithAutoCompact（入口第一行）两处，不放这里——本函数只有裸文本，
+  // 重放会不得不重新套 `[消息通道 - 来自 …]` 前缀，破坏 P2 回执等自带锚点的文案。
+  // 覆盖性：经 dispatchPromptToMember 的调用已在上一层拦截；本函数的其余调用方
+  // 只有「成员互发被拦截」的回执，其目标是消息的**发送者**（必然在运行），
+  // 结构上不可能是休眠成员。万一真的撞上，下面的「未运行」分支会响亮通知 TL。
 
   // ② 派发前检查（阶段 5，方案 §3.5.2）：真正发送前就明确知道句柄未在运行
   // → 不写乐观的「工作中」标记，通知未送达 + 标记等待失败 + 直接返回。
@@ -885,6 +917,7 @@ function toPromptDispatchDeps(deps: CompactionCloseDeps): PromptDispatchDeps | n
     lastPendingCorrId: deps.lastPendingCorrId,
     responseWaiter: deps.responseWaiter,
     coalescer: deps.coalescer,
+    sleep: deps.sleep,
   };
 }
 
@@ -898,6 +931,8 @@ interface CompactionCloseDeps {
   autoCompact?: AutoCompactRuntime;
   /** Forwarded to PromptDispatchDeps for merged-package failure annotations (核对退回 1). */
   coalescer?: MessageCoalescer;
+  /** Forwarded to PromptDispatchDeps: 休眠拦截（阶段 2，压缩补发兜底）。 */
+  sleep?: DispatchSleepGate;
 }
 
 /**
@@ -972,6 +1007,8 @@ export interface SendToMemberDeps {
    * defaults (enabled: true, 5 条 / 4000 字符).
    */
   getCoalescing?: () => ResolvedMessageCoalescing;
+  /** 休眠拦截（阶段 2）：见 DispatchSleepGate。缺省 = 旧行为。 */
+  sleep?: DispatchSleepGate;
 }
 
 export function createSendToMember(
@@ -998,6 +1035,7 @@ export function createSendToMember(
     pi,
     memberOpsStates,
     memberHandles,
+    sleep: deps.sleep,
     lastPendingCorrId: deps.lastPendingCorrId,
     responseWaiter: deps.responseWaiter,
     coalescer,
@@ -1250,6 +1288,10 @@ export function createSendToMember(
    * compaction pending queue as a single message (整体派发).
    */
   function dispatchWithAutoCompact(memberName: string, msg: TeamMessage): void {
+    // 休眠拦截（阶段 2，方案 B.1）：必须是第一行——先于「未运行」早退，也先于
+    // 自动压缩检查（对休眠成员查 stats 没有意义，而且失败通知会说假话）。
+    if (deps.sleep?.interceptDispatch(memberName, msg)) return;
+
     const handle = memberHandles.get(memberName);
     if (!handle) return; // entry point already checked; defensive
 

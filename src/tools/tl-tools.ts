@@ -20,6 +20,7 @@ import { getSessionState } from "../session/state";
 import { syncActiveManifest } from "../session/manifest";
 import { detectDuplicateStart, type DuplicateStartBlock } from "../setup/member-lifecycle";
 import { isHandleDefinitelyNotRunning } from "../channel/event-handler";
+import type { MemberDisposition, WakeOutcome } from "../process/member-sleep";
 import {
   archiveMemberSessionFiles as archiveMemberSessionFilesImpl,
   formatBytes,
@@ -298,6 +299,25 @@ export interface TlToolsDeps {
    * Absent = no buffering/flush (member→TL messages always nextTurn).
    */
   tlWaitGate?: TlWaitGate;
+  /**
+   * 休眠视角的唯一判定来源（阶段 2，方案 §4.9）：running / released / releasing /
+   * waking / dead。三态语义：运行 → 正常派发；休眠（含释放中/唤醒中）→ 唤醒后
+   * 派发；其它（用户停止/崩溃）→ 维持原有拒绝。Absent = 全部按旧行为。
+   */
+  getSleepDisposition?: (name: string) => MemberDisposition;
+  /**
+   * 唤醒（单飞，tool 层在批屏障前调用）。Absent = 不唤醒（休眠目标按旧行为拒绝）。
+   */
+  ensureAwake?: (name: string) => Promise<WakeOutcome>;
+  /**
+   * 人工启动成功后的休眠登记清理（清休眠标记 + 清零连续唤醒失败计数）。
+   * 含 start_member 的普通启动路径与 /team resume。
+   */
+  onMemberStarted?: (name: string) => void;
+  /** 人工停止后的休眠登记清理（此后派发不再自动唤醒它）。 */
+  onMemberStopped?: (name: string) => void;
+  /** 休眠开始时刻（get_member_log 的「空闲 N 分钟」）。 */
+  getSleepReleasedAt?: (name: string) => number | undefined;
 }
 
 // ── Tool result types ──────────────────────────────
@@ -386,6 +406,54 @@ export function registerTlTools(deps: TlToolsDeps): void {
     ): Promise<ToolResult> {
       // fresh 归一化先于一切（方案 §3.2.1 ①）：后续守卫与分支都只看这个布尔。
       const fresh = normalizeFreshParam(params.fresh);
+
+      // ── 休眠成员：start_member 视为唤醒（阶段 2，方案 §4.12）──
+      // 走与派发唤醒同一套流程（单飞、配置重建、--session 续接、就绪校验），
+      // 不产生第二个进程；成功后休眠标记与连续失败计数都会被清掉。
+      // fresh 例外：它要丢弃旧上下文（归档）→ 交给下面的普通启动路径，
+      // 由成功后的 onMemberStarted 统一清标记。
+      const sleepDisposition = deps.getSleepDisposition?.(params.name);
+      const memberAsleep =
+        sleepDisposition === "released" ||
+        sleepDisposition === "releasing" ||
+        sleepDisposition === "waking";
+      if (memberAsleep && !fresh && deps.ensureAwake) {
+        const wake = await deps.ensureAwake(params.name);
+        if (!wake.ok) {
+          return {
+            details: { wakeFailed: true },
+            content: [
+              {
+                type: "text" as const,
+                text:
+                  `成员 "${params.name}" 唤醒失败：${wake.message ?? wake.reason ?? "未知原因"}。\n` +
+                  `可再次调用 start_member 重试；连续失败会自动停止唤醒，需要时手动重试。`,
+              },
+            ],
+          };
+        }
+        const pid = deps.getHandle?.(params.name)?.getState().pid ?? null;
+        const resumeNote = wake.contextLoss
+          ? "⚠️ 未能续接休眠前的会话（会话文件不匹配或消息条数减少），当前上下文可能不完整。"
+          : wake.resume === "session"
+            ? "已按休眠前的会话文件续接。"
+            : wake.resume === "continue"
+              ? "已尝试续接此前的会话（实际条数以成员为准）。"
+              : "以全新会话启动（此前无可续接历史）。";
+        return {
+          details: { woken: true, pid },
+          content: [
+            {
+              type: "text" as const,
+              text:
+                `成员 "${params.name}" 已唤醒（此前处于休眠，进程已重新拉起${pid ? `，PID: ${pid}` : ""}）。` +
+                `${resumeNote}模型、思考强度与互发策略按当前设置重建。` +
+                `使用 list_members 查看状态，通过消息通道分配任务。`,
+            },
+          ],
+        };
+      }
+
       // ── 重复启动守卫（阶段 1，方案 §3.1）──
       // 第一步读句柄状态，命中就返回提示且零副作用：buildMemberConfig 才会
       // mkdir 会话目录，不写名册、不触发阶段切换，因此守卫必须在它之前。
@@ -467,6 +535,8 @@ export function registerTlTools(deps: TlToolsDeps): void {
         // Persist started member + pid into the session manifest (/team resume
         // restarts exactly this set and uses pids for orphan cleanup).
         syncActiveManifest({ startedMember: { name: params.name, pid: handle.getState().pid } });
+        // 人工启动成功 = 唤醒成功：清休眠标记与连续失败计数（方案 §4.12）。
+        deps.onMemberStarted?.(params.name);
         // Notify the host about phase transition (e.g. dynamic mode design → execution)
         deps.onDynamicPhaseTransition?.();
         const thinkingNote = describeSpawnThinkingAnnotation(
@@ -548,10 +618,20 @@ export function registerTlTools(deps: TlToolsDeps): void {
       required: ["name"],
     },
     async execute(_toolCallId: string, params: { name: string }): Promise<ToolResult> {
+      const sleepDisposition = deps.getSleepDisposition?.(params.name);
+      const memberAsleep =
+        sleepDisposition === "released" ||
+        sleepDisposition === "releasing" ||
+        sleepDisposition === "waking";
       await manager.stop(params.name);
       // Intentional stop: remove from the manifest's started set so a later
       // /team resume does not revive a member the TL deliberately stopped.
       syncActiveManifest({ stoppedMember: params.name });
+      if (memberAsleep) {
+        // 休眠成员确实没在运行 → 视为成功；清休眠标记后派发不再自动唤醒它
+        // （方案 §4.12：用户主动停止的成员不能被「停止」变成「停不住」）。
+        deps.onMemberStopped?.(params.name);
+      }
       // 阶段 4（方案 §3.4.1 #5）：只有该成员确有会话文件时才说「已保留/尝试续接」——
       // 对没有历史的成员说这句话是假话。
       const sessionDir = resolveMemberSessionDir(params.name);
@@ -564,7 +644,9 @@ export function registerTlTools(deps: TlToolsDeps): void {
         content: [
           {
             type: "text" as const,
-            text: `成员 "${params.name}" 已停止。${hint}`,
+            text: memberAsleep
+              ? `成员 "${params.name}" 处于休眠（进程原本已释放），已清除休眠登记：此后派发不会自动唤醒它，需要时请 start_member。${hint}`
+              : `成员 "${params.name}" 已停止。${hint}`,
           },
         ],
       };
@@ -596,9 +678,22 @@ export function registerTlTools(deps: TlToolsDeps): void {
           ],
         };
       }
-      const lines = statuses.map(
-        (s) => `  - ${s.name}: ${s.status}${s.pid ? ` (PID: ${s.pid})` : ""}`
-      );
+      // 休眠词面（阶段 2 验收 10）：休眠是「插件为省内存临时退下、派发会自动
+      // 唤醒」，与用户主动停止（stopped）必须区分——否则 TL 会去调 start_member
+      // 或误判成员故障。措辞明确「无需 start_member」。
+      const lines = statuses.map((s) => {
+        const d = deps.getSleepDisposition?.(s.name);
+        if (d === "released") {
+          return `  - 💤 ${s.name}: 休眠（进程已释放，派发任务时自动唤醒，无需 start_member）`;
+        }
+        if (d === "releasing") {
+          return `  - 💤 ${s.name}: 正在释放（派发任务会自动唤醒）`;
+        }
+        if (d === "waking") {
+          return `  - 💤 ${s.name}: 正在唤醒…`;
+        }
+        return `  - ${s.name}: ${s.status}${s.pid ? ` (PID: ${s.pid})` : ""}`;
+      });
       return {
         details: {},
         content: [
@@ -645,6 +740,32 @@ export function registerTlTools(deps: TlToolsDeps): void {
       params: { name: string; lines?: number; maxContentLength?: number }
     ): Promise<ToolResult> {
       const maxLines = params.lines ?? 3;
+      // 休眠成员不唤醒（方案 §4.12）：为看日志拉起进程成本不划算，会话记录仍在磁盘。
+      const sleepDisposition = deps.getSleepDisposition?.(params.name);
+      if (
+        sleepDisposition === "released" ||
+        sleepDisposition === "releasing" ||
+        sleepDisposition === "waking"
+      ) {
+        const releasedAt = deps.getSleepReleasedAt?.(params.name);
+        const idleMinutes =
+          typeof releasedAt === "number"
+            ? Math.max(0, Math.round((Date.now() - releasedAt) / 60_000))
+            : undefined;
+        const idleNote = idleMinutes !== undefined ? `，空闲约 ${idleMinutes} 分钟` : "";
+        return {
+          details: { sleeping: true },
+          content: [
+            {
+              type: "text" as const,
+              text:
+                `成员 "${params.name}" 处于休眠（进程已释放${idleNote}）。` +
+                `本工具不唤醒它（为看日志拉起进程成本不划算），会话记录完整保留在磁盘上。` +
+                `派发任务会自动唤醒；需要立刻查看内容时可先派发任务，或用成员检视浮窗（alt+t）查看缓存的最近记录。`,
+            },
+          ],
+        };
+      }
       const status = manager.getStatus(params.name);
       if (!status || status.status !== "running") {
         return {
@@ -798,6 +919,8 @@ export function registerTlTools(deps: TlToolsDeps): void {
         getAutoCompact: deps.getAutoCompact,
         getSettings: deps.getSettings,
         getHandle: deps.getHandle,
+        getSleepDisposition: deps.getSleepDisposition,
+        ensureAwake: deps.ensureAwake,
       });
     },
   });
@@ -847,6 +970,18 @@ export function registerTlTools(deps: TlToolsDeps): void {
       // that just finished compacting).
       const finalEntries = Array.from(memberOpsStates.entries());
       const lines = finalEntries.map(([name, state]) => {
+        // 休眠词面（阶段 2）：休眠成员的运行状态是 stopped（物理事实），但对用户
+        // 与 TL 的语义是「可自动唤醒的休眠」，不能显示成「已停止」。
+        const d = deps.getSleepDisposition?.(name);
+        if (d === "released" || d === "releasing" || d === "waking") {
+          const label =
+            d === "released"
+              ? "休眠（进程已释放，派发任务时自动唤醒，无需 start_member）"
+              : d === "releasing"
+                ? "正在释放（派发任务会自动唤醒）"
+                : "正在唤醒…";
+          return `  💤 ${name}: ${label}`;
+        }
         // working 在 list_members 文本输出用 💦（D5 裁决，独立于状态栏——
         // v2.2 起状态栏 working 兜底为 💭，浮窗同步；此处保持 💦 不改）。
         const icon = state === "working" ? "💦"
@@ -989,6 +1124,10 @@ interface SendAndWaitCtx {
   getSettings?: () => TeamSettings;
   /** Resolve a member's process handle (batch barrier compact RPC). */
   getHandle?: (name: string) => MemberProcessHandle | undefined;
+  /** 休眠视角（阶段 2）：显式目标里的休眠成员在屏障前被唤醒。 */
+  getSleepDisposition?: (name: string) => MemberDisposition;
+  /** 唤醒（单飞）。Absent = 不唤醒（按旧行为拒绝）。 */
+  ensureAwake?: (name: string) => Promise<WakeOutcome>;
 }
 
 // ── Batch alignment barrier (phase 3) ──────────────────────
@@ -1680,6 +1819,46 @@ function parseTasks(raw: unknown): ParsedTasks {
  * - 句柄不存在（从未启动）不参与：保持既有「不存在或未启动」语义；
  * - 查询依赖未接线 / 查询抛错 → 不参与（fail-open，旧行为不变）。
  */
+/** 显式目标去重（跳过广播）；用于休眠唤醒与拒绝清单。 */
+function dedupeExplicitTargets(tasks: Array<{ to: string }>): string[] {
+  const seen = new Set<string>();
+  for (const task of tasks) {
+    if (task.to === "all") continue;
+    seen.add(task.to);
+  }
+  return [...seen];
+}
+
+/**
+ * 有上限的并发执行（唤醒最多同时 3 个，方案 §3.3）。结果顺序与输入一致，
+ * 单个任务抛错不影响其它任务（抛错记为 rejected 结果，由调用方决定）。
+ */
+async function runWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  run: (item: T) => Promise<R>
+): Promise<Array<{ item: T; result?: R; error?: unknown }>> {
+  const effectiveLimit = Math.max(1, Math.floor(limit));
+  const results: Array<{ item: T; result?: R; error?: unknown }> = new Array(items.length);
+  let nextIndex = 0;
+  const worker = async (): Promise<void> => {
+    while (true) {
+      const index = nextIndex++;
+      if (index >= items.length) return;
+      const item = items[index];
+      try {
+        results[index] = { item, result: await run(item) };
+      } catch (error) {
+        results[index] = { item, error };
+      }
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(effectiveLimit, items.length) }, () => worker())
+  );
+  return results;
+}
+
 function collectNotRunningTargets(
   tasks: Array<{ to: string }>,
   getHandle?: (name: string) => MemberProcessHandle | undefined
@@ -1782,9 +1961,53 @@ async function sendAndWaitExecute(
     };
   }
 
+  // ── 休眠目标前置唤醒（阶段 2，方案 §4.6 / B.1）──
+  // 顺序不变式：唤醒 → 批压缩屏障 → 注册 corrId → 入队 → 等待。
+  // 唤醒必须在屏障之前：屏障只对 idle 成员查 stats，休眠成员必须先拉起来。
+  // 任何一个唤醒失败 → 整批拒绝、零副作用（不入队、不注册等待），与现有
+  // 「目标未运行就整体拒绝」语义一致。并发上限 3（方案 §3.3）。
+  const explicitSleepTargets = dedupeExplicitTargets(tasks)
+    .filter((name) => {
+      const disposition = ctx.getSleepDisposition?.(name);
+      return disposition === "released" || disposition === "releasing" || disposition === "waking";
+    });
+  if (explicitSleepTargets.length > 0) {
+    if (!ctx.ensureAwake) {
+      // 依赖未接线：维持旧行为（下面的「未运行」校验会给出明确拒绝）。
+    } else {
+      const wakeResults = await runWithConcurrency(explicitSleepTargets, 3, async (name) => {
+        try {
+          return await ctx.ensureAwake!(name);
+        } catch (err) {
+          // 唤醒实现已内部兜底；这里再保一层，绝不让单个成员的异常炸掉整批。
+          return { ok: false, message: err instanceof Error ? err.message : String(err) } as WakeOutcome;
+        }
+      });
+      const failed = wakeResults.filter((r) => !r.result?.ok);
+      if (failed.length > 0) {
+        const lines = failed.map(
+          (r) => `  - "${r.item}"：${r.result?.message ?? r.result?.reason ?? "唤醒失败"}`
+        );
+        return {
+          details: { wakeFailed: failed.map((r) => r.item) },
+          content: [
+            {
+              type: "text" as const,
+              text:
+                `无法派发：目标成员自动唤醒失败。\n${lines.join("\n")}\n` +
+                `本次没有发送任何任务（零副作用）。` +
+                `可先 start_member 手动启动后再派发；连续失败多次的成员会自动停止唤醒。`,
+            },
+          ],
+        };
+      }
+    }
+  }
+
   // ── 派发前目标校验（阶段 5，方案 §3.5.2 ①）──
   // 目标句柄**明确**未在运行 → 立即拒绝，零副作用（不入队、不注册等待、不写状态）。
   // 这是最早的一层：真正的发送层还有一层检查（覆盖广播 / 合并包 flush / 压缩补发）。
+  // 休眠目标已在上面唤醒（成功即 running，不会被这一层误判为「未运行」）。
   const notRunningTargets = collectNotRunningTargets(tasks, ctx.getHandle);
   if (notRunningTargets.length > 0) {
     const quoted = notRunningTargets.map((name) => `"${name}"`).join("、");

@@ -5,7 +5,6 @@ import type { MemberProcessHandle, StopOutcome } from "./member-process";
 import type { RuntimeProbe } from "./member-session";
 import type { MemberOperationalState } from "../session/context";
 import { DEFAULT_SETTINGS, type TeamSettings } from "../settings/settings";
-import { resolveIdleRelease } from "../settings/resolve-idle-release";
 
 const NOW = 1_000_000_000;
 const IDLE_MINUTES = 30;
@@ -91,9 +90,6 @@ function makeHarness(overrides: Partial<IdleReleaseDeps> = {}, idleMs = IDLE_MIN
     now: () => NOW,
     getSession: () => ({ active: true, sessionId: "s1", members: ["coder"] }),
     getSettings: () => enabledSettings(),
-    // 阶段闸门（IDLE_RELEASE_AVAILABLE=false）只保护生产：测试通过解析注入打开，
-    // 以便验证释放算法本身（这与生产闸门互不影响，见下方阶段闸门用例）。
-    resolveSettings: (settings) => resolveIdleRelease(settings, true),
     getHandle: (name) => (name === "coder" ? handle : undefined),
     memberOpsStates: opsStates,
     lastPendingCorrId,
@@ -154,18 +150,6 @@ describe("idle-release — 判定矩阵（任一条件不满足 → 不释放）
     expect(h.probe).not.toHaveBeenCalled();
     expect(h.handle.stop).not.toHaveBeenCalled();
     expect(h.notifyTl).not.toHaveBeenCalled();
-    expect(h.notifyUser).not.toHaveBeenCalled();
-    expect(h.markManifestReleased).not.toHaveBeenCalled();
-  });
-
-  it("阶段闸门：YAML/快照把 enabled 写成 true 也不释放（阶段 1 无唤醒，默认解析被闸门拦住）", async () => {
-    // 不注入 resolveSettings → 生产默认解析（IDLE_RELEASE_AVAILABLE=false）
-    const h = makeHarness({ resolveSettings: undefined });
-    const result = await createIdleReleaseService(h.deps).runOnce(NOW);
-
-    expect(result).toEqual({ released: [], skipped: [] });
-    expect(h.probe).not.toHaveBeenCalled();
-    expect(h.handle.stop).not.toHaveBeenCalled();
     expect(h.notifyUser).not.toHaveBeenCalled();
     expect(h.markManifestReleased).not.toHaveBeenCalled();
   });
@@ -292,6 +276,77 @@ describe("idle-release — 判定矩阵（任一条件不满足 → 不释放）
 function enableOff(): TeamSettings {
   return { ...structuredClone(DEFAULT_SETTINGS), idleRelease: { enabled: false, idleMinutes: 30 } };
 }
+
+describe("idle-release — 事件驱动的空闲计时（阶段 2 前置修正）", () => {
+  const THRESHOLD_MS = IDLE_MINUTES * 60_000;
+
+  it("回归：空闲已超阈值 → 短任务（agent_start…agent_end）→ 下一次扫描不得释放", async () => {
+    const h = makeHarness();
+    // 起点已超阈值（休眠前状态）
+    expect(h.registry.idleSince("coder")).toBe(NOW - THRESHOLD_MS);
+    const service = createIdleReleaseService(h.deps);
+
+    // 短任务发生在两次扫描之间：事件驱动计时必须把它清零并重新盖章
+    service.onMemberEvent("coder", { type: "agent_start" });
+    service.onMemberEvent("coder", { type: "agent_end" });
+
+    const result = await service.runOnce(NOW);
+    expect(result.released).toEqual([]);
+    expect(result.skipped).toEqual([{ name: "coder", reason: "idle-below-threshold" }]);
+    expect(h.handle.stop).not.toHaveBeenCalled();
+  });
+
+  it("只靠扫描盖章的旧行为会释放（负例：事件缺失时由扫描兜底计时）", async () => {
+    // 事件钩子未触发时，扫描仍会把「首次观察到的 idle」盖章为当前时刻；
+    // 这里验证兜底路径存在（否则没有任何事件的最小装配永不计时）。
+    const h = makeHarness();
+    h.registry.clearIdle("coder");
+    const service = createIdleReleaseService(h.deps);
+    const first = await service.runOnce(NOW);
+    expect(first.released).toEqual([]);
+    expect(h.registry.idleSince("coder")).toBe(NOW);
+    // 一个阈值后再扫描 → 可释放（证明扫描兜底会推进计时）
+    const later = await service.runOnce(NOW + THRESHOLD_MS);
+    expect(later.released).toEqual(["coder"]);
+  });
+
+  it("其它成员事件（tool/message/compaction）清零空闲起点", () => {
+    const h = makeHarness();
+    const service = createIdleReleaseService(h.deps);
+    for (const type of [
+      "agent_start",
+      "message_start",
+      "message_end",
+      "tool_execution_start",
+      "tool_execution_end",
+      "compaction_start",
+      "compaction_end",
+      "process_exit",
+      "process_error",
+    ]) {
+      h.registry.stampIdle("coder", NOW - THRESHOLD_MS);
+      service.onMemberEvent("coder", { type });
+      expect(h.registry.idleSince("coder"), type).toBeUndefined();
+    }
+  });
+
+  it("重复 agent_end 不重置已经开始的计时（不把空闲起点往后推）", () => {
+    const h = makeHarness();
+    const service = createIdleReleaseService(h.deps);
+    const before = h.registry.idleSince("coder");
+    service.onMemberEvent("coder", { type: "agent_end" });
+    expect(h.registry.idleSince("coder")).toBe(before);
+  });
+
+  it("空事件/非对象 → no-op（事件流里的噪声不打断计时）", () => {
+    const h = makeHarness();
+    const service = createIdleReleaseService(h.deps);
+    service.onMemberEvent("coder", undefined);
+    service.onMemberEvent("coder", null);
+    service.onMemberEvent("coder", "agent_end");
+    expect(h.registry.idleSince("coder")).toBe(NOW - THRESHOLD_MS);
+  });
+});
 
 describe("idle-release — 权威探测矩阵（任何不确定 → 不释放）", () => {
   it("探测失败（null）→ 跳过，下一轮再试", async () => {
@@ -523,7 +578,6 @@ describe("idle-release — 释放执行与退出确认", () => {
       now: () => now,
       getSession: () => ({ active: true, sessionId: "s1", members: names }),
       getSettings: () => enabledSettings(),
-      resolveSettings: (settings) => resolveIdleRelease(settings, true),
       getHandle: (n) => handles.get(n),
       memberOpsStates: opsStates,
       lastPendingCorrId: new Map(),

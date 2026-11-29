@@ -8,7 +8,11 @@ import type { MessageQueue } from "../channel/message-queue";
 import { createResponseWaiter, extractCorrelationId } from "../channel/response-waiter";
 import type { ResponseWaiter } from "../channel/response-waiter";
 import type { TeamMessage } from "../channel/types";
-import { createSendToMember, dispatchPromptTextToMember } from "../channel/event-handler";
+import {
+  createSendToMember,
+  dispatchPromptTextToMember,
+  type DispatchSleepGate,
+} from "../channel/event-handler";
 import { createAutoCompactRuntime } from "../channel/auto-compact";
 import type { AutoCompactRuntime } from "../channel/auto-compact";
 import { createMessageCoalescer } from "../channel/message-coalescer";
@@ -38,6 +42,12 @@ export interface MessageChannelDeps {
    * resolvePeerMessaging 内闭合）。
    */
   getPeerMessagingAllowed?: () => boolean;
+  /**
+   * 休眠拦截（阶段 2）：休眠/释放中/唤醒中的接收者 → 待发队列 + 后台唤醒。
+   * 由 index 传入（member-wake 服务晚于 channel 创建，用适配器晚绑定）。
+   * Absent = 旧行为（休眠成员按「未运行」处理）。
+   */
+  sleep?: DispatchSleepGate;
 }
 
 export interface MessageChannel {
@@ -118,6 +128,7 @@ export function createMessageChannel(deps: MessageChannelDeps): MessageChannel {
       autoCompact,
       coalescer,
       getCoalescing: deps.getCoalescing,
+      sleep: deps.sleep,
     }),
 
     sendToTl: (msg: TeamMessage) => {
