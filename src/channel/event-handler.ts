@@ -29,6 +29,15 @@ const DEDUP_MAX_SIZE = 500;
 
 // ── EventHandlerDeps ──────────────────────────────────────
 
+/**
+ * 休眠/唤醒期的发送层拦截（阶段 2，方案 §4.6）：由 member-wake 服务实现。
+ * 返回 true = 消息已被接管（进入待发队列 + 后台唤醒），调用方立即返回；
+ * 返回 false = 交给原有派发路径（含「未运行」拒绝文案）。
+ */
+export interface DispatchSleepGate {
+  interceptDispatch(receiver: string, message: TeamMessage): boolean;
+}
+
 export interface EventHandlerDeps {
   pi: ExtensionAPI;
   memberOpsStates: Map<string, MemberOperationalState>;
@@ -732,15 +741,6 @@ function drainCoalescerOnProcessExit(memberName: string, deps: EventHandlerDeps)
  * the compaction_end flush path (createMemberEventHandler). Both dispatch
  * channel prompts to member handles with identical semantics.
  */
-/**
- * 休眠/唤醒期的发送层拦截（阶段 2，方案 §4.6）：由 member-wake 服务实现。
- * 返回 true = 消息已被接管（进入待发队列 + 后台唤醒），调用方立即返回；
- * 返回 false = 交给原有派发路径（含「未运行」拒绝文案）。
- */
-export interface DispatchSleepGate {
-  interceptDispatch(receiver: string, message: TeamMessage): boolean;
-}
-
 export interface PromptDispatchDeps {
   pi: ExtensionAPI;
   memberOpsStates: Map<string, MemberOperationalState>;

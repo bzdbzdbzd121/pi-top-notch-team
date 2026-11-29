@@ -114,9 +114,9 @@ export interface MemberSleepRegistry {
 
   /**
    * 会话结束/新会话：清空全部登记（防跨会话残留）。
-   * 契约（阶段 2 消费）：调用后释放中条目的 promise **永不结算**（`finishRelease`
-   * 变 no-op）。唤醒流程不得跨 clearAll 持有并 await 该 promise——会话结束时
-   * 迟到唤醒靠 epoch/sessionId 复核放弃，不靠这个 promise。
+   * 契约：在飞释放（未结算）会先以 `{ released:false, reason:"session-ended" }`
+   * 结算，再清空——唤醒侧 await 这个 promise 时**不会永久悬挂**（阶段 2 审查
+   * S1：早先「永不结算」的契约会留下悬挂 promise 与闭包常驻）。
    */
   clearAll(): void;
 }
@@ -305,6 +305,13 @@ export function createMemberSleepRegistry(
     },
 
     clearAll() {
+      // 先结算在飞释放（session-ended），再清空——避免唤醒侧的 await 永久悬挂。
+      for (const entry of releasing.values()) {
+        if (!entry.settled) {
+          entry.settled = true;
+          entry.settle({ released: false, reason: "session-ended" });
+        }
+      }
       released.clear();
       releasing.clear();
       waking.clear();

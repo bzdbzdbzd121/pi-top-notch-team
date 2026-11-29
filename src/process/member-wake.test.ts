@@ -109,6 +109,8 @@ function makeHarness(
     /** 显式指定释放前记录的会话文件（不存在则走回退分支）。 */
     sessionFile?: string;
     messageCount?: number;
+    /** 可推进的时钟（失败通知冷却用例）。 */
+    nowValue?: { value: number };
     budgetMs?: number;
   } = {}
 ): Harness {
@@ -161,7 +163,7 @@ function makeHarness(
     cancelWait,
     redispatch,
     onWoken,
-    now: () => NOW,
+    now: () => options.nowValue?.value ?? NOW,
     budgetMs: options.budgetMs ?? 20_000,
   };
 
@@ -453,6 +455,152 @@ describe("member-wake — 失败路径（可见、可重试、不丢消息）", 
     fail = false;
     expect((await service.ensureAwake("coder")).ok).toBe(true);
     expect(h.registry.wakeFailures("coder")).toBe(0);
+  });
+});
+
+describe("member-wake — 耗尽态的人工恢复（审查 M1）", () => {
+  it("连续失败 2 次后自动路径拒绝，但 manual=true 仍可唤醒，成功后清零计数", async () => {
+    let fail = true;
+    const handle = makeHandle({
+      start: async () => {
+        if (fail) throw new Error("temporary failure");
+      },
+    });
+    const h = makeHarness({ handle });
+    const service = createMemberWakeService(h.deps);
+
+    expect((await service.ensureAwake("coder")).ok).toBe(false);
+    expect((await service.ensureAwake("coder")).ok).toBe(false);
+    expect(h.registry.wakeFailures("coder")).toBe(2);
+
+    // 自动路径：拒绝，且文案必须给出人工恢复的明路
+    const auto = await service.ensureAwake("coder");
+    expect(auto.reason).toBe("wake-failures-exhausted");
+    expect(auto.message).toContain("start_member");
+    expect(auto.message).toContain("fresh: true");
+    expect(auto.message).toContain("stop_member");
+    expect(h.createMember).toHaveBeenCalledTimes(2);
+
+    // 人工路径：不受暂停限制（否则唯一的人工恢复入口被自己堵死）
+    fail = false;
+    const manual = await service.ensureAwake("coder", { manual: true });
+    expect(manual.ok).toBe(true);
+    expect(h.createMember).toHaveBeenCalledTimes(3);
+    expect(h.registry.wakeFailures("coder")).toBe(0);
+    expect(h.registry.isReleased("coder", handle)).toBe(false);
+  });
+
+  it("失败通知冷却：同一成员 60s 内只发一条，合并过的次数并入下一条（S2）", async () => {
+    const nowValue = { value: NOW };
+    const handle = makeHandle({
+      start: async () => {
+        throw new Error("down");
+      },
+    });
+    const h = makeHarness({ handle, nowValue });
+    const service = createMemberWakeService(h.deps);
+
+    await service.ensureAwake("coder");
+    expect(h.notifyTl).toHaveBeenCalledTimes(1);
+    // 冷却窗口内的第二次失败：不刷屏
+    nowValue.value += 10_000;
+    await service.ensureAwake("coder");
+    expect(h.notifyTl).toHaveBeenCalledTimes(1);
+
+    // 超过冷却后再失败：发一条并合并计数（manual 绕过耗尽守卫，仍是一次真实失败）
+    nowValue.value += 60_000;
+    await service.ensureAwake("coder", { manual: true });
+    expect(h.notifyTl).toHaveBeenCalledTimes(2);
+    expect(String(h.notifyTl.mock.calls[1][0])).toContain("已合并");
+  });
+});
+
+describe("member-wake — 迟到成功回收与收养账本（审查 M2）", () => {
+  it("已被收养的进程不得被迟到回收停掉（否则消息落进将死进程）", async () => {
+    let resolveStart: (() => void) | undefined;
+    const handle = makeHandle({
+      start: () =>
+        new Promise<void>((resolve) => {
+          resolveStart = resolve;
+        }),
+    });
+    const h = makeHarness({ handle, budgetMs: 50 });
+    const service = createMemberWakeService(h.deps);
+
+    const timedOut = await service.ensureAwake("coder");
+    expect(timedOut.reason).toBe("start-timeout");
+
+    // 进程随后就绪（start promise 尚未 settle 时，句柄已报 running —— 真实路径
+    // 里由 RPC ready 触发），另一条路径观察到 running 并收养它。
+    h.handle.getState = vi.fn(() => ({ name: "coder", pid: 999, status: "running" as const }));
+    const adopted = await service.ensureAwake("coder");
+    expect(adopted).toMatchObject({ ok: true, alreadyRunning: true });
+
+    resolveStart!();
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(handle.stop).not.toHaveBeenCalled();
+  });
+
+  it("收养时完成全部收尾：休眠标记/失败计数/空闲计时/清单 pid/操作状态", async () => {
+    const h = makeHarness();
+    h.opsStates.set("coder", "stopped");
+    h.registry.noteWakeFailure("coder");
+    h.handle.getState = vi.fn(() => ({ name: "coder", pid: 777, status: "running" as const }));
+    const service = createMemberWakeService(h.deps);
+
+    const outcome = await service.ensureAwake("coder");
+
+    expect(outcome).toMatchObject({ ok: true, alreadyRunning: true });
+    expect(h.createMember).not.toHaveBeenCalled();
+    expect(h.registry.isReleased("coder", h.handle)).toBe(false);
+    expect(h.registry.wakeFailures("coder")).toBe(0);
+    expect(h.registry.idleSince("coder")).toBe(NOW);
+    expect(h.syncManifestStarted).toHaveBeenCalledWith("coder", 777);
+    expect(h.opsStates.get("coder")).toBe("idle");
+    expect(h.notifyTl).not.toHaveBeenCalled(); // 收养不是失败
+  });
+
+  it("无人收养的迟到进程仍会被停掉（原有回收不被削弱）", async () => {
+    let resolveStart: (() => void) | undefined;
+    const handle = makeHandle({
+      start: () =>
+        new Promise<void>((resolve) => {
+          resolveStart = resolve;
+        }),
+    });
+    const h = makeHarness({ handle, budgetMs: 50 });
+    const service = createMemberWakeService(h.deps);
+
+    await service.ensureAwake("coder");
+    resolveStart!();
+    await vi.waitFor(() => expect(handle.stop).toHaveBeenCalledTimes(1));
+  });
+});
+
+describe("member-wake — 提交顺序（审查 S3）", () => {
+  it("唤醒提交时同步重放 outbox；提交后到达的消息不再入队（不成为孤儿）", async () => {
+    const order: string[] = [];
+    const h = makeHarness();
+    let service: ReturnType<typeof createMemberWakeService>;
+    h.deps.redispatch = vi.fn((_receiver: string, message: TeamMessage) => {
+      order.push(`replay:${message.id}`);
+    });
+    h.deps.onWoken = vi.fn(() => {
+      // onWoken 在完成收尾之后、飞行结算之前触发：此时已提交（进程 running +
+      // 休眠标记已清），新消息必须走直发而不是重新入队。
+      const queued = service.interceptDispatch("coder", makeMessage({ id: "late" }));
+      order.push(`intercept-late:${queued}`);
+    });
+    service = createMemberWakeService(h.deps);
+    h.registry.enqueue("coder", "coder", makeMessage({ id: "a" }));
+
+    const outcome = await service.ensureAwake("coder");
+
+    expect(outcome.ok).toBe(true);
+    // 积压消息先重放，提交后到达的消息不被入队（由调用方直接派发）
+    expect(order).toEqual(["replay:a", "intercept-late:false"]);
+    expect(h.registry.outboxSize("coder")).toBe(0);
   });
 });
 

@@ -391,13 +391,14 @@ describe("交互点：start_member / stop_member 的休眠语义（阶段 2）",
     const result = await s.execute("start_member")("call-1", { name: "a" });
     const text = result.content[0].text as string;
 
-    expect(s.ensureAwake).toHaveBeenCalledWith("a");
+    // manual: true —— 人工显式启动不受「自动唤醒已暂停」限制（M1）
+    expect(s.ensureAwake).toHaveBeenCalledWith("a", { manual: true });
     expect(text).toContain("已唤醒");
     expect(text).toContain("此前处于休眠");
     expect(result.details.woken).toBe(true);
   });
 
-  it("start_member 唤醒失败 → 返回可执行原因（不静默）", async () => {
+  it("start_member 唤醒失败 → 返回可执行原因 + 三条人工出路（M1）", async () => {
     const s = setup({
       states: { a: "stopped" },
       getSleepDisposition: () => "released",
@@ -409,6 +410,10 @@ describe("交互点：start_member / stop_member 的休眠语义（阶段 2）",
 
     expect(text).toContain("唤醒失败");
     expect(text).toContain("启动超时");
+    // 耗尽态/连续失败时必须写明可执行的出路（否则 LLM 会原地循环）
+    expect(text).toContain("fresh: true");
+    expect(text).toContain("先 stop_member");
+    expect(text).toContain("不受自动唤醒暂停限制");
     expect(result.details.wakeFailed).toBe(true);
   });
 
@@ -438,6 +443,37 @@ describe("交互点：start_member / stop_member 的休眠语义（阶段 2）",
     expect(s.onMemberStarted).toHaveBeenCalledWith("a");
     expect(result.content[0].text).toContain("已启动");
     endSession();
+  });
+
+  it("批量唤醒部分成功 → 文案说明「已唤醒 N 个成员保持运行」，不再说零副作用（S4）", async () => {
+    const s = setup({
+      states: { a: "stopped", b: "stopped", c: "stopped" },
+      handles: {
+        a: createMemberHandle("a", "stopped"),
+        b: createMemberHandle("b", "stopped"),
+        c: createMemberHandle("c", "stopped"),
+      },
+      getSleepDisposition: () => "released",
+      ensureAwake: async (name: string) => {
+        if (name === "c") return { ok: false, reason: "probe-failed", message: "就绪探测失败" };
+        return { ok: true };
+      },
+    });
+
+    const result = await s.execute("team_send_and_wait")("call-1", {
+      tasks: [
+        { to: "a", content: "a" },
+        { to: "b", content: "b" },
+        { to: "c", content: "c" },
+      ],
+      nextSteps: "next",
+    });
+    const text = result.content[0].text as string;
+
+    expect(text).toContain("已唤醒 2 个成员");
+    expect(text).not.toContain("零副作用");
+    expect(text).toContain("fresh: true");
+    expect(s.messageQueue.enqueue).not.toHaveBeenCalled();
   });
 
   it("stop_member 打到休眠成员 → 成功 + 清休眠登记（此后不自动唤醒）", async () => {

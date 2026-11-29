@@ -71,13 +71,23 @@ export interface MemberWakeDeps {
   budgetMs?: number;
 }
 
+export interface EnsureAwakeOptions {
+  /**
+   * 人工显式启动（start_member 打到休眠成员）= true。
+   * 唯一区别：**跳过「连续失败耗尽」守卫**——否则人工恢复路径会被自己堵死
+   * （阶段 2 审查 M1：自动唤醒停了之后，TL 唯一能做的 start_member 又落到
+   * 同一个守卫上，成员永久不可用）。成功即清零失败计数（人工资格的恢复）。
+   */
+  manual?: boolean;
+}
+
 export interface MemberWakeService {
   /**
    * 确保成员可用（单飞）：
-   * running → alreadyRunning；dead → not-released（保持既有拒绝语义）；
+   * running → alreadyRunning（并完成收养收尾）；dead → not-released（保持既有拒绝语义）；
    * releasing → 等释放结果再决定；waking → 复用同一 promise；released → 拉起。
    */
-  ensureAwake(name: string): Promise<WakeOutcome>;
+  ensureAwake(name: string, options?: EnsureAwakeOptions): Promise<WakeOutcome>;
   /**
    * 发送层拦截：目标是休眠 / 释放中 / 唤醒中 → 消息进 outbox + 后台唤醒，
    * 返回 true（已接管）。返回 false = 交给原有派发路径（含「未运行」拒绝文案）。
@@ -101,6 +111,21 @@ export function createMemberWakeService(deps: MemberWakeDeps): MemberWakeService
 
   /** 会话结束/新会话的守卫：clearAll() 递增，在飞唤醒在每个 await 边界复核。 */
   let epoch = 0;
+
+  /**
+   * 收养/放弃账本（阶段 2 审查 M2）：记录「已由某次唤醒正式收尾（completeWake /
+   * adoptRunning）」的句柄。超时后的迟到回收回调只在句柄**既没被收养、也没被
+   * 换成新句柄**时才允许停进程——否则会把刚判定可用、刚按其重放完 outbox 的
+   * 进程杀掉（消息落进将死进程 = 丢一次执行）。
+   */
+  const adoptedHandles = new WeakSet<MemberProcessHandle>();
+
+  /**
+   * 失败通知冷却（阶段 2 审查 S2）：同一成员的失败/耗尽通知 60s 内只发一条，
+   * 中间被压下的次数并入下一条（广播到 N 个休眠成员或耗尽态连续派发时防刷屏）。
+   */
+  const WAKE_FAILURE_NOTIFY_COOLDOWN_MS = 60_000;
+  const notifyState = new Map<string, { lastAt: number; suppressed: number }>();
 
   function safe(fn: () => void): void {
     try {
@@ -169,11 +194,22 @@ export function createMemberWakeService(deps: MemberWakeDeps): MemberWakeService
   }
 
   function notifyWakeFailure(name: string, reason: string, lost: number): void {
+    const now = currentNow();
+    const previous = notifyState.get(name);
+    if (previous && now - previous.lastAt < WAKE_FAILURE_NOTIFY_COOLDOWN_MS) {
+      previous.suppressed += 1;
+      return;
+    }
+    const mergedNote =
+      previous && previous.suppressed > 0 ? `（其间 ${previous.suppressed} 次失败通知已合并）` : "";
+    notifyState.set(name, { lastAt: now, suppressed: 0 });
     const lostNote = lost > 0 ? `；${lost} 条待发消息已结算为未送达` : "";
+    // 可执行出路（阶段 2 审查 M1）：自动唤醒停了也必须说清怎么人工恢复。
     safe(() =>
       deps.notifyTl(
-        `⚠️ 成员 "${name}" 自动唤醒失败（${reason}）${lostNote}。` +
-          `请手动 start_member("${name}") 后重试；连续失败 ${MAX_WAKE_FAILURES} 次后将停止自动唤醒该成员。`
+        `⚠️ 成员 "${name}" 自动唤醒失败（${reason}）${lostNote}${mergedNote}。` +
+          `可手动 start_member("${name}") 重试（手动启动不受自动唤醒暂停限制）；` +
+          `仍不行时用 start_member({name: "${name}", fresh: true}) 丢弃其对话重新开始，或先 stop_member 再 start_member。`
       )
     );
   }
@@ -203,32 +239,81 @@ export function createMemberWakeService(deps: MemberWakeDeps): MemberWakeService
     return { ok: false, reason, message: reasonText };
   }
 
-  /** 成功收尾：清休眠标记、状态 working→idle、pid 写回清单、待发队列 FIFO 重派。 */
-  function completeWake(name: string, handle: MemberProcessHandle): void {
+  /**
+   * 操作状态收尾：
+   *  - 收养（settleWorkingToIdle=false）：只把「停止/崩溃」纠正为 idle ——
+   *    别人的唤醒刚成功时，成员可能正在处理已被重放的任务，不能把 working 改成 idle。
+   *  - 本次唤醒成功（settleWorkingToIdle=true）：清掉自己写的乐观 working 标记。
+   */
+  function settleUsableState(name: string, settleWorkingToIdle: boolean): void {
+    const current = deps.memberOpsStates.get(name);
+    if (current === "compacting") return;
+    if (current === "working") {
+      if (settleWorkingToIdle) {
+        deps.memberOpsStates.set(name, transitionState("working", { type: "task_completed" }));
+      }
+      return;
+    }
+    deps.memberOpsStates.set(name, transitionState(current ?? "idle", { type: "started" }));
+  }
+
+  /**
+   * 共同收尾（M2）：清休眠标记、失败计数、空闲计时、清单 pid、操作状态。
+   * 迟到回收账本在这里登记句柄（已收养/已完成 → 不许再被超时回调停掉）。
+   */
+  function finalizeUsable(
+    name: string,
+    handle: MemberProcessHandle,
+    options: { settleWorkingToIdle: boolean }
+  ): void {
+    adoptedHandles.add(handle);
     deps.registry.noteWakeSuccess(name);
     deps.registry.clearReleased(name);
     deps.registry.clearIdle(name);
     // 刚唤醒的成员从此刻开始重新计时空闲（避免用休眠前的时间戳立刻再被释放）。
     deps.registry.stampIdle(name, currentNow());
-    deps.memberOpsStates.set(
-      name,
-      transitionState(deps.memberOpsStates.get(name) ?? "idle", { type: "task_completed" })
-    );
+    settleUsableState(name, options.settleWorkingToIdle);
     safe(() => deps.syncManifestStarted(name, handle.getState().pid ?? null));
-    safe(() => deps.onWoken?.(name));
   }
 
-  /** 唤醒成功后按 FIFO 重放 outbox（必须在单飞 promise 结算、waking 清除之后）。 */
-  function drainAndRedispatch(name: string): void {
-    let entries: ReturnType<MemberSleepRegistry["drainOutbox"]>;
+  /**
+   * 收养：成员其实已经在运行（另一次唤醒刚成功 / 人工资格启动后进程已起来）。
+   * 必须走完整收尾（M2 第二面）——否则休眠标记、失败计数、空闲计时、清单 pid
+   * 与操作状态会留在「已停止」的旧值上（wait 门控、释放扫描与显示都会看错）。
+   * 成功路径零通知（这不是失败）。
+   */
+  function adoptRunning(name: string, handle: MemberProcessHandle): WakeOutcome {
+    finalizeUsable(name, handle, { settleWorkingToIdle: false });
+    safe(() => deps.onWoken?.(name));
+    return { ok: true, alreadyRunning: true };
+  }
+
+  /** 原子取走并清空 outbox（唤醒提交时调用一次，保证新旧消息不乱序）。 */
+  function takeOutbox(name: string): ReturnType<MemberSleepRegistry["drainOutbox"]> {
     try {
-      entries = deps.registry.drainOutbox(name);
+      return deps.registry.drainOutbox(name);
     } catch {
-      return;
+      return [];
     }
+  }
+
+  /** 按 FIFO 重放一批已取出的消息（同步循环，保序）。 */
+  function replay(entries: ReturnType<MemberSleepRegistry["drainOutbox"]>): void {
     for (const entry of entries) {
       safe(() => deps.redispatch(entry.receiver, entry.message));
     }
+  }
+
+  /**
+   * 唤醒成功收尾：先完成登记/状态/清单收尾，再**同步**取走并重放 outbox。
+   * 顺序刻意如此（阶段 2 审查 S3）：取 outbox 必须发生在唤醒提交的同一 tick 内、
+   * 在 onWoken（会触发显示刷新，可能间接触发新的派发）之前——否则「waking 已清、
+   * outbox 未取」窗口里到达的消息会抢在积压消息之前。
+   */
+  function completeWake(name: string, handle: MemberProcessHandle): void {
+    finalizeUsable(name, handle, { settleWorkingToIdle: true });
+    replay(takeOutbox(name));
+    safe(() => deps.onWoken?.(name));
   }
 
   async function runWake(name: string): Promise<WakeOutcome> {
@@ -238,9 +323,11 @@ export function createMemberWakeService(deps: MemberWakeDeps): MemberWakeService
     // 已在运行 = 另一次唤醒刚完成（单飞决定与真正开跑之间没有 await，但
     // 「释放已结算 → 再唤起」路径重新进入本函数时可能撞上）。此时不能再走
     // createMember：重复启动守卫会抛错，把一次成功误报成唤醒失败。
+    // 但也不能直接早退（M2）：必须走与成功路径等价的收尾（休眠标记/失败计数/
+    // 空闲计时/清单 pid/操作状态），否则成员「进程在跑、状态却停在 stopped」。
     const currentHandle = deps.getHandle(name);
     if (currentHandle?.getState().status === "running") {
-      return { ok: true, alreadyRunning: true };
+      return adoptRunning(name, currentHandle);
     }
 
     const resumeFile = resolveResumeFile(name);
@@ -303,9 +390,12 @@ export function createMemberWakeService(deps: MemberWakeDeps): MemberWakeService
 
     if (startResult === "timeout") {
       // 迟到回收（方案 §3.3）：预算到点按失败处理；若进程随后仍然起来，
-      // 只要会话仍在且句柄仍是当前句柄，就立即停掉它（不留无人使用的常驻进程）。
+      // 只要**没人收养它、也没被换成新句柄**，就立即停掉（不留无人使用的常驻进程）。
+      // 收养账本（M2）：另一条路径可能已经观察到它 running 并返回 alreadyRunning、
+      // 按其重放了 outbox —— 这时再停就是「刚判定可用就杀」，消息落进将死进程。
       void startPromise
         .then(() => {
+          if (adoptedHandles.has(handle)) return;
           if (deps.getHandle(name) !== handle) return;
           stopQuietly(handle);
         })
@@ -379,25 +469,36 @@ export function createMemberWakeService(deps: MemberWakeDeps): MemberWakeService
   }
 
   const service: MemberWakeService = {
-    async ensureAwake(name: string): Promise<WakeOutcome> {
+    async ensureAwake(name: string, options?: EnsureAwakeOptions): Promise<WakeOutcome> {
       const handle = deps.getHandle(name);
       const disposition = deps.registry.disposition(name, handle);
+      const manual = options?.manual === true;
 
-      if (disposition === "running") return { ok: true, alreadyRunning: true };
+      // nit2：所有「已在运行」判定走同一条收养收尾路径。
+      if (disposition === "running" && handle) return adoptRunning(name, handle);
       if (disposition === "dead") {
         return refuseWake(name, "not-released", "成员不是休眠状态（已停止或崩溃），请用 start_member");
       }
-      if (deps.registry.wakeFailures(name) >= MAX_WAKE_FAILURES) {
+      if (!manual && deps.registry.wakeFailures(name) >= MAX_WAKE_FAILURES) {
+        // M1：自动路径停在这里，但**必须给出人工恢复的明路**。
         return refuseWake(
           name,
           "wake-failures-exhausted",
-          `已连续唤醒失败 ${deps.registry.wakeFailures(name)} 次，已停止自动唤醒；请手动 start_member`
+          `已连续唤醒失败 ${deps.registry.wakeFailures(name)} 次，已停止自动唤醒；` +
+            `手动 start_member("${name}") 不受此限制（成功即恢复），` +
+            `或传 fresh: true 丢弃其对话重新开始，或先 stop_member 再 start_member`
         );
       }
       if (disposition === "releasing") {
         const releasePromise = deps.registry.releasePromise(name);
         if (releasePromise) {
+          const epochBefore = epoch;
           const released = await releasePromise;
+          // S1：会话结束（clearAll 结算为 session-ended）或换会话 → 直接放弃，
+          // 不在已结束的会话上继续拉起进程。
+          if (epochBefore !== epoch || !snapshotSession().active) {
+            return refuseWake(name, "session-ended", "会话已结束");
+          }
           if (!released.released) {
             return refuseWake(
               name,
@@ -405,9 +506,10 @@ export function createMemberWakeService(deps: MemberWakeDeps): MemberWakeService
               `成员释放未完成（${released.reason ?? "未知原因"}），暂不能唤醒`
             );
           }
-          // 等待期间可能已被另一条路径唤醒（例如 start_member）→ 直接复用。
-          if (deps.registry.disposition(name, deps.getHandle(name)) === "running") {
-            return { ok: true, alreadyRunning: true };
+          // 等待期间可能已被另一条路径唤醒（例如 start_member）→ 收养并收尾。
+          const currentHandle = deps.getHandle(name);
+          if (currentHandle && deps.registry.disposition(name, currentHandle) === "running") {
+            return adoptRunning(name, currentHandle);
           }
         }
       }
@@ -415,9 +517,9 @@ export function createMemberWakeService(deps: MemberWakeDeps): MemberWakeService
       // singleFlightWake：waking 在飞时直接复用同一 promise（不重复启动）。
       const outcome = await deps.registry.singleFlightWake(name, () => runWake(name));
       if (outcome.ok) {
-        // 必须在此处（单飞 promise 已结算、waking 登记已清除）重放 outbox：
-        // 若在 runWake 内部重放，派发会被自身「唤醒中」拦截，消息永远出不去。
-        drainAndRedispatch(name);
+        // 兜底重放：正常路径已在 completeWake 内同步取走并重放；这里只兜
+        // 「提交与飞行结算之间」理论上可能残留的条目（幂等，空则无操作）。
+        replay(takeOutbox(name));
       } else {
         // 兜底结算：失败结算与 waking 清除之间若恰好有消息入队，不留孤儿。
         settleOutbox(name, outcome.message ?? "唤醒失败");
@@ -426,8 +528,25 @@ export function createMemberWakeService(deps: MemberWakeDeps): MemberWakeService
     },
 
     interceptDispatch(receiver: string, message: TeamMessage): boolean {
-      const disposition = deps.registry.disposition(receiver, deps.getHandle(receiver));
+      const handle = deps.getHandle(receiver);
+      const disposition = deps.registry.disposition(receiver, handle);
       if (disposition !== "released" && disposition !== "releasing" && disposition !== "waking") {
+        return false;
+      }
+      // 唤醒已提交（S3）：进程已起来且休眠标记已清 —— 此时重放正在同一 tick 内
+      // 进行，直接放行让派发落在积压消息之后；若仍按「唤醒中」入队，积压的
+      // outbox 已被取走，新消息会变成没人重放的孤儿。
+      let running = false;
+      try {
+        running = handle?.getState().status === "running";
+      } catch {
+        running = false;
+      }
+      if (
+        disposition === "waking" &&
+        running &&
+        deps.registry.releasedAt(receiver) === undefined
+      ) {
         return false;
       }
       deps.registry.enqueue(receiver, receiver, message);
@@ -448,6 +567,8 @@ export function createMemberWakeService(deps: MemberWakeDeps): MemberWakeService
 
     clearAll(): void {
       epoch++;
+      // 新会话不继承上一会话的通知冷却窗口（否则新会话的第一次失败会被静默合并）。
+      notifyState.clear();
     },
   };
 

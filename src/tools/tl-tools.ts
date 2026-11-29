@@ -307,8 +307,10 @@ export interface TlToolsDeps {
   getSleepDisposition?: (name: string) => MemberDisposition;
   /**
    * 唤醒（单飞，tool 层在批屏障前调用）。Absent = 不唤醒（休眠目标按旧行为拒绝）。
+   * `manual: true` = 人工显式启动（start_member）：跳过「连续失败耗尽」的自动
+   * 唤醒暂停，成功即清零失败计数（阶段 2 审查 M1）。
    */
-  ensureAwake?: (name: string) => Promise<WakeOutcome>;
+  ensureAwake?: (name: string, options?: { manual?: boolean }) => Promise<WakeOutcome>;
   /**
    * 人工启动成功后的休眠登记清理（清休眠标记 + 清零连续唤醒失败计数）。
    * 含 start_member 的普通启动路径与 /team resume。
@@ -418,7 +420,9 @@ export function registerTlTools(deps: TlToolsDeps): void {
         sleepDisposition === "releasing" ||
         sleepDisposition === "waking";
       if (memberAsleep && !fresh && deps.ensureAwake) {
-        const wake = await deps.ensureAwake(params.name);
+        // manual: true（M1）：人工显式启动不受「自动唤醒已暂停」限制，否则
+        // 耗尽后唯一的人工恢复入口会被同一个守卫拦住（提示自相矛盾）。
+        const wake = await deps.ensureAwake(params.name, { manual: true });
         if (!wake.ok) {
           return {
             details: { wakeFailed: true },
@@ -427,7 +431,9 @@ export function registerTlTools(deps: TlToolsDeps): void {
                 type: "text" as const,
                 text:
                   `成员 "${params.name}" 唤醒失败：${wake.message ?? wake.reason ?? "未知原因"}。\n` +
-                  `可再次调用 start_member 重试；连续失败会自动停止唤醒，需要时手动重试。`,
+                  `可再次调用 start_member 重试（手动启动不受自动唤醒暂停限制）。\n` +
+                  `若仍失败：用 start_member({name: "${params.name}", fresh: true}) 丢弃其对话重新开始，` +
+                  `或先 stop_member("${params.name}") 再 start_member。`,
               },
             ],
           };
@@ -1127,7 +1133,7 @@ interface SendAndWaitCtx {
   /** 休眠视角（阶段 2）：显式目标里的休眠成员在屏障前被唤醒。 */
   getSleepDisposition?: (name: string) => MemberDisposition;
   /** 唤醒（单飞）。Absent = 不唤醒（按旧行为拒绝）。 */
-  ensureAwake?: (name: string) => Promise<WakeOutcome>;
+  ensureAwake?: (name: string, options?: { manual?: boolean }) => Promise<WakeOutcome>;
 }
 
 // ── Batch alignment barrier (phase 3) ──────────────────────
@@ -1988,6 +1994,13 @@ async function sendAndWaitExecute(
         const lines = failed.map(
           (r) => `  - "${r.item}"：${r.result?.message ?? r.result?.reason ?? "唤醒失败"}`
         );
+        const wokeCount = wakeResults.length - failed.length;
+        // S4：部分成功时已唤醒的成员确实被拉起（进程/清单 pid/休眠标记都变了），
+        // 不能说「零副作用」——否则 TL 会误判并重复操作。
+        const wokeNote =
+          wokeCount > 0
+            ? `（已唤醒 ${wokeCount} 个成员，它们保持运行；只有唤醒失败的成员未派发）`
+            : "";
         return {
           details: { wakeFailed: failed.map((r) => r.item) },
           content: [
@@ -1995,8 +2008,9 @@ async function sendAndWaitExecute(
               type: "text" as const,
               text:
                 `无法派发：目标成员自动唤醒失败。\n${lines.join("\n")}\n` +
-                `本次没有发送任何任务（零副作用）。` +
-                `可先 start_member 手动启动后再派发；连续失败多次的成员会自动停止唤醒。`,
+                `本次没有发送任何任务${wokeNote}。` +
+                `可先 start_member 手动启动后再派发（手动启动不受自动唤醒暂停限制，成功即恢复）；` +
+                `仍不行时用 fresh: true 或先 stop_member 再 start_member。`,
             },
           ],
         };

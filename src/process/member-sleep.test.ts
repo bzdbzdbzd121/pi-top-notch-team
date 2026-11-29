@@ -255,18 +255,18 @@ describe("member-sleep registry — 契约（阶段 2 消费）", () => {
     expect(settled).toBe("pending");
   });
 
-  it("契约：clearAll 后在飞释放的 promise 永不结算（唤醒流程不得跨 clearAll await 它）", async () => {
+  it("契约：clearAll 以 session-ended 结算在飞释放（唤醒侧 await 不会永久悬挂）", async () => {
     const registry = createMemberSleepRegistry();
     registry.beginRelease("coder");
     const promise = registry.releasePromise("coder")!;
-    let settled = false;
-    void promise.then(() => (settled = true));
 
     registry.clearAll();
-    // 条目已删 → finishRelease 变 no-op，promise 永远悬空
+
+    // 阶段 2 审查 S1：早先「永不结算」会留下悬挂 promise 与闭包常驻 → 现在必须结算。
+    await expect(promise).resolves.toEqual({ released: false, reason: "session-ended" });
+    // 结算是幂等的：后续 finishRelease 不再改变结果
     registry.finishRelease("coder", { released: true });
-    await Promise.resolve();
-    expect(settled).toBe(false);
+    await expect(promise).resolves.toEqual({ released: false, reason: "session-ended" });
     expect(registry.releasePromise("coder")).toBeUndefined();
   });
 });
