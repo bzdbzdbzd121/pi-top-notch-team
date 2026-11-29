@@ -3108,18 +3108,28 @@ TeamModeEditor.render(width)
 
 **发布说明必须包含一句**：本功能改变了默认设置与成员生命周期，**升级后请重启 `pi` 进程**（`/reload` 是否重新加载改动的 TS 未经本版本验证）；重启后新开的团队会话即采用新默认（闲置释放开启、阈值 30 分钟）。
 
-下列脚本自包含（Linux、仓库根执行），用于真机确认「确实省内存、派发确实能唤醒、失败确实可见」：
+下列脚本自包含（Linux、仓库根执行），用于真机确认「确实省内存、进程树确实退干净、派发确实能唤醒、失败确实可见」：
 
 ```bash
 set -u
 MEMBER_MATCH='--mode rpc'                       # 成员进程的命令行特征
 
-member_pids()  { pgrep -af -- "$MEMBER_MATCH" | awk '{print $1}'; }
-member_count() { member_pids | wc -l; }
-tree_rss_mb() {                                 # 逐 pid 求和（只看主进程 RSS，量级足够）
+member_pids()   { pgrep -af -- "$MEMBER_MATCH" | awk '{print $1}'; }
+member_count()  { member_pids | wc -l; }
+main_rss_mb() {                                 # 只统计「成员主进程」的 RSS（不含子进程；量级足够）
   local total=0 p
   for p in $(member_pids); do
     total=$(( total + $(ps -o rss= -p "$p" 2>/dev/null || echo 0) ))
+  done
+  echo $(( total / 1024 ))
+}
+tree_rss_mb() {                                 # 主进程 + 其直接子进程（进程树视角，含 sidecar/MCP）
+  local total=0 p c
+  for p in $(member_pids); do
+    total=$(( total + $(ps -o rss= -p "$p" 2>/dev/null || echo 0) ))
+    for c in $(pgrep -P "$p" 2>/dev/null || true); do
+      total=$(( total + $(ps -o rss= -p "$c" 2>/dev/null || echo 0) ))
+    done
   done
   echo $(( total / 1024 ))
 }
@@ -3127,22 +3137,48 @@ tree_rss_mb() {                                 # 逐 pid 求和（只看主进�
 # 0) 基线
 npm ci && npm test && npx tsc --noEmit
 
-# 1) 开一个 2 人以上团队会话（另开终端）
+# 1) 开一个 4 人团队会话（另开终端；2 人的小团队也能跑，只是省内存的观感弱一些）
 #    pi -e ./index.ts        →  /team start <team>
 #    在会话里把阈值临时调到 1 分钟：/team setting → 闲置成员释放 → 空闲阈值 → 1
 
-# 2) 先记录基线（成员跑完一个小任务、全部 idle 后）
-echo "成员数=$(member_count) 合计≈$(tree_rss_mb) MB"
+# 2) 先记录基线（4 个成员各跑完一个小任务、全部 idle 后）。同时存一份进程树供事后比对：
+member_pids > /tmp/member-pids-before.txt
+echo "基线 成员数=$(member_count) 主进程≈$(main_rss_mb) MB 进程树≈$(tree_rss_mb) MB"
+#    记下待观察的那个成员 pid 和它当前的子进程 pid（**必须在休眠前记**：
+#    主进程退出后子进程会被 init 收养，事后再用 pgrep -P 查父进程只会得到空）
+WATCH_PID=$(member_pids | head -1)
+WATCH_CHILDREN=$(pgrep -P "$WATCH_PID" 2>/dev/null || true)
+echo "观察目标 pid=$WATCH_PID 子进程=[$(echo $WATCH_CHILDREN)]"
+#    可选（装了 pstree 更适合肉眼核对）：
+#    pstree -p "$WATCH_PID"
 
 # 3) 等阈值 + 1 分钟，再测一次
 sleep 150
-echo "休眠后 成员数=$(member_count) 合计≈$(tree_rss_mb) MB"
-#    期望：成员数 0（或只剩余仍在工作的成员），合计明显下降；
-#    会话内同时应看到：状态栏 💤、/team status 显示「💤 休眠」、浮窗总览显示「休眠」
+echo "休眠后 成员数=$(member_count) 主进程≈$(main_rss_mb) MB 进程树≈$(tree_rss_mb) MB"
+
+# 3a) 进程树核对（关键：不只是主进程没了，它拉起的子进程也要一起没了）
+#     · 主进程必须消失：
+ps -p "${WATCH_PID:-0}" >/dev/null 2>&1 && echo "✗ 主进程仍在" || echo "✓ 主进程已退出"
+#     · 休眠前记下的子进程必须一个不剩（逐个查 pid——父进程没了之后它们会被 init
+#       收养，`pgrep -P "$WATCH_PID"` 这时**永远是空**，不能拿它当验收依据）：
+for c in $WATCH_CHILDREN; do
+  ps -p "$c" >/dev/null 2>&1 && echo "✗ 子进程 $c 仍存活" || echo "✓ 子进程 $c 已退出"
+done
+#     · 反向核对：按父进程现查一遍（应当无输出；有输出说明还有成员在跑）
+pgrep -P "${WATCH_PID:-0}" 2>/dev/null && echo "（仍有直属子进程在运行）" || echo "✓ 无直属子进程"
+#     · 旧脚本的 sidecar/MCP 思路：按命令行特征全局扫一遍。装过 MCP/sidecar 类扩展时，
+#       这些进程通常带项目路径或扩展名，替换下面的特征即可（无匹配 = 无残留）：
+#     pgrep -af -- 'context-mode|mcp-server|<你的 sidecar 特征>' || echo "✓ 无 sidecar 残留"
+#     · 已知边界（§38.13）：SIGKILL 升级后成员自己的子进程可能残留；detached 守护进程
+#       一律残留——看到残留先确认是不是这两类，再判定为缺陷。
+#     会话内同时应看到：状态栏 💤、/team status 显示「💤 休眠」、浮窗总览显示「休眠」
 
 # 4) 派发到其中一个休眠成员（选一个需要读文件的小任务）
 #    /team status   → 该成员恢复「运行中」
 #    get_member_log → 能看到休眠前的历史（条数不倒退 = 续接成功）
+#    计时（可选，期望 1 秒级）：派发前后各记一次时间戳
+date +%s.%N          # 派发前
+date +%s.%N          # 首次看到成员回复 / 状态变「工作中」后
 #    TL 会话内不应出现「休眠/唤醒/未送达」类团队消息（成功路径零消息）
 
 # 5) 失败注入：把该成员团队 YAML 的 model 改成不存在的 `foo/bar`（或断网）后
@@ -3150,7 +3186,8 @@ echo "休眠后 成员数=$(member_count) 合计≈$(tree_rss_mb) MB"
 #    成员不残留「工作中」；`start_member` 可人工恢复（不受失败计数限制）
 
 # 6) 收尾
-#    /team stop   → ps 无残留（member_count = 0）
+#    /team stop   → 主进程与子进程都无残留（member_count = 0；如仍怀疑，用
+#                   `pgrep -af -- "$MEMBER_MATCH"` 复核命令行特征）
 #    /team resume → 全部成员被重启（含此前休眠过的；休眠态不跨 resume 保留）
 ```
 
