@@ -1,9 +1,12 @@
 import type { TeamSettings } from "../settings/settings";
-import { resolveIdleRelease } from "../settings/resolve-idle-release";
+import {
+  resolveIdleRelease,
+  type ResolvedIdleRelease,
+} from "../settings/resolve-idle-release";
 import type { MemberOperationalState } from "../session/context";
 import type { MemberProcessHandle, StopOutcome } from "./member-process";
 import type { RuntimeProbe } from "./member-session";
-import type { MemberSleepRegistry } from "./member-sleep";
+import { MAX_WAKE_FAILURES, type MemberSleepRegistry } from "./member-sleep";
 
 export type { ReleaseOutcome } from "./member-sleep";
 
@@ -11,8 +14,10 @@ export type { ReleaseOutcome } from "./member-sleep";
  * 闲置成员自动释放（方案 §3.1 / §3.2 / §5 阶段 1）。
  *
  * 职责：判断「这个成员现在可以安全释放」并安全地把它停掉。
- * 阶段 1 只做释放地基——不接派发唤醒（阶段 2），且默认 `enabled=false`，
- * 因此用户侧不可感知（方案 §5：阶段 1 只提供「能安全释放」的地基）。
+ * 阶段 1 只做释放地基——不接派发唤醒（阶段 2），且 resolver 的阶段闸门
+ * `IDLE_RELEASE_AVAILABLE = false` 使**任何配置都不生效**（默认 `enabled=false`
+ * 只是默认值，不是闸门），因此用户侧不可感知（方案 §5 阶段 1）。
+ * 测试通过注入 `resolveSettings` 打开闸门以验证算法本身；生产接线不得注入。
  *
  * 两条硬纪律：
  *  1. **失败方向一律「不释放」**。任何一条件无法确认（探测失败、依赖未接线、
@@ -37,6 +42,11 @@ export interface IdleReleaseDeps {
   pollMs?: number;
   getSession: () => IdleReleaseSession;
   getSettings: () => TeamSettings;
+  /**
+   * 设置解析入口（默认 resolveIdleRelease，带阶段闸门 IDLE_RELEASE_AVAILABLE）。
+   * 注入点只用于测试验证释放算法本身——生产不得传（否则闸门被绕过）。
+   */
+  resolveSettings?: (settings: TeamSettings) => ResolvedIdleRelease;
   getHandle: (name: string) => MemberProcessHandle | undefined;
   memberOpsStates: Map<string, MemberOperationalState>;
   lastPendingCorrId: Map<string, string>;
@@ -136,31 +146,34 @@ export function createIdleReleaseService(deps: IdleReleaseDeps): IdleReleaseServ
 
   /**
    * 同步前置条件（方案附录 C 第 1–11 条）。不插 await：读到的值即刻用于决策。
-   * 返回 undefined = 通过；否则返回跳过原因。
+   * 返回 `{ reason }` = 跳过；返回 `{ handle }` = 通过（并直接把句柄交给调用方，
+   * 避免二次查找与「两处判定」的读起来不一致）。
    */
   function checkSyncConditions(
     name: string,
     now: number,
     idleMinutes: number
-  ): string | undefined {
+  ): { reason: string } | { handle: MemberProcessHandle } {
     const handle = deps.getHandle(name);
-    if (!handle) return "no-handle";
+    if (!handle) return { reason: "no-handle" };
     // 物理事实：句柄必须真的在运行（休眠登记残留不算）。
-    if (deps.registry.disposition(name, handle) !== "running") return "not-running";
-    if (deps.memberOpsStates.get(name) !== "idle") return "not-idle";
-    if (deps.lastPendingCorrId.has(name)) return "pending-response";
-    if (!deps.coalescer) return "coalescing-unknown";
-    if (deps.coalescer.has(name)) return "coalescing-pending";
-    if (!deps.autoCompact) return "compaction-unknown";
-    if (deps.autoCompact.hasInFlightCompaction(name)) return "compaction-in-flight";
-    if (deps.autoCompact.pendingCount(name) > 0) return "compaction-pending";
-    if (!deps.tlWaitGate) return "wait-gate-unknown";
-    if (deps.tlWaitGate.isWaitActive()) return "wait-in-flight";
-    if (deps.registry.wakeFailures(name) >= 2) return "wake-failures-exhausted";
+    if (deps.registry.disposition(name, handle) !== "running") return { reason: "not-running" };
+    if (deps.memberOpsStates.get(name) !== "idle") return { reason: "not-idle" };
+    if (deps.lastPendingCorrId.has(name)) return { reason: "pending-response" };
+    if (!deps.coalescer) return { reason: "coalescing-unknown" };
+    if (deps.coalescer.has(name)) return { reason: "coalescing-pending" };
+    if (!deps.autoCompact) return { reason: "compaction-unknown" };
+    if (deps.autoCompact.hasInFlightCompaction(name)) return { reason: "compaction-in-flight" };
+    if (deps.autoCompact.pendingCount(name) > 0) return { reason: "compaction-pending" };
+    if (!deps.tlWaitGate) return { reason: "wait-gate-unknown" };
+    if (deps.tlWaitGate.isWaitActive()) return { reason: "wait-in-flight" };
+    if (deps.registry.wakeFailures(name) >= MAX_WAKE_FAILURES) {
+      return { reason: "wake-failures-exhausted" };
+    }
     const since = deps.registry.idleSince(name);
-    if (since === undefined) return "idle-untracked";
-    if (now - since < idleMinutes * 60_000) return "idle-below-threshold";
-    return undefined;
+    if (since === undefined) return { reason: "idle-untracked" };
+    if (now - since < idleMinutes * 60_000) return { reason: "idle-below-threshold" };
+    return { handle };
   }
 
   /** 探测后复检：只查可以被外部改动打破的条件（句柄/状态/在途工作）。 */
@@ -209,7 +222,20 @@ export function createIdleReleaseService(deps: IdleReleaseDeps): IdleReleaseServ
 
     if (!outcome.exited) {
       deps.registry.finishRelease(name, { released: false, reason: "exit-unconfirmed" });
-      warn(`成员 "${name}" 在 SIGKILL 后仍未观察到退出事件，放弃标记休眠（成员保持已停止）`);
+      warn(
+        `成员 "${name}" 未观察到退出事件（已发送 SIGTERM${outcome.escalated ? " 并升级 SIGKILL" : ""}），放弃标记休眠（成员保持已停止）`
+      );
+      return { released: false, reason: "exit-unconfirmed" };
+    }
+
+    // 「本来就没了」不是崩溃：两次 stop 之间进程自己走了且没留下退出信息时，
+    // 无法判断正常/异常，按退出未确认处理（不重复发崩溃通知——真实崩溃的
+    // 退出码会在进程退出事件里被观察到，走下面的异常分支）。
+    const noProcessInfo =
+      outcome.exitCode === null && outcome.exitSignal === null && !outcome.escalated;
+    if (noProcessInfo) {
+      deps.registry.finishRelease(name, { released: false, reason: "exit-unconfirmed" });
+      warn(`成员 "${name}" 在释放前已不在运行，未观察到退出信息，放弃标记休眠`);
       return { released: false, reason: "exit-unconfirmed" };
     }
 
@@ -259,7 +285,7 @@ export function createIdleReleaseService(deps: IdleReleaseDeps): IdleReleaseServ
       // 设置读取异常 → 本轮不释放（与 resolver 同方向：结束进程需要确定性）。
       return result;
     }
-    const resolved = resolveIdleRelease(settings);
+    const resolved = (deps.resolveSettings ?? resolveIdleRelease)(settings);
     if (!resolved.enabled) return result;
 
     let session: IdleReleaseSession;
@@ -274,6 +300,10 @@ export function createIdleReleaseService(deps: IdleReleaseDeps): IdleReleaseServ
     const capturedEpoch = epoch;
 
     // 1) 维护空闲起点：状态不是 idle 就清掉；首次观察到 idle 盖章（已有值不覆盖）。
+    //    已知精度限制（方案 §6.3）：起点只在下一次扫描时盖章，短于一个轮询周期
+    //    （60s）的工作突发若恰好落在两次扫描之间，不会清掉起点 → 有效空闲窗最长
+    //    短一个周期。方向是「更早释放」，但释放前置条件（探测/在途工作）仍会拦住；
+    //    若需精确到事件，阶段 3 可改为 agent_end 事件驱动清零。
     for (const name of session.members) {
       if (deps.memberOpsStates.get(name) === "idle") deps.registry.stampIdle(name, now);
       else deps.registry.clearIdle(name);
@@ -281,17 +311,12 @@ export function createIdleReleaseService(deps: IdleReleaseDeps): IdleReleaseServ
 
     // 2) 逐个成员判定 + 释放（串行：释放是重操作，且 stop 调用次数要可控）。
     for (const name of session.members) {
-      const syncReason = checkSyncConditions(name, now, resolved.idleMinutes);
-      if (syncReason) {
-        result.skipped.push({ name, reason: syncReason });
+      const checked = checkSyncConditions(name, now, resolved.idleMinutes);
+      if ("reason" in checked) {
+        result.skipped.push({ name, reason: checked.reason });
         continue;
       }
-
-      const handle = deps.getHandle(name);
-      if (!handle) {
-        result.skipped.push({ name, reason: "no-handle" });
-        continue;
-      }
+      const handle = checked.handle;
 
       let probe: RuntimeProbe | null;
       try {
@@ -361,7 +386,11 @@ export function createIdleReleaseService(deps: IdleReleaseDeps): IdleReleaseServ
       epoch++;
       if (timerHandle) return;
       timerHandle = timerApi.setInterval(() => {
-        void service.runOnce();
+        // runOnce 内部已兜底（catch → 空结果 + warn）；这里再挂一层是防御未来
+        // 改动引入的 unhandled rejection（现代 Node 默认会终止进程）。
+        void service.runOnce().catch(() => {
+          /* 见上 */
+        });
       }, pollMs);
       // 不持有事件循环：会话结束后残留的定时器不得让进程无法退出。
       const maybe = timerHandle as unknown as { unref?: () => void };
@@ -379,9 +408,15 @@ export function createIdleReleaseService(deps: IdleReleaseDeps): IdleReleaseServ
       // 不重叠：上一轮还在探测/停止时直接跳过（60 秒后自然重试）。
       if (scanning) return { released: [], skipped: [] };
       scanning = true;
-      const now = nowOverride ?? deps.now?.() ?? Date.now();
       try {
+        // now 求值也在 try 内：时钟注入抛错不得让 scanning 永久为 true（扫描静默死掉）。
+        const now = nowOverride ?? deps.now?.() ?? Date.now();
         return await scanOnce(now);
+      } catch (err) {
+        // 定时器回调里的逃逸异常会变成 unhandled rejection（现代 Node 默认终止
+        // 进程）；这里兜底成「本轮放弃」，只留一行 warn。
+        warn(`本轮扫描异常，已跳过：${err instanceof Error ? err.message : String(err)}`);
+        return { released: [], skipped: [] };
       } finally {
         scanning = false;
       }

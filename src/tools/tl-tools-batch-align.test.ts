@@ -833,6 +833,30 @@ describe("team_send_and_wait batch barrier (phase 3)", () => {
     expect(lastPendingCorrId.has("a")).toBe(false);
   });
 
+  it("S3：同成员在等待收尾前又被派发（新 corrId）→ 不误删新 corrId", async () => {
+    setup = setupBarrier({ states: { a: "idle" }, handles: { a: {} } });
+    ({ executeFn, messageQueue, lastPendingCorrId } = setup);
+    setup.responseWaiter.waitForResponse = vi.fn(
+      () => new Promise<never>(() => {})
+    ) as any;
+
+    // 模拟「本次等待收尾前，同成员又起了一次派发」：最新 corrId 已被覆盖。
+    const originalEnqueue = messageQueue.enqueue as any;
+    (messageQueue.enqueue as any) = vi.fn((msg: any) => {
+      originalEnqueue(msg);
+      lastPendingCorrId.set(msg.to, "newer-corr");
+    });
+
+    await executeAndSettle({
+      tasks: [{ to: "a", content: "task-a" }],
+      nextSteps: "next",
+    });
+
+    // 收尾清理只能删自己那条 corrId，不能把更新的值一并删掉（否则下一次等待
+    // 的配对信息丢失、闲置释放判定也会误判）。
+    expect(lastPendingCorrId.get("a")).toBe("newer-corr");
+  });
+
   it("non-barrier paths produce NO marked messages (summarizer hard requirement)", async () => {
     // Legacy call without DI (no getAutoCompact/getHandle/autoCompact): batch
     // messages must go through the exact legacy path — no marker anywhere.

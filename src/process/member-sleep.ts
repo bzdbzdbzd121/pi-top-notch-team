@@ -16,6 +16,13 @@ import type { TeamMessage } from "../channel/types";
 /** 成员的派发视角状态：「运行 / 休眠（可唤醒）/ 释放中 / 唤醒中 / 其它（拒绝）」。 */
 export type MemberDisposition = "running" | "released" | "releasing" | "waking" | "dead";
 
+/**
+ * 连续唤醒失败达到该次数后停止自动休眠/唤醒该成员，直到人工 `start_member` 成功
+ * （方案 §3.3 第 9 步 / §3.5）。收敛成常量：同一数字同时被释放判定与唤醒流程消费，
+ * 写死在两处会漂移（决策 #48 的教训）。
+ */
+export const MAX_WAKE_FAILURES = 2;
+
 /** 一次释放尝试的结果（方案 §5 阶段 1 验收 3）。 */
 export interface ReleaseOutcome {
   /** true = 进程已确认退出且退出方式正常，已标记休眠。 */
@@ -60,7 +67,13 @@ export interface MemberSleepRegistry {
 
   /** 开始一次释放。false = 已有释放/唤醒在飞，或成员已标记休眠。 */
   beginRelease(name: string): boolean;
-  /** 结束释放并结算结果（唤醒流程可 await 到同一个 outcome）。 */
+  /**
+   * 结束释放并结算结果（唤醒流程可 await 到同一个 outcome）。
+   * 契约（阶段 2 消费，见方案 §3.2/§3.3）：
+   *  - 结算后条目**保留**在 releasing 表里，`releasePromise()` 之后仍返回同一个
+   *    已结算 promise（唤醒在释放刚结束时才能拿到结果；重复调用幂等）；
+   *  - 下一次 `beginRelease()` 会替换该条目（新一次释放不继承旧结果）。
+   */
   finishRelease(name: string, outcome: ReleaseOutcome): void;
   /** 正在释放（含已结算）的 promise；无释放记录 → undefined。 */
   releasePromise(name: string): Promise<ReleaseOutcome> | undefined;
@@ -86,13 +99,22 @@ export interface MemberSleepRegistry {
   noteWakeFailure(name: string): void;
   noteWakeSuccess(name: string): void;
 
-  /** 唤醒期间待发消息入队（to 改写为 receiver）。 */
+  /**
+   * 唤醒期间待发消息入队（to 改写为 receiver）。
+   * 返回值恒为 true：当前不存在拒绝入队的条件（溢出丢的是最旧一条，不是新消息）；
+   * 保留布尔返回是为了阶段 2 若新增「超限拒绝」策略时不用改接口。
+   */
   enqueue(name: string, receiver: string, message: TeamMessage): boolean;
   /** 原子取走该成员的全部待发消息（FIFO）。 */
   drainOutbox(name: string): OutboxEntry[];
   outboxSize(name: string): number;
 
-  /** 会话结束/新会话：清空全部登记（防跨会话残留）。 */
+  /**
+   * 会话结束/新会话：清空全部登记（防跨会话残留）。
+   * 契约（阶段 2 消费）：调用后释放中条目的 promise **永不结算**（`finishRelease`
+   * 变 no-op）。唤醒流程不得跨 clearAll 持有并 await 该 promise——会话结束时
+   * 迟到唤醒靠 epoch/sessionId 复核放弃，不靠这个 promise。
+   */
   clearAll(): void;
 }
 

@@ -388,13 +388,19 @@ describe("createMemberProcess", () => {
     emitReadyStdout(stdout);
     await startPromise;
 
-    // kill() without emitting exit: the process never confirms it died
-    mockProcess.kill = vi.fn();
+    // 模拟 Node 的真实行为：SIGTERM 发送成功后立刻把 killed 置 true，
+    // 但进程仍不退出（这就是修复前 SIGKILL 升级成为死代码的场景）。
+    mockProcess.kill = vi.fn((signal: string) => {
+      mockProcess.killed = true;
+      killCalls.push(signal);
+    });
+    const killCalls: string[] = [];
     vi.useFakeTimers();
     try {
       const stopPromise = member.stop();
       await vi.advanceTimersByTimeAsync(3000);
-      expect(mockProcess.kill).toHaveBeenLastCalledWith("SIGKILL");
+      // 升级判据必须只看进程自身的退出事实，不能看 child.killed。
+      expect(killCalls).toEqual(["SIGTERM", "SIGKILL"]);
       await vi.advanceTimersByTimeAsync(2000);
       const outcome = await stopPromise;
       expect(outcome).toEqual({
@@ -410,7 +416,40 @@ describe("createMemberProcess", () => {
     }
   });
 
-  it("stop() resolves exited=true with SIGKILL details when the exit arrives during the grace window", async () => {
+  it("retries a lingering process on a second stop() (never-stopped cleanup path)", async () => {
+    const { process: mockProcess, stdout } = createMockSpawn();
+    const spawnMock = vi.fn().mockReturnValue(mockProcess);
+    const member = createMemberProcess(defaultConfig, spawnMock);
+    const startPromise = member.start();
+    emitReadyStdout(stdout);
+    await startPromise;
+
+    // 第一次 stop 升级到 SIGKILL 但始终没有退出事件（例如 D 状态）。
+    const killCalls: string[] = [];
+    mockProcess.kill = vi.fn((signal: string) => {
+      mockProcess.killed = true;
+      killCalls.push(signal);
+    });
+    vi.useFakeTimers();
+    try {
+      const first = member.stop();
+      await vi.advanceTimersByTimeAsync(5000);
+      await expect(first).resolves.toMatchObject({ exited: false, escalated: true });
+
+      // 第二次 stop 必须重新发信号（句柄 status 已是 stopped 但进程可能还活着）；
+      // 修复前这里会走早退分支直接返回 exited:true，进程再也无法被回收。
+      const second = member.stop();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(killCalls.filter((s) => s === "SIGTERM")).toHaveLength(2);
+      mockProcess.emit("exit", 0, "SIGTERM");
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(second).resolves.toMatchObject({ exited: true, exitSignal: "SIGTERM" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("removes the temporary exit listener when the exit is never observed (S4)", async () => {
     const { process: mockProcess, stdout } = createMockSpawn();
     const spawnMock = vi.fn().mockReturnValue(mockProcess);
     const member = createMemberProcess(defaultConfig, spawnMock);
@@ -419,10 +458,36 @@ describe("createMemberProcess", () => {
     await startPromise;
 
     mockProcess.kill = vi.fn();
+    const baseline = mockProcess.listenerCount("exit");
+    vi.useFakeTimers();
+    try {
+      const stopPromise = member.stop();
+      await vi.advanceTimersByTimeAsync(5000);
+      await stopPromise;
+      expect(mockProcess.listenerCount("exit")).toBe(baseline);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stop() resolves exited=true with SIGKILL details when the exit arrives during the grace window", async () => {
+    const { process: mockProcess, stdout } = createMockSpawn();
+    const spawnMock = vi.fn().mockReturnValue(mockProcess);
+    const member = createMemberProcess(defaultConfig, spawnMock);
+    const startPromise = member.start();
+    emitReadyStdout(stdout);
+    await startPromise;
+
+    const killCalls: string[] = [];
+    mockProcess.kill = vi.fn((signal: string) => {
+      mockProcess.killed = true;
+      killCalls.push(signal);
+    });
     vi.useFakeTimers();
     try {
       const stopPromise = member.stop();
       await vi.advanceTimersByTimeAsync(3000);
+      expect(killCalls).toEqual(["SIGTERM", "SIGKILL"]);
       mockProcess.emit("exit", null, "SIGKILL");
       await vi.advanceTimersByTimeAsync(2000);
       const outcome = await stopPromise;

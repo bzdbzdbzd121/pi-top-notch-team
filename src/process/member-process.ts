@@ -29,6 +29,18 @@ function utf8ByteLength(str: string): number {
   return Buffer.byteLength(str, "utf-8");
 }
 
+/**
+ * 发信号并容忍失败（进程已退出/无权限/已释放）。停止路径不能因信号抛错而留下
+ * 监听器或让调用方看到异常——退出确认由 exit 事件决定，不依赖 kill 的返回值。
+ */
+function killProc(proc: ChildProcess, signal: NodeJS.Signals): void {
+  try {
+    proc.kill(signal);
+  } catch {
+    /* fail-open */
+  }
+}
+
 export interface MemberProcessConfig {
   name: string;
   role: string;
@@ -89,7 +101,7 @@ export interface StopOutcome {
   exited: boolean;
   exitCode: number | null;
   exitSignal: string | null;
-  /** 本次停止是否升级为 SIGKILL。 */
+  /** 本次停止是否真的发过 SIGKILL（自带标志判断，不看 child.killed）。 */
   escalated: boolean;
 }
 
@@ -466,10 +478,26 @@ export function createMemberProcess(
         }
       }
 
-      if (!child || status !== "running") {
+      // 只认子进程自身的退出事实（exitCode/signalCode）。不能看 `status`：前一次
+      // stop 已把它写成 stopped，但进程可能仍未退出（SIGKILL 后在 D 状态或正在
+      // 收尾）——那种情况下必须允许再次发信号，否则该进程再也无法被任何停止路径
+      // 回收。也不能看 `child.killed`：Node 在 SIGTERM 发送成功后就把它置 true
+      // （实测），据此判断会让 SIGKILL 升级变成死代码。
+      const proc = child;
+      const procMayBeAlive =
+        proc !== null &&
+        (proc.exitCode ?? null) === null &&
+        (proc.signalCode ?? null) === null;
+      if (!procMayBeAlive) {
         status = "stopped";
         // 没有活进程可等：对调用方而言「进程已经不在了」是真的。
-        return { exited: true, exitCode: null, exitSignal: null, escalated: false };
+        // 若已知退出信息（两次 stop 之间进程自己退了）就一并带上，供释放流程分流。
+        return {
+          exited: true,
+          exitCode: proc?.exitCode ?? null,
+          exitSignal: proc?.signalCode ?? null,
+          escalated: false,
+        };
       }
 
       // Mark as stopped BEFORE sending the signal, so the exit handler
@@ -479,16 +507,19 @@ export function createMemberProcess(
 
       // Capture this stop's exit details (code/signal) while waiting.
       let exitInfo: { code: number | null; signal: string | null } | null = null;
+      let resolveExit!: () => void;
       const exitPromise = new Promise<void>((resolve) => {
-        child!.once("exit", (code, signal) => {
-          exitInfo = { code, signal: signal ?? null };
-          resolve();
-        });
+        resolveExit = resolve;
       });
+      const onExit = (code: number | null, signal: string | null) => {
+        exitInfo = { code, signal: signal ?? null };
+        resolveExit();
+      };
+      // 1. Register exit listener BEFORE sending the signal
+      proc.once("exit", onExit);
 
-      // 1. Register exit listener BEFORE sending the signal (done above)
       // 2. Then send SIGTERM
-      child.kill("SIGTERM");
+      killProc(proc, "SIGTERM");
 
       // 3. Race: wait for graceful exit or timeout → SIGKILL
       let escalated = false;
@@ -497,9 +528,10 @@ export function createMemberProcess(
         exitPromise,
         new Promise<void>((resolve) => {
           escalateTimer = setTimeout(() => {
-            escalated = true;
-            if (child && !child.killed) {
-              child.kill("SIGKILL");
+            // 不重复升级（自带标志），且只在进程仍未退出时发 SIGKILL。
+            if (!exitInfo && (proc.exitCode ?? null) === null && (proc.signalCode ?? null) === null) {
+              killProc(proc, "SIGKILL");
+              escalated = true;
             }
             resolve();
           }, 3000);
@@ -520,6 +552,9 @@ export function createMemberProcess(
         ]);
         if (graceTimer) clearTimeout(graceTimer);
       }
+
+      // 只摘掉本次注册的监听器（exited:false 也不留残留监听器）。
+      proc.off("exit", onExit);
 
       if (!exitInfo) {
         // 未观察到退出事件：保留 pid/child（调用方据此放弃标记休眠）。

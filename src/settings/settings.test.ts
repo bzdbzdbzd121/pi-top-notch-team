@@ -860,6 +860,25 @@ describe("idleRelease (闲置成员自动释放)", () => {
     }
   });
 
+  it("S7：非对象（含数组）idleRelease → 默认值 + 告警一次（数组不再被当对象静默忽略）", () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      for (const raw of ["[]", "null"]) {
+        writeFileSync(getSettingsPath(tmpDir), `idleRelease: ${raw}\n`, "utf-8");
+        expect(loadSettings(tmpDir).idleRelease).toEqual({ enabled: false, idleMinutes: 30 });
+        const warns = () =>
+          warnSpy.mock.calls.filter(
+            (c) => String(c[0]).includes(tmpDir) && String(c[0]).includes("idleRelease")
+          );
+        expect(warns()).toHaveLength(1);
+        loadSettings(tmpDir);
+        expect(warns()).toHaveLength(1);
+      }
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
   it("does not warn when the key is absent", () => {
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {

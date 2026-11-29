@@ -12,6 +12,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createMockContext } from "./test/fixtures/mock-extension-api";
+import { DEFAULT_SETTINGS } from "./settings/settings";
+import { resolveIdleRelease } from "./settings/resolve-idle-release";
 
 const h = vi.hoisted(() => ({
   start: vi.fn(),
@@ -135,6 +137,17 @@ describe("idle-release wiring (阶段 1)", () => {
     }
     // 权威探测走 member-session 的真实实现（函数形态）
     expect(typeof deps.probe).toBe("function");
+  });
+
+  it("生产接线不绕过阶段闸门：未注入 resolveSettings，YAML 开启也不释放", () => {
+    const deps = h.deps[0];
+    expect(deps.resolveSettings).toBeUndefined();
+    expect(
+      resolveIdleRelease({
+        ...structuredClone(DEFAULT_SETTINGS),
+        idleRelease: { enabled: true, idleMinutes: 1 },
+      }).enabled
+    ).toBe(false);
   });
 
   it("会话开始启动扫描器，并先清掉上一会话的休眠登记", async () => {

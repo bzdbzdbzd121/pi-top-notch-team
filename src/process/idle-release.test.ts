@@ -5,6 +5,7 @@ import type { MemberProcessHandle, StopOutcome } from "./member-process";
 import type { RuntimeProbe } from "./member-session";
 import type { MemberOperationalState } from "../session/context";
 import { DEFAULT_SETTINGS, type TeamSettings } from "../settings/settings";
+import { resolveIdleRelease } from "../settings/resolve-idle-release";
 
 const NOW = 1_000_000_000;
 const IDLE_MINUTES = 30;
@@ -90,6 +91,9 @@ function makeHarness(overrides: Partial<IdleReleaseDeps> = {}, idleMs = IDLE_MIN
     now: () => NOW,
     getSession: () => ({ active: true, sessionId: "s1", members: ["coder"] }),
     getSettings: () => enabledSettings(),
+    // 阶段闸门（IDLE_RELEASE_AVAILABLE=false）只保护生产：测试通过解析注入打开，
+    // 以便验证释放算法本身（这与生产闸门互不影响，见下方阶段闸门用例）。
+    resolveSettings: (settings) => resolveIdleRelease(settings, true),
     getHandle: (name) => (name === "coder" ? handle : undefined),
     memberOpsStates: opsStates,
     lastPendingCorrId,
@@ -150,6 +154,18 @@ describe("idle-release — 判定矩阵（任一条件不满足 → 不释放）
     expect(h.probe).not.toHaveBeenCalled();
     expect(h.handle.stop).not.toHaveBeenCalled();
     expect(h.notifyTl).not.toHaveBeenCalled();
+    expect(h.notifyUser).not.toHaveBeenCalled();
+    expect(h.markManifestReleased).not.toHaveBeenCalled();
+  });
+
+  it("阶段闸门：YAML/快照把 enabled 写成 true 也不释放（阶段 1 无唤醒，默认解析被闸门拦住）", async () => {
+    // 不注入 resolveSettings → 生产默认解析（IDLE_RELEASE_AVAILABLE=false）
+    const h = makeHarness({ resolveSettings: undefined });
+    const result = await createIdleReleaseService(h.deps).runOnce(NOW);
+
+    expect(result).toEqual({ released: [], skipped: [] });
+    expect(h.probe).not.toHaveBeenCalled();
+    expect(h.handle.stop).not.toHaveBeenCalled();
     expect(h.notifyUser).not.toHaveBeenCalled();
     expect(h.markManifestReleased).not.toHaveBeenCalled();
   });
@@ -404,6 +420,21 @@ describe("idle-release — 释放执行与退出确认", () => {
     expect(h.notifyTl).not.toHaveBeenCalled();
   });
 
+  it("S1：「本来就没了」（exited=true 且无退出信息、未升级）不当作崩溃，不发通知", async () => {
+    const h = makeHarness({
+      getHandle: () =>
+        makeHandle({
+          stop: async () =>
+            normalExit({ exited: true, exitCode: null, exitSignal: null, escalated: false }),
+        }),
+    });
+    const result = await createIdleReleaseService(h.deps).runOnce(NOW);
+
+    expect(result.skipped).toEqual([{ name: "coder", reason: "exit-unconfirmed" }]);
+    expect(h.notifyTl).not.toHaveBeenCalled();
+    expect(h.registry.isReleased("coder")).toBe(false);
+  });
+
   it("stop 抛错 → 按退出未确认处理（不标记休眠）", async () => {
     const h = makeHarness({
       getHandle: () =>
@@ -492,6 +523,7 @@ describe("idle-release — 释放执行与退出确认", () => {
       now: () => now,
       getSession: () => ({ active: true, sessionId: "s1", members: names }),
       getSettings: () => enabledSettings(),
+      resolveSettings: (settings) => resolveIdleRelease(settings, true),
       getHandle: (n) => handles.get(n),
       memberOpsStates: opsStates,
       lastPendingCorrId: new Map(),
@@ -606,6 +638,24 @@ describe("idle-release — 扫描器生命周期", () => {
     await first;
     expect(h.probe).toHaveBeenCalledTimes(1);
     expect(h.handle.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("S2：时钟注入抛错不会让扫描永久卡死（下一轮仍能正常工作），也不产生未处理异常", async () => {
+    let boom = true;
+    const h = makeHarness();
+    h.deps.now = () => {
+      if (boom) throw new Error("clock exploded");
+      return NOW;
+    };
+    const service = createIdleReleaseService(h.deps);
+
+    await expect(service.runOnce()).resolves.toEqual({ released: [], skipped: [] });
+    expect(h.handle.stop).not.toHaveBeenCalled();
+
+    boom = false;
+    // scanning 已复位：第二轮正常执行并释放
+    const second = await service.runOnce();
+    expect(second.released).toEqual(["coder"]);
   });
 
   it("stop() 中止在飞扫描的后续判定（探测回来发现会话已停用）", async () => {

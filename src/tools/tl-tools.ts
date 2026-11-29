@@ -1313,13 +1313,10 @@ async function waitWithAllIdleCheck(
   // 未回复成员也要删 lastPendingCorrId：否则该表会永久留下一串「看起来还有在途
   // 任务」的 corrId——闲置释放判定（决策 #53）会据此拒绝休眠合法空闲的成员，
   // 而队列表本身只服务下一次派发前的「成员已停止」早退判定（已由句柄状态覆盖）。
+  // 删除前比对值：同成员在本次等待收尾前又被派发（新 corrId）时不得误删新值。
   for (const t of tasks) {
-    if (results.has(t.to)) {
-      lastPendingCorrId.delete(t.to);
-    } else {
-      responseWaiter.cancelByCorrId(t.corrId);
-      lastPendingCorrId.delete(t.to);
-    }
+    if (!results.has(t.to)) responseWaiter.cancelByCorrId(t.corrId);
+    if (lastPendingCorrId.get(t.to) === t.corrId) lastPendingCorrId.delete(t.to);
   }
 
   const parts: string[] = [];

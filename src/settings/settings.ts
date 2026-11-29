@@ -144,6 +144,15 @@ export const DEFAULT_SETTINGS: TeamSettings = {
 
 const SETTINGS_FILE = "settings.yaml";
 
+/**
+ * 纯对象判定（与 session-settings.sanitizeSnapshotData 的 isPlainObject 同语义）：
+ * 数组/null 都不算对象。`typeof x === "object"` 会把 `idleRelease: []` 当合法对象
+ * 静默忽略且不告警（S7）。
+ */
+function isPlainSettingsObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 /** 近似意图非法值 warn 去重（每文件路径一次；loadSettings 每 dispatch 高频调用，防刷屏）。 */
 const warnedApproximatePeerMessaging = new Set<string>();
 const warnedApproximateAgentSession = new Set<string>();
@@ -371,7 +380,7 @@ export function loadSettings(rootDir: string): TeamSettings {
     // (filePath, kind) 去重：形态错 / enabled 非法两类独立，避免后一个问题被吞掉。
     // 文案不引导「用 0 关闭」——关闭只能走 enabled: false（0 不是合法分钟数）。
     const ir = rawData.idleRelease;
-    if (typeof ir === "object" && ir !== null) {
+    if (isPlainSettingsObject(ir)) {
       const irObj = ir as Record<string, unknown>;
       if (typeof irObj.enabled === "boolean") {
         settings.idleRelease!.enabled = irObj.enabled;

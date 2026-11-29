@@ -14,6 +14,14 @@ import type { TeamSettings } from "./settings";
  * 永远比误杀一个成员安全（方案 §4.13）。
  */
 
+/**
+ * 阶段闸门（阶段 1/2 必修）：唤醒尚不存在，释放出去的成员无法被派发重新拉起，
+ * 而用户提示会承诺「派发任务时自动唤醒」。所以**即使 settings.yaml 手写
+ * `idleRelease.enabled: true`（或临时快照里是开启）也不生效**——默认值只是默认，
+ * 不是闸门。阶段 2 接入唤醒后把这里改成 true（一处改动）。
+ */
+export const IDLE_RELEASE_AVAILABLE = false;
+
 /** 默认阈值（分钟）。方案建议 30 分钟：避开多轮派发节奏、MCP 索引重建与提示缓存窗口。 */
 export const DEFAULT_IDLE_RELEASE_MINUTES = 30;
 /** 合法区间下限：回合收尾窗口、3 秒自动回复、60 秒去重窗口都在秒级，1 分钟是安全下限。 */
@@ -24,6 +32,7 @@ export const MAX_IDLE_RELEASE_MINUTES = 1440;
 /**
  * 默认开关（阶段 1/2 为 false；阶段 3 改为 true）。收敛成常量是为了让阶段 3
  * 的默认值切换只改一行，且在 resolver / DEFAULT_SETTINGS 两处不会漂移。
+ * 注意：它不是闸门——闸门是 IDLE_RELEASE_AVAILABLE。
  */
 export const DEFAULT_IDLE_RELEASE_ENABLED = false;
 
@@ -50,24 +59,36 @@ export function normalizeIdleReleaseMinutes(value: unknown): number {
 /**
  * 解析生效的闲置释放配置。`settings` 缺省 / 字段缺省 → 默认（阶段 1 为关闭）；
  * 访问异常 → 关闭（保守方向，见文件头）。
+ *
+ * `available` 是阶段闸门（默认 IDLE_RELEASE_AVAILABLE = false）。显式传入只用于
+ * 测试验证释放算法本身；生产调用点不得传。
  */
-export function resolveIdleRelease(settings?: TeamSettings): ResolvedIdleRelease {
+export function resolveIdleRelease(
+  settings?: TeamSettings,
+  available: boolean = IDLE_RELEASE_AVAILABLE
+): ResolvedIdleRelease {
   try {
     const configured = settings?.idleRelease;
     return {
-      // 只认字面量 true：undefined / 非布尔 / 读取异常一律视为关闭（不释放）。
-      enabled: configured?.enabled === true,
+      // 闸门 + 用户意图双与：闸门关闭时无论配置如何都不释放；用户没开也不释放。
+      // 只认字面量 true（undefined / 非布尔 / 读取异常一律视为关闭）。
+      enabled: available && configured?.enabled === true,
       idleMinutes: normalizeIdleReleaseMinutes(configured?.idleMinutes),
     };
   } catch {
     return { enabled: false, idleMinutes: DEFAULT_IDLE_RELEASE_MINUTES };
   }
 }
+
 /**
  * 菜单标签：「开启 · 空闲 30 分钟」/「关闭」。
  * （阶段 1 不暴露菜单，但 resolver 的文案与行为同源，避免阶段 3 再写第二套。）
+ * 闸门关闭时显示「关闭」是诚实结果——这个构建确实不会释放任何成员。
  */
-export function describeIdleReleaseSetting(settings?: TeamSettings): string {
-  const resolved = resolveIdleRelease(settings);
+export function describeIdleReleaseSetting(
+  settings?: TeamSettings,
+  available: boolean = IDLE_RELEASE_AVAILABLE
+): string {
+  const resolved = resolveIdleRelease(settings, available);
   return resolved.enabled ? `开启 · 空闲 ${resolved.idleMinutes} 分钟` : "关闭";
 }

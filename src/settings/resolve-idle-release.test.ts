@@ -3,6 +3,7 @@ import { DEFAULT_SETTINGS, type TeamSettings } from "./settings";
 import {
   DEFAULT_IDLE_RELEASE_ENABLED,
   DEFAULT_IDLE_RELEASE_MINUTES,
+  IDLE_RELEASE_AVAILABLE,
   MIN_IDLE_RELEASE_MINUTES,
   MAX_IDLE_RELEASE_MINUTES,
   normalizeIdleReleaseMinutes,
@@ -29,12 +30,23 @@ describe("resolveIdleRelease", () => {
     expect(resolveIdleRelease(settings).enabled).toBe(false);
   });
 
-  it("显式 enabled: true → 开启；false → 关闭", () => {
+  it("阶段闸门关闭（默认）：即使 YAML 开启也不生效（唤醒尚不存在）", () => {
+    expect(IDLE_RELEASE_AVAILABLE).toBe(false);
+    const enabledByYaml = makeSettings({ idleRelease: { enabled: true, idleMinutes: 30 } });
+    // 默认可用性参数 = IDLE_RELEASE_AVAILABLE = false → 不释放
+    expect(resolveIdleRelease(enabledByYaml).enabled).toBe(false);
+    // 显式传入可用性（仅测试/阶段 2 使用）才反映用户意图
+    expect(resolveIdleRelease(enabledByYaml, true).enabled).toBe(true);
+  });
+
+  it("显式 enabled: true → 开启；false → 关闭（闸门打开时）", () => {
     expect(
-      resolveIdleRelease(makeSettings({ idleRelease: { enabled: true, idleMinutes: 30 } })).enabled
+      resolveIdleRelease(makeSettings({ idleRelease: { enabled: true, idleMinutes: 30 } }), true)
+        .enabled
     ).toBe(true);
     expect(
-      resolveIdleRelease(makeSettings({ idleRelease: { enabled: false, idleMinutes: 30 } })).enabled
+      resolveIdleRelease(makeSettings({ idleRelease: { enabled: false, idleMinutes: 30 } }), true)
+        .enabled
     ).toBe(false);
   });
 
@@ -43,13 +55,13 @@ describe("resolveIdleRelease", () => {
       const s = makeSettings();
       // 绕过类型：模拟 YAML 解析出的非法形态
       (s as unknown as { idleRelease: unknown }).idleRelease = { enabled: bogus };
-      expect(resolveIdleRelease(s).enabled).toBe(false);
+      expect(resolveIdleRelease(s, true).enabled).toBe(false);
     }
   });
 
   it("idleMinutes 缺省 → 默认 30", () => {
     expect(
-      resolveIdleRelease(makeSettings({ idleRelease: { enabled: true } })).idleMinutes
+      resolveIdleRelease(makeSettings({ idleRelease: { enabled: true } }), true).idleMinutes
     ).toBe(DEFAULT_IDLE_RELEASE_MINUTES);
   });
 
@@ -58,7 +70,8 @@ describe("resolveIdleRelease", () => {
       resolveIdleRelease(
         makeSettings({
           idleRelease: { enabled: true, idleMinutes: idleMinutes as number | undefined },
-        })
+        }),
+        true
       ).idleMinutes;
     expect(withMinutes(MIN_IDLE_RELEASE_MINUTES)).toBe(1);
     expect(withMinutes(MAX_IDLE_RELEASE_MINUTES)).toBe(1440);
@@ -76,7 +89,7 @@ describe("resolveIdleRelease", () => {
         throw new Error("boom");
       },
     });
-    expect(resolveIdleRelease(settings)).toEqual({
+    expect(resolveIdleRelease(settings, true)).toEqual({
       enabled: false,
       idleMinutes: DEFAULT_IDLE_RELEASE_MINUTES,
     });
@@ -93,15 +106,27 @@ describe("normalizeIdleReleaseMinutes", () => {
 });
 
 describe("describeIdleReleaseSetting", () => {
-  it("开启态带阈值", () => {
+  it("开启态带阈值（闸门打开时）", () => {
     expect(
-      describeIdleReleaseSetting(makeSettings({ idleRelease: { enabled: true, idleMinutes: 45 } }))
+      describeIdleReleaseSetting(
+        makeSettings({ idleRelease: { enabled: true, idleMinutes: 45 } }),
+        true
+      )
     ).toBe("开启 · 空闲 45 分钟");
   });
 
   it("关闭态只显示「关闭」（不显示阈值，防误导）", () => {
     expect(
-      describeIdleReleaseSetting(makeSettings({ idleRelease: { enabled: false, idleMinutes: 45 } }))
+      describeIdleReleaseSetting(
+        makeSettings({ idleRelease: { enabled: false, idleMinutes: 45 } }),
+        true
+      )
+    ).toBe("关闭");
+  });
+
+  it("阶段闸门关闭时即便 YAML 开启也显示「关闭」（这个构建确实不释放）", () => {
+    expect(
+      describeIdleReleaseSetting(makeSettings({ idleRelease: { enabled: true, idleMinutes: 45 } }))
     ).toBe("关闭");
   });
 });

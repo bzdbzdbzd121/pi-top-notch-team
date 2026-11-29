@@ -1075,8 +1075,9 @@ describe("idleRelease 快照登记 (阶段 1：写快照 → 清内存 → resum
     expect(getSessionSettings()).toEqual({});
     expect(loadSessionSettingsSnapshot(sessionDir, "session-B")).toBe(true);
     expect(getSessionSettings()).toEqual({ idleRelease: { enabled: true, idleMinutes: 5 } });
+    // 快照语义用闸门打开的解析验证（阶段闸门本身由 resolve-idle-release.test.ts 锁定）
     expect(
-      resolveIdleRelease(resolveEffectiveSettings(makeGlobal(), getSessionSettings()))
+      resolveIdleRelease(resolveEffectiveSettings(makeGlobal(), getSessionSettings()), true)
     ).toEqual({ enabled: true, idleMinutes: 5 });
   });
 
@@ -1118,7 +1119,7 @@ describe("idleRelease 快照登记 (阶段 1：写快照 → 清内存 → resum
     expect(getSessionSettings().idleRelease).toEqual({ idleMinutes: 5 });
     // 回落到全局（阶段 1/2 = 关闭）而不是把字符串猜成开启
     expect(
-      resolveIdleRelease(resolveEffectiveSettings(makeGlobal(), getSessionSettings())).enabled
+      resolveIdleRelease(resolveEffectiveSettings(makeGlobal(), getSessionSettings()), true).enabled
     ).toBe(false);
   });
 });

@@ -238,6 +238,39 @@ describe("member-sleep registry — outbox", () => {
   });
 });
 
+describe("member-sleep registry — 契约（阶段 2 消费）", () => {
+  it("契约：releasing 条目结算后保留，releasePromise 仍返回已结算 promise", async () => {
+    const registry = createMemberSleepRegistry();
+    registry.beginRelease("coder");
+    registry.finishRelease("coder", { released: true });
+    const again = registry.releasePromise("coder");
+    expect(again).toBeDefined();
+    await expect(again!).resolves.toEqual({ released: true });
+    // 新一次释放替换旧结果（不继承）
+    registry.clearReleased("coder");
+    registry.beginRelease("coder");
+    let settled: unknown = "pending";
+    void registry.releasePromise("coder")!.then((o) => (settled = o));
+    await Promise.resolve();
+    expect(settled).toBe("pending");
+  });
+
+  it("契约：clearAll 后在飞释放的 promise 永不结算（唤醒流程不得跨 clearAll await 它）", async () => {
+    const registry = createMemberSleepRegistry();
+    registry.beginRelease("coder");
+    const promise = registry.releasePromise("coder")!;
+    let settled = false;
+    void promise.then(() => (settled = true));
+
+    registry.clearAll();
+    // 条目已删 → finishRelease 变 no-op，promise 永远悬空
+    registry.finishRelease("coder", { released: true });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    expect(registry.releasePromise("coder")).toBeUndefined();
+  });
+});
+
 describe("member-sleep registry — clearAll", () => {
   it("清空全部登记（会话结束/新会话防跨会话残留）", async () => {
     const registry = createMemberSleepRegistry();
