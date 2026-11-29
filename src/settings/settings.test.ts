@@ -62,16 +62,41 @@ describe("settings store", () => {
     expect(loaded.memberModel.mode).toBe("follow");
   });
 
-  it("returns DEFAULT_SETTINGS for corrupted YAML", () => {
-    writeFileSync(getSettingsPath(tmpDir), "memberModel: [broken: {", "utf-8");
-    const loaded = loadSettings(tmpDir);
-    expect(loaded).toEqual(DEFAULT_SETTINGS);
+  // 断言在阶段 3 加强（不是放宽）：文件存在但不可用时，除 idleRelease 外的
+  // 各项仍回默认，而 idleRelease 必须是**关闭**——读不到配置时不得结束成员进程。
+  it("returns defaults with idleRelease disabled for corrupted YAML（读不到配置不释放）", () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      writeFileSync(getSettingsPath(tmpDir), "memberModel: [broken: {", "utf-8");
+      const loaded = loadSettings(tmpDir);
+      expect(loaded).toEqual({ ...DEFAULT_SETTINGS, idleRelease: { enabled: false, idleMinutes: 30 } });
+      expect(loaded.idleRelease!.enabled).toBe(false);
+      expect(warnSpy.mock.calls.some((c) => String(c[0]).includes("闲置成员释放"))).toBe(true);
+      // warn 去重：扫描器每 60s 读一次，不能刷屏
+      loadSettings(tmpDir);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 
-  it("returns DEFAULT_SETTINGS for non-object YAML", () => {
-    writeFileSync(getSettingsPath(tmpDir), "- just\n- a\n- list\n", "utf-8");
+  it("returns defaults with idleRelease disabled for non-object YAML（列表/标量同理）", () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      writeFileSync(getSettingsPath(tmpDir), "- just\n- a\n- list\n", "utf-8");
+      const loaded = loadSettings(tmpDir);
+      expect(loaded).toEqual({ ...DEFAULT_SETTINGS, idleRelease: { enabled: false, idleMinutes: 30 } });
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("missing settings.yaml → 默认开启 + 30 分钟（「尚未配置」≠「配置不可用」）", () => {
+    expect(existsSync(getSettingsPath(tmpDir))).toBe(false);
     const loaded = loadSettings(tmpDir);
     expect(loaded).toEqual(DEFAULT_SETTINGS);
+    expect(loaded.idleRelease).toEqual({ enabled: true, idleMinutes: 30 });
   });
 
   it("ignores invalid mode values", () => {
@@ -836,6 +861,24 @@ describe("idleRelease (闲置成员自动释放)", () => {
         loadSettings(tmpDir);
         expect(warns()).toHaveLength(1);
       }
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("enabled: null / 缺省 = 未配置 → 默认开启且不告警（三者同一语义）", () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      for (const body of [
+        "idleRelease:\n  enabled: null\n",
+        "idleRelease:\n  idleMinutes: null\n",
+        "idleRelease:\n  enabled: true\n",
+        "other:\n  x: 1\n",
+      ]) {
+        writeFileSync(getSettingsPath(tmpDir), body, "utf-8");
+        expect(loadSettings(tmpDir).idleRelease).toEqual({ enabled: true, idleMinutes: 30 });
+      }
+      expect(warnSpy).not.toHaveBeenCalled();
     } finally {
       warnSpy.mockRestore();
     }

@@ -567,6 +567,7 @@ src/
     - **设置**：`idleRelease: { enabled: true, idleMinutes: 30 }`（阶段 3 起默认开启；1–1440，0/小数不接受）。`/team setting` 顶层第 11 项（「等待上限」之后）——**再新增顶层项必须先迁 `scrollSelect`**；子菜单：开关 / 空闲阈值 / 恢复默认（保留开关状态）。临时作用域字段级 pin；读取异常与非法值 → **不释放**（保守方向，与「放开能力」类开关相反）；关闭 = 与升级前逐字节一致（零探测/零 RPC/零消息，定时器空转 `unref`）。
     - **显示词面**（四处 + 状态栏）：状态栏 💤（无百分比、轮询跳过、与 ⏹️ 区分）、浮窗总览「休眠中/休眠」（复用 idle 色）、`/team status`「💤 休眠（空闲 N 分钟）」、`list_members`/`wait_and_get_member_status`「休眠（…无需 start_member）」；均不得出现「已停止」；显示依赖抛错 fail-open。
     - **可观测性**：成功路径零 TL 消息；失败/未续接/释放中崩溃各一条 `team-route`；意外分支一行 `console.warn`；`TOP_NOTCH_TEAM_IDLE_RELEASE_DEBUG=1` → 每次释放/唤醒决策一行到 stderr。
+    - **发布口径**：默认值与成员生命周期都变了，**升级后必须重启 `pi` 进程**（`/reload` 重新加载改动的 TS 未验证）；新默认只对重启后新开的团队会话生效。
     - **明确不做**：不回收 TL 进程；不改 `/team resume` 语义（休眠成员会被重启，内存回高位）；不做保热 K、休眠跨 resume 保留、休眠日志读取、统计（阶段 4）；不冻结进程（SIGSTOP 不释放内存）。
 
 ## Dependency Injection Pattern

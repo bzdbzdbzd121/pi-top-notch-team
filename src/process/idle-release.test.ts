@@ -4,7 +4,15 @@ import { createMemberSleepRegistry, type MemberSleepRegistry } from "./member-sl
 import type { MemberProcessHandle, StopOutcome } from "./member-process";
 import type { RuntimeProbe } from "./member-session";
 import type { MemberOperationalState } from "../session/context";
-import { DEFAULT_SETTINGS, type TeamSettings } from "../settings/settings";
+import {
+  DEFAULT_SETTINGS,
+  getSettingsPath,
+  loadSettings,
+  type TeamSettings,
+} from "../settings/settings";
+import { mkdtempSync, rmSync, writeFileSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const NOW = 1_000_000_000;
 const IDLE_MINUTES = 30;
@@ -122,6 +130,47 @@ function makeHarness(overrides: Partial<IdleReleaseDeps> = {}, idleMs = IDLE_MIN
     isWaitActive,
   };
 }
+
+describe("idle-release — 设置读取失败的两种方向（阶段 3 返工）", () => {
+  let root: string;
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "idle-release-settings-"));
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it("settings.yaml 损坏 → 读不到配置 → 不释放（零探测/零 stop），并 warn 一次", async () => {
+    writeFileSync(getSettingsPath(root), "idleRelease: [broken: {", "utf-8");
+    const h = makeHarness({ getSettings: () => loadSettings(root) });
+
+    const result = await createIdleReleaseService(h.deps).runOnce(NOW);
+
+    expect(result).toEqual({ released: [], skipped: [] });
+    expect(h.probe).not.toHaveBeenCalled();
+    expect(h.handle.stop).not.toHaveBeenCalled();
+    expect(console.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("settings.yaml 缺失 → 「尚未配置」→ 默认开启 + 30 分钟 → 照常释放", async () => {
+    const h = makeHarness({ getSettings: () => loadSettings(root) });
+
+    const result = await createIdleReleaseService(h.deps).runOnce(NOW);
+
+    expect(result.released).toEqual(["coder"]);
+  });
+
+  it("settings.yaml 存在但写入后被删除（existsSync 竞态）→ 不误判为损坏", async () => {
+    writeFileSync(getSettingsPath(root), "idleRelease:\n  enabled: true\n  idleMinutes: 30\n", "utf-8");
+    expect(loadSettings(root).idleRelease).toEqual({ enabled: true, idleMinutes: 30 });
+    unlinkSync(getSettingsPath(root));
+    // 删除后是「缺文件」→ 默认开启（不是读取失败）
+    expect(loadSettings(root).idleRelease).toEqual({ enabled: true, idleMinutes: 30 });
+    expect(console.warn).not.toHaveBeenCalled();
+  });
+});
 
 describe("idle-release — 判定矩阵（任一条件不满足 → 不释放）", () => {
   it("全满足 → 释放（停进程一次、标记休眠、清单清 pid、刷新显示）", async () => {

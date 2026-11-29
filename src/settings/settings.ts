@@ -171,14 +171,43 @@ const warnedIdleReleaseShape = new Set<string>();
 const warnedIdleReleaseEnabled = new Set<string>();
 const warnedIdleReleaseMinutes = new Set<string>();
 
+/** settings.yaml 读取/解析失败的 warn 去重（按文件路径：扫描器每 60s 读一次，不能刷屏）。 */
+const warnedSettingsReadFailure = new Set<string>();
+
 export function getSettingsPath(rootDir: string): string {
   return join(rootDir, SETTINGS_FILE);
 }
 
 /**
+ * 读取/解析 settings.yaml 失败时的兜底（**文件存在但不可用**）。
+ *
+ * 其它设置项维持既有语义（一律回默认；调用方本来就依赖这一点），但
+ * `idleRelease` 刻意置为**关闭**：读不到配置时不得结束成员进程（方案 §4.13
+ * 的异常方向）。这与 `allowPeerMessaging` / `allowAgentInitiatedSessions`
+ * 等「放开能力」开关的 fail-open 方向相反——那些误开只是多一条消息通道，
+ * 这里误开是杀进程。
+ *
+ * **文件缺失不走这里**：那是「尚未配置」，按默认（阶段 3 起 = 开启 + 30 分钟）。
+ */
+function settingsOnReadFailure(filePath: string, reason: string): TeamSettings {
+  if (!warnedSettingsReadFailure.has(filePath)) {
+    warnedSettingsReadFailure.add(filePath);
+    console.warn(
+      `[top-notch-team] settings: 无法读取 ${filePath}（${reason}），全部设置按默认值运行；` +
+        `「闲置成员释放」本次按关闭处理（读不到配置时不结束成员进程）。请修复或删除该文件后重试。`
+    );
+  }
+  const fallback = structuredClone(DEFAULT_SETTINGS);
+  fallback.idleRelease = { enabled: false, idleMinutes: DEFAULT_IDLE_RELEASE_MINUTES };
+  return fallback;
+}
+
+/**
  * Load global settings from <rootDir>/settings.yaml.
- * Returns DEFAULT_SETTINGS when the file is missing or invalid,
- * and back-fills missing fields with defaults.
+ * 文件缺失 → DEFAULT_SETTINGS（含默认的闲置释放：开启 + 30 分钟）。
+ * 文件存在但损坏/不可读/不是 YAML 映射 → 默认值，且 `idleRelease.enabled = false`
+ * （见 `settingsOnReadFailure`），并 warn 一次。
+ * Missing fields are back-filled with defaults.
  */
 export function loadSettings(rootDir: string): TeamSettings {
   const filePath = getSettingsPath(rootDir);
@@ -189,8 +218,9 @@ export function loadSettings(rootDir: string): TeamSettings {
   try {
     const raw = readFileSync(filePath, "utf-8");
     const data = parseYaml(raw);
-    if (typeof data !== "object" || data === null) {
-      return structuredClone(DEFAULT_SETTINGS);
+    if (typeof data !== "object" || data === null || Array.isArray(data)) {
+      // 合法 YAML 但不是映射（列表/标量）——配置不可用，按读取失败处理。
+      return settingsOnReadFailure(filePath, "内容不是 YAML 映射（应为 key: value）");
     }
 
     const settings: TeamSettings = structuredClone(DEFAULT_SETTINGS);
@@ -387,7 +417,11 @@ export function loadSettings(rootDir: string): TeamSettings {
       const irObj = ir as Record<string, unknown>;
       if (typeof irObj.enabled === "boolean") {
         settings.idleRelease!.enabled = irObj.enabled;
-      } else if (irObj.enabled !== undefined && !warnedIdleReleaseEnabled.has(filePath)) {
+      } else if (
+        irObj.enabled !== undefined &&
+        irObj.enabled !== null &&
+        !warnedIdleReleaseEnabled.has(filePath)
+      ) {
         warnedIdleReleaseEnabled.add(filePath);
         console.warn(
           `[top-notch-team] settings: idleRelease.enabled 值 ${JSON.stringify(irObj.enabled)} 非法（需要 true/false），已忽略并按默认（${DEFAULT_IDLE_RELEASE_ENABLED ? "开启" : "关闭"}）处理——请经 /team setting 或编辑 ${filePath} 修正。`
@@ -432,10 +466,10 @@ export function loadSettings(rootDir: string): TeamSettings {
     }
     return settings;
   } catch (err) {
-    console.warn(
-      `[top-notch-team] Failed to read settings file ${filePath}: ${err instanceof Error ? err.message : String(err)}`
+    return settingsOnReadFailure(
+      filePath,
+      err instanceof Error ? err.message : String(err)
     );
-    return structuredClone(DEFAULT_SETTINGS);
   }
 }
 
