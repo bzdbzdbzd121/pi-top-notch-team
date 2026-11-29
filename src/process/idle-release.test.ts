@@ -11,6 +11,11 @@ import {
   type TeamSettings,
 } from "../settings/settings";
 import { mkdtempSync, rmSync, writeFileSync, unlinkSync } from "node:fs";
+import {
+  loadEffectiveSettings,
+  resetSessionSettingsState,
+  setSessionSetting,
+} from "../settings/session-settings";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -162,13 +167,49 @@ describe("idle-release — 设置读取失败的两种方向（阶段 3 返工�
     expect(result.released).toEqual(["coder"]);
   });
 
-  it("settings.yaml 存在但写入后被删除（existsSync 竞态）→ 不误判为损坏", async () => {
+  it("settings.yaml 写入后又被删除 → 走「缺文件」分支，不误判为损坏（零告警）", async () => {
     writeFileSync(getSettingsPath(root), "idleRelease:\n  enabled: true\n  idleMinutes: 30\n", "utf-8");
     expect(loadSettings(root).idleRelease).toEqual({ enabled: true, idleMinutes: 30 });
     unlinkSync(getSettingsPath(root));
     // 删除后是「缺文件」→ 默认开启（不是读取失败）
     expect(loadSettings(root).idleRelease).toEqual({ enabled: true, idleMinutes: 30 });
     expect(console.warn).not.toHaveBeenCalled();
+  });
+});
+
+describe("idle-release — 会话内临时设置 overlay 与损坏文件（§38.10 契约）", () => {
+  let root: string;
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "idle-release-overlay-"));
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    resetSessionSettingsState();
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    resetSessionSettingsState();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it("磁盘文件损坏（→ 关闭）+ 会话内显式 enabled:true → 按用户意图释放", async () => {
+    writeFileSync(getSettingsPath(root), "idleRelease: [broken: {", "utf-8");
+    setSessionSetting("idleRelease", { enabled: true });
+    const h = makeHarness({ getSettings: () => loadEffectiveSettings(root) });
+
+    const result = await createIdleReleaseService(h.deps).runOnce(NOW);
+
+    // 用户刚表达的意图优先于「读不到配置时的保守猜测」
+    expect(loadEffectiveSettings(root).idleRelease).toEqual({ enabled: true, idleMinutes: 30 });
+    expect(result.released).toEqual(["coder"]);
+  });
+
+  it("磁盘文件损坏 + 无 overlay → 仍然不释放（overlay 是唯一例外）", async () => {
+    writeFileSync(getSettingsPath(root), "idleRelease: [broken: {", "utf-8");
+    const h = makeHarness({ getSettings: () => loadEffectiveSettings(root) });
+
+    const result = await createIdleReleaseService(h.deps).runOnce(NOW);
+
+    expect(result).toEqual({ released: [], skipped: [] });
+    expect(h.handle.stop).not.toHaveBeenCalled();
   });
 });
 

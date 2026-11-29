@@ -1,6 +1,6 @@
 import type { TeamSettings } from "../settings/settings";
 import { resolveIdleRelease } from "../settings/resolve-idle-release";
-import { idleReleaseDebug } from "./idle-release-debug";
+import { idleReleaseDebug, isIdleReleaseDebugEnabled } from "./idle-release-debug";
 import type { MemberOperationalState } from "../session/context";
 import type { MemberProcessHandle, StopOutcome } from "./member-process";
 import type { RuntimeProbe } from "./member-session";
@@ -253,7 +253,9 @@ export function createIdleReleaseService(deps: IdleReleaseDeps): IdleReleaseServ
       return { released: false, reason: "crashed-during-release" };
     }
 
-    idleReleaseDebug(`释放成功：${name}（sessionFile=${String(probe.sessionFile)}）`);
+    if (isIdleReleaseDebugEnabled()) {
+      idleReleaseDebug(`释放成功：${name}（sessionFile=${String(probe.sessionFile)}）`);
+    }
     deps.registry.noteReleased(name, {
       ...(probe.sessionFile ? { sessionFile: probe.sessionFile } : {}),
       ...(typeof probe.messageCount === "number" ? { messageCount: probe.messageCount } : {}),
@@ -291,7 +293,7 @@ export function createIdleReleaseService(deps: IdleReleaseDeps): IdleReleaseServ
     }
     const resolved = resolveIdleRelease(settings);
     if (!resolved.enabled) {
-      idleReleaseDebug("扫描跳过：开关关闭");
+      if (isIdleReleaseDebugEnabled()) idleReleaseDebug("扫描跳过：开关关闭");
       return result;
     }
 
@@ -385,12 +387,14 @@ export function createIdleReleaseService(deps: IdleReleaseDeps): IdleReleaseServ
       else result.skipped.push({ name, reason: outcome.reason ?? "release-failed" });
     }
 
-    idleReleaseDebug(
-      `扫描完成：released=[${result.released.join(", ")}]` +
-        (result.skipped.length > 0
-          ? ` skipped=[${result.skipped.map((s) => `${s.name}:${s.reason}`).join(", ")}]`
-          : "")
-    );
+    if (isIdleReleaseDebugEnabled()) {
+      idleReleaseDebug(
+        `扫描完成：released=[${result.released.join(", ")}]` +
+          (result.skipped.length > 0
+            ? ` skipped=[${result.skipped.map((s) => `${s.name}:${s.reason}`).join(", ")}]`
+            : "")
+      );
+    }
     return result;
   }
 

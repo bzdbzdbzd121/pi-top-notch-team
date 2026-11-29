@@ -1,5 +1,9 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { IDLE_RELEASE_DEBUG_ENV, idleReleaseDebug } from "./idle-release-debug";
+import {
+  IDLE_RELEASE_DEBUG_ENV,
+  idleReleaseDebug,
+  isIdleReleaseDebugEnabled,
+} from "./idle-release-debug";
 
 describe("idle-release 调试输出开关（方案 §4.15）", () => {
   afterEach(() => {
@@ -31,5 +35,16 @@ describe("idle-release 调试输出开关（方案 §4.15）", () => {
     });
     process.env[IDLE_RELEASE_DEBUG_ENV] = "1";
     expect(() => idleReleaseDebug("x")).not.toThrow();
+  });
+
+  it("isIdleReleaseDebugEnabled：调用点用它先短路，未开启时不拼模板串", () => {
+    delete process.env[IDLE_RELEASE_DEBUG_ENV];
+    expect(isIdleReleaseDebugEnabled()).toBe(false);
+
+    process.env[IDLE_RELEASE_DEBUG_ENV] = "0";
+    expect(isIdleReleaseDebugEnabled()).toBe(false);
+
+    process.env[IDLE_RELEASE_DEBUG_ENV] = "1";
+    expect(isIdleReleaseDebugEnabled()).toBe(true);
   });
 });

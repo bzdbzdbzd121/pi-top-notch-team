@@ -1476,12 +1476,16 @@ describe("/team setting — 闲置成员释放（阶段 3，决策 #53）", () =
       idleMinutes: 1440,
     });
 
-    // 非法输入不改变已保存的值（仍是 1440），并给出 warning
-    const invalid = await runWith(toGlobalThenIdle, "0");
-    expect(invalid.saved).toEqual({ enabled: true, idleMinutes: 1440 });
-    expect(
-      (invalid.ctx.ui.notify as any).mock.calls.some((c: any[]) => String(c[0]).includes("1–1440"))
-    ).toBe(true);
+    // 四类非法输入都不改变已保存的值（仍是 1440），并各给一次 warning
+    for (const bad of ["0", "1441", "2.5", "abc"]) {
+      const invalid = await runWith(toGlobalThenIdle, bad);
+      expect(invalid.saved).toEqual({ enabled: true, idleMinutes: 1440 });
+      expect(
+        (invalid.ctx.ui.notify as any).mock.calls.some((c: any[]) =>
+          String(c[0]).includes("1–1440")
+        )
+      ).toBe(true);
+    }
   });
 
   it("恢复默认只重置阈值、保留开关状态", async () => {
