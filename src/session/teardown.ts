@@ -40,6 +40,14 @@ export async function teardownTeamSession(
   // /team stop cannot inherit a stale counter either.
   teamCtx.entryNoticeTurnsRemaining = 0;
 
+  // Idle-release lifecycle (阶段 1): stop the scanner and clear the sleep
+  // registry BEFORE stopping members — an in-flight scan must not release a
+  // member concurrently with stopAll (double stop / orphan wake race).
+  teamCtx.onTeardownStart?.();
+  // Stale corrIds from an interrupted wait must not survive into a later
+  // session: the idle-release scanner treats "has corrId" as in-flight work.
+  teamCtx.lastPendingCorrId?.clear();
+
   if (teamCtx.processManager) {
     await teamCtx.processManager.stopAll();
   }

@@ -85,12 +85,24 @@ export interface TeamContext {
   tlToolNames: string[];
   /** Member operational state tracking map (TL side). */
   memberOperationalStates: Map<string, MemberOperationalState> | null;
+  /**
+   * Most recent corrId per member (team_send_and_wait). Optional: teardown
+   * clears it so a stale corrId can never make a member look busy to the
+   * idle-release scanner in a later session.
+   */
+  lastPendingCorrId?: Map<string, string>;
 
   // ── UI lifecycle hooks (set by index.ts, called by commands/team.ts) ──
   /** Called immediately when /team start runs. Installs team status widget. */
   onSessionStart?: (ui: SessionUI) => void;
   /** Called immediately when /team stop runs. Removes team status widget. */
   onSessionEnd?: () => void;
+  /**
+   * Called at the VERY START of teardownTeamSession (before stopAll): stop the
+   * idle-release scanner and clear the sleep registry so an in-flight scan
+   * cannot release a member concurrently with the teardown stop loop.
+   */
+  onTeardownStart?: () => void;
   /**
    * Called after a successful team rename (set_team_name). index.ts rebinds the
    * per-session settings directory to the new `<rootDir>/sessions/<name>/<sessionId>`

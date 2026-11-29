@@ -181,6 +181,12 @@ export interface AutoCompactRuntime {
    * No-op (returns []) when nothing is queued.
    */
   flushPending(name: string): TeamMessage[];
+  /**
+   * 只读查询：该成员当前压缩积压的条数（0 = 无积压）。
+   * 供空闲释放判定使用——释放前置条件要求「压缩积压为空」，而 flushPending 是
+   * 消费型 API，不能用来判断是否为空。**不消费、不触发 flush、不改任何压缩行为**。
+   */
+  pendingCount(name: string): number;
 }
 
 // ── createAutoCompactRuntime ───────────────────────────────
@@ -447,6 +453,11 @@ export function createAutoCompactRuntime(
       if (!pending || pending.length === 0) return [];
       pendingDuringCompaction.delete(name);
       return pending;
+    },
+
+    pendingCount(name: string): number {
+      // 只读：不取走、不删条目、不触发 flush（队列生命周期仍归压缩流程所有）。
+      return pendingDuringCompaction.get(name)?.length ?? 0;
     },
   };
 }

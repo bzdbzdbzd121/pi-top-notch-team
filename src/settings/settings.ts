@@ -6,6 +6,11 @@ import {
   DEFAULT_TL_SELF_WORK_GUARD_THRESHOLD,
   MIN_TL_SELF_WORK_GUARD_THRESHOLD,
 } from "./resolve-tl-self-work-guard";
+import {
+  DEFAULT_IDLE_RELEASE_ENABLED,
+  DEFAULT_IDLE_RELEASE_MINUTES,
+  normalizeIdleReleaseMinutes,
+} from "./resolve-idle-release";
 
 /** How the default model for team members is chosen. */
 export type MemberModelMode = "follow" | "fixed";
@@ -55,6 +60,17 @@ export interface TlSelfWorkGuardSetting {
    * 设计阶段的提醒节奏固定每 4 次，不随此值变化。
    */
   threshold?: number;
+}
+
+/**
+ * 闲置成员自动释放（自动休眠）设置。成员空闲超过阈值且通过全部安全前置条件时
+ * 结束其进程（休眠），派发任务时自动唤醒。解析见 src/settings/resolve-idle-release.ts。
+ */
+export interface IdleReleaseSetting {
+  /** 主开关。默认值分阶段：阶段 1/2 为 false（功能关闭），阶段 3 改为 true。 */
+  enabled: boolean;
+  /** 空闲阈值（分钟，[1, 1440]）。缺省/非法 → 30。 */
+  idleMinutes?: number;
 }
 
 /** Global top-notch-team settings (apply to all team sessions). */
@@ -108,6 +124,11 @@ export interface TeamSettings {
    * 见 src/settings/resolve-tl-self-work-guard.ts 的不对称论证）。
    */
   tlSelfWorkGuard?: TlSelfWorkGuardSetting;
+  /**
+   * 闲置成员自动释放：执行阶段派发前拦截之外的另一个「省资源」机制。缺省/非法值
+   * 回落为关闭（阶段 1/2）——异常方向是**不释放**（保守，见 resolver 注释）。
+   */
+  idleRelease?: IdleReleaseSetting;
 }
 
 export const DEFAULT_SETTINGS: TeamSettings = {
@@ -118,6 +139,7 @@ export const DEFAULT_SETTINGS: TeamSettings = {
   allowPeerMessaging: true,
   allowAgentInitiatedSessions: true,
   tlSelfWorkGuard: { enabled: true, threshold: DEFAULT_TL_SELF_WORK_GUARD_THRESHOLD },
+  idleRelease: { enabled: DEFAULT_IDLE_RELEASE_ENABLED, idleMinutes: DEFAULT_IDLE_RELEASE_MINUTES },
 };
 
 const SETTINGS_FILE = "settings.yaml";
@@ -133,6 +155,9 @@ const warnedSelfWorkShape = new Set<string>();
 const warnedSelfWorkEnabled = new Set<string>();
 /** tlSelfWorkGuard.threshold 越界/非整数 warn 去重。 */
 const warnedSelfWorkThreshold = new Set<string>();
+/** idleRelease 近似意图 warn 去重（形态错 / enabled 非布尔 两类独立）。 */
+const warnedIdleReleaseShape = new Set<string>();
+const warnedIdleReleaseEnabled = new Set<string>();
 
 export function getSettingsPath(rootDir: string): string {
   return join(rootDir, SETTINGS_FILE);
@@ -337,6 +362,35 @@ export function loadSettings(rootDir: string): TeamSettings {
       warnedSelfWorkShape.add(filePath);
       console.warn(
         `[top-notch-team] settings: tlSelfWorkGuard 需要对象 { enabled, threshold }，已忽略并按默认（开启、${DEFAULT_TL_SELF_WORK_GUARD_THRESHOLD} 次）处理——请编辑 ${filePath} 修正。`
+      );
+    }
+
+    // idleRelease (top-level): 闲置成员自动释放。严格姿态同 tlSelfWorkGuard：
+    // enabled 仅接受 boolean，其余丢弃并回退默认（阶段 1/2 = 关闭，阶段 3 = 开启）；
+    // idleMinutes 仅接受 [1, 1440] 内的整数，其余丢弃回默认 30。warn-once 按
+    // (filePath, kind) 去重：形态错 / enabled 非法两类独立，避免后一个问题被吞掉。
+    // 文案不引导「用 0 关闭」——关闭只能走 enabled: false（0 不是合法分钟数）。
+    const ir = rawData.idleRelease;
+    if (typeof ir === "object" && ir !== null) {
+      const irObj = ir as Record<string, unknown>;
+      if (typeof irObj.enabled === "boolean") {
+        settings.idleRelease!.enabled = irObj.enabled;
+      } else if (irObj.enabled !== undefined && !warnedIdleReleaseEnabled.has(filePath)) {
+        warnedIdleReleaseEnabled.add(filePath);
+        console.warn(
+          `[top-notch-team] settings: idleRelease.enabled 值 ${JSON.stringify(irObj.enabled)} 非法（需要 true/false），已忽略并按默认（${DEFAULT_IDLE_RELEASE_ENABLED ? "开启" : "关闭"}）处理——请经 /team setting 或编辑 ${filePath} 修正。`
+        );
+      }
+      const minutes = irObj.idleMinutes;
+      if (minutes !== null && minutes !== undefined) {
+        // 非法阈值回退默认（不 clamp：静默改值不可见）。不新增 warn
+        // （不是意愿方向错误，resolver 也会归一化）。
+        settings.idleRelease!.idleMinutes = normalizeIdleReleaseMinutes(minutes);
+      }
+    } else if (ir !== undefined && !warnedIdleReleaseShape.has(filePath)) {
+      warnedIdleReleaseShape.add(filePath);
+      console.warn(
+        `[top-notch-team] settings: idleRelease 需要对象 { enabled, idleMinutes }，已忽略并按默认（${DEFAULT_IDLE_RELEASE_ENABLED ? "开启" : "关闭"}、${DEFAULT_IDLE_RELEASE_MINUTES} 分钟）处理——请编辑 ${filePath} 修正。`
       );
     }
 

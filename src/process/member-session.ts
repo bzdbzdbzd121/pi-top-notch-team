@@ -272,6 +272,8 @@ export interface ResumedSessionProbe {
   status: "resumed" | "new" | "unknown";
   messageCount?: number;
   sessionId?: string;
+  /** 成员实际打开的会话文件绝对路径（仅类型合法时带上；唤醒续接校验用）。 */
+  sessionFile?: string;
 }
 
 /**
@@ -296,9 +298,68 @@ export async function probeResumedSession(
       status: messageCount > 0 ? "resumed" : "new",
       messageCount,
       ...(typeof data.sessionId === "string" ? { sessionId: data.sessionId } : {}),
+      ...(typeof data.sessionFile === "string" ? { sessionFile: data.sessionFile } : {}),
     };
   } catch {
     return { status: "unknown" };
+  }
+}
+
+/**
+ * 成员运行时的权威探测结果（空闲释放的前置条件，方案 §3.1）。
+ *
+ * 这三项是 TL 侧状态表看不出来的盲区：
+ *  - isStreaming：成员是否在跑回合（idle 只代表上一个回合结束）；
+ *  - isCompacting：是否在压缩；
+ *  - pendingMessageCount：排队中的 steer/follow-up 提示数。
+ */
+export interface RuntimeProbe {
+  isStreaming: boolean;
+  isCompacting: boolean;
+  /**
+   * 排队中的提示数。**undefined = 当前 pi 版本未提供该字段**（无法确认）：
+   * 不能当 0 处理（否则可能杀进程丢消息）；消费方应跳过本轮释放并提示一次。
+   */
+  pendingMessageCount?: number;
+  /** 当前会话条数（续接下限校验）。 */
+  messageCount?: number;
+  /** 当前会话文件绝对路径（唤醒 `--session` 续接用）。 */
+  sessionFile?: string;
+}
+
+/**
+ * 向成员查询运行时状态（`get_state`，本地 RPC，不调用模型）。
+ * 返回 null = 无法确认（超时/失败/关键字段缺失或类型非法）——消费方必须按
+ * 「不释放」处理（安全方向）。
+ */
+export async function queryMemberRuntimeState(
+  handle: MemberProcessHandle,
+  timeoutMs = 3000
+): Promise<RuntimeProbe | null> {
+  try {
+    const response = await handle.sendCommandAndWait(
+      { type: "get_state" },
+      (event: any) => event?.type === "response" && event?.command === "get_state",
+      timeoutMs
+    );
+    const data = response?.data;
+    if (response?.success === false || !data || typeof data !== "object") return null;
+    if (typeof data.isStreaming !== "boolean" || typeof data.isCompacting !== "boolean") {
+      return null;
+    }
+    const probe: RuntimeProbe = {
+      isStreaming: data.isStreaming,
+      isCompacting: data.isCompacting,
+    };
+    // 字段缺失/类型非法 → 保持 undefined（「无法确认」信号，绝不猜成 0）。
+    if (typeof data.pendingMessageCount === "number" && Number.isFinite(data.pendingMessageCount)) {
+      probe.pendingMessageCount = data.pendingMessageCount;
+    }
+    if (typeof data.messageCount === "number") probe.messageCount = data.messageCount;
+    if (typeof data.sessionFile === "string") probe.sessionFile = data.sessionFile;
+    return probe;
+  } catch {
+    return null;
   }
 }
 

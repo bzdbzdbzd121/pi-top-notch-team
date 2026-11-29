@@ -29,6 +29,9 @@ import { registerSharedContextTool, SHARED_CONTEXT_TOOL_NAME } from "./src/tools
 import { ensureToolRegistered } from "./src/commands/shared/ensure-tool";
 import { createProcessManager } from "./src/process/manager";
 import type { MemberProcessHandle, MemberProcessConfig } from "./src/process/member-process";
+import { createMemberSleepRegistry } from "./src/process/member-sleep";
+import { createIdleReleaseService } from "./src/process/idle-release";
+import { queryMemberRuntimeState } from "./src/process/member-session";
 import { createTeamStatusWidget } from "./src/ui/team-status-widget";
 import { createEditModeWidget } from "./src/ui/edit-mode-widget";
 import { createCreateModeWidget } from "./src/ui/create-mode-widget";
@@ -369,6 +372,51 @@ export default function (pi: ExtensionAPI) {
   teamCtx.messageQueue = messageQueue;
   teamCtx.responseWaiter = responseWaiter;
   teamCtx.memberOperationalStates = memberOpsStates;
+
+  // ── 闲置成员自动释放（阶段 1：释放地基；默认关闭、不接唤醒）──────────
+  // 休眠登记表（纯状态）+ 释放扫描器。阶段 1 只提供「能安全释放」的地基：
+  // idleRelease.enabled 默认 false，扫描器随会话启动（定时器空转、零副作用），
+  // 因此会话中开启开关后下一次扫描即生效；唤醒在阶段 2 接入。
+  const sleepRegistry = createMemberSleepRegistry();
+  const idleReleaseService = createIdleReleaseService({
+    getSession: () => {
+      const session = getSessionState();
+      return {
+        active: session.active,
+        sessionId: session.sessionId ?? undefined,
+        members: session.teamDefinition?.members.map((m) => m.name) ?? [],
+      };
+    },
+    getSettings: () => getEffectiveSettings(),
+    getHandle: (name) => teamCtx.getHandle(name),
+    memberOpsStates,
+    lastPendingCorrId,
+    coalescer,
+    autoCompact,
+    tlWaitGate,
+    registry: sleepRegistry,
+    probe: (handle) => queryMemberRuntimeState(handle),
+    // TL 可见通知走团队路由通道（成功路径零调用）；sendMessage 抛错不得中断释放流程。
+    notifyTl: (text) => {
+      try {
+        pi.sendMessage({ customType: "team-route", content: text, display: true });
+      } catch {
+        /* fail-open */
+      }
+    },
+    notifyUser: (text) => uiNotify?.(text, "info"),
+    // 休眠：只清 pid，保留在已启动名册（/team resume 仍会重启它）。
+    markManifestReleased: (name) => syncActiveManifest({ releasedMember: name }),
+    onReleased: () => teamStatusWidget?.refresh(),
+  });
+
+  // teardown 的最开头（stopAll 之前）：停扫描器 + 清登记 + 清 corrId 残留。
+  teamCtx.lastPendingCorrId = lastPendingCorrId;
+  teamCtx.onTeardownStart = () => {
+    idleReleaseService.stop();
+    sleepRegistry.clearAll();
+    lastPendingCorrId.clear();
+  };
 
   // (delegated to src/setup/member-lifecycle.ts via registerTlTools below)
 
@@ -1065,6 +1113,8 @@ export default function (pi: ExtensionAPI) {
         ? join(getRootDir(), "sessions", newName, session.sessionId)
         : null
     );
+    // 改名搬目录：缓存的会话文件绝对路径已失效（设计阶段本不应有休眠成员，防御）。
+    sleepRegistry.clearSessionFiles();
     teamStatusWidget?.refresh();
   };
 
@@ -1079,6 +1129,12 @@ export default function (pi: ExtensionAPI) {
         ? join(getRootDir(), "sessions", s.teamDefinition.name, s.sessionId)
         : null
     );
+
+    // 闲置释放生命周期：先清上一会话的残留（休眠登记 + corrId），再启动扫描器。
+    // 顺序确保上一会话的残留不参与本会话（/team resume 也走这里）。
+    lastPendingCorrId.clear();
+    sleepRegistry.clearAll();
+    idleReleaseService.start();
 
     // Register ALL session-only tools on-demand when a team session starts
     // (/team start or /team dynamic). Runs BEFORE the widget guard below —
@@ -1133,6 +1189,12 @@ export default function (pi: ExtensionAPI) {
   teamCtx.onSessionEnd = () => {
     // Per-session settings (临时设置)：会话结束 → 活跃目录置空（stop 后变更纯内存）
     setActiveSessionDir(null);
+
+    // 闲置释放：停扫描器 + 清登记（teardown 已在开头做过一次；这里兼顾
+    // session_shutdown 与陈旧会话清理两条不走 teardown 的路径）。
+    idleReleaseService.stop();
+    sleepRegistry.clearAll();
+    lastPendingCorrId.clear();
 
     if (teamStatusWidget) {
       teamStatusWidget.uninstall();

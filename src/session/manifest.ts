@@ -182,6 +182,12 @@ export interface ManifestSyncPatch {
   startedMember?: { name: string; pid: number | null };
   /** Mark a member as intentionally stopped (removes from startedMembers/pids). */
   stoppedMember?: string;
+  /**
+   * 标记成员已休眠（空闲回收）：只从 memberPids 删掉该键，**保留**在
+   * startedMembers（/team resume 仍会重启它）。与 stoppedMember 的「彻底移出名册」
+   * 严格区分：休眠是插件为省内存临时退下的，不是用户主动停止。
+   */
+  releasedMember?: string;
 }
 
 /**
@@ -215,6 +221,10 @@ export function syncActiveManifest(patch: ManifestSyncPatch = {}, rootDir: strin
     if (patch.stoppedMember) {
       startedMembers.delete(patch.stoppedMember);
       delete memberPids[patch.stoppedMember];
+    }
+    if (patch.releasedMember) {
+      // 休眠：进程没了（pid 不可用），但仍属于「已启动名册」——恢复会话时重启它。
+      delete memberPids[patch.releasedMember];
     }
 
     const manifest: TeamSessionManifest = {

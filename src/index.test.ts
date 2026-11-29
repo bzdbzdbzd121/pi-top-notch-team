@@ -2109,16 +2109,17 @@ describe("per-session settings wiring (阶段 2)", () => {
     expect(loadSettingsCallSites.length).toBe(0);
     // 唯一入口形态：委托合并层
     expect(source).toContain("loadEffectiveSettings(getRootDir())");
-    // 12 个消费点全部经 getEffectiveSettings：getAutoCompact×2 / getCoalescing /
+    // 13 个消费点全部经 getEffectiveSettings：getAutoCompact×2 / getCoalescing /
     // getPeerMessagingAllowed（P2）/ getSettings（tlToolsDeps）+ buildMemberConfig 两
     // 调用点（start_member、startResumedMember）/ start_team_session getSettings
     // （阶段② L2 execute 门控）/ startTeamSessionVisible（阶段③ L1 可见性门控）/
     // 阶段 2：回合边界 TL 亲自分析限制（resolveTlSelfWorkGuard，团队会话才读）/
     // 阶段 3：提示词构建处的同一限制解析（getSelfWorkGuardForPrompt）/
-    // 实验入口的自主开团权限检查（isGatewayActionAllowed）。
+    // 实验入口的自主开团权限检查（isGatewayActionAllowed）/
+    // 闲置成员释放扫描器（阶段 1：每轮扫描实时读取开关与阈值）。
     // 计数是刻意锁死的：新增消费点必须经合并层，且这里要同步 +1（而不是静默漂移）。
     const effectiveCalls = source.match(/getEffectiveSettings\(\)/g) ?? [];
-    expect(effectiveCalls.length).toBe(12);
+    expect(effectiveCalls.length).toBe(13);
   });
 });
 

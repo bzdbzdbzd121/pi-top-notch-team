@@ -769,3 +769,107 @@ describe("tlSelfWorkGuard (TL 亲自分析限制)", () => {
     expect(DEFAULT_SETTINGS.tlSelfWorkGuard).toEqual({ enabled: true, threshold: 3 });
   });
 });
+
+describe("idleRelease (闲置成员自动释放)", () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = mkdtempSync(join(tmpdir(), "team-settings-idle-release-"));
+  });
+
+  afterEach(() => {
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("阶段 1/2 默认关闭且阈值 30（方案 §5 阶段 1：不暴露 UI）", () => {
+    expect(DEFAULT_SETTINGS.idleRelease).toEqual({ enabled: false, idleMinutes: 30 });
+    expect(loadSettings(tmpDir).idleRelease).toEqual({ enabled: false, idleMinutes: 30 });
+  });
+
+  it("back-fills the key for old settings files (absent → default, 零行为变化)", () => {
+    writeFileSync(getSettingsPath(tmpDir), "memberModel:\n  mode: follow\n", "utf-8");
+    expect(loadSettings(tmpDir).idleRelease).toEqual({ enabled: false, idleMinutes: 30 });
+  });
+
+  it("round-trips explicit enabled + idleMinutes", () => {
+    const settings = {
+      ...structuredClone(DEFAULT_SETTINGS),
+      idleRelease: { enabled: true, idleMinutes: 5 },
+    };
+    saveSettings(settings, tmpDir);
+    expect(loadSettings(tmpDir).idleRelease).toEqual({ enabled: true, idleMinutes: 5 });
+  });
+
+  it("accepts the boundary thresholds 1 and 1440", () => {
+    for (const minutes of [1, 1440]) {
+      writeFileSync(
+        getSettingsPath(tmpDir),
+        `idleRelease:\n  enabled: true\n  idleMinutes: ${minutes}\n`,
+        "utf-8"
+      );
+      expect(loadSettings(tmpDir).idleRelease).toEqual({ enabled: true, idleMinutes: minutes });
+    }
+  });
+
+  it("drops out-of-range / non-integer idleMinutes (fall back to default 30)", () => {
+    for (const raw of ["0", "1441", "-5", "1.5", '"30"']) {
+      writeFileSync(
+        getSettingsPath(tmpDir),
+        `idleRelease:\n  enabled: true\n  idleMinutes: ${raw}\n`,
+        "utf-8"
+      );
+      expect(loadSettings(tmpDir).idleRelease).toEqual({ enabled: true, idleMinutes: 30 });
+    }
+  });
+
+  it("drops a non-boolean enabled → default disabled, warning once per file path", () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      for (const raw of ['"false"', "0", "null"]) {
+        writeFileSync(getSettingsPath(tmpDir), `idleRelease:\n  enabled: ${raw}\n`, "utf-8");
+        expect(loadSettings(tmpDir).idleRelease).toEqual({ enabled: false, idleMinutes: 30 });
+        const warns = () =>
+          warnSpy.mock.calls.filter(
+            (c) => String(c[0]).includes(tmpDir) && String(c[0]).includes("idleRelease.enabled")
+          );
+        expect(warns()).toHaveLength(1);
+        loadSettings(tmpDir);
+        expect(warns()).toHaveLength(1);
+      }
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("drops a non-object idleRelease → defaults, warning once per file path", () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      for (const raw of ['"off"', "30"]) {
+        writeFileSync(getSettingsPath(tmpDir), `idleRelease: ${raw}\n`, "utf-8");
+        expect(loadSettings(tmpDir).idleRelease).toEqual({ enabled: false, idleMinutes: 30 });
+        const warns = () =>
+          warnSpy.mock.calls.filter(
+            (c) => String(c[0]).includes(tmpDir) && String(c[0]).includes("idleRelease")
+          );
+        expect(warns()).toHaveLength(1);
+        loadSettings(tmpDir);
+        expect(warns()).toHaveLength(1);
+      }
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("does not warn when the key is absent", () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      writeFileSync(getSettingsPath(tmpDir), "memberModel:\n  mode: follow\n", "utf-8");
+      loadSettings(tmpDir);
+      expect(
+        warnSpy.mock.calls.filter((c) => String(c[0]).includes("idleRelease"))
+      ).toHaveLength(0);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+});

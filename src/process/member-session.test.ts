@@ -27,6 +27,7 @@ import {
   isSafeArchiveEntry,
   listMemberSessionFiles,
   probeResumedSession,
+  queryMemberRuntimeState,
   scanMemberSessionArchives,
 } from "./member-session";
 import { hasSessionFiles } from "./member-process";
@@ -379,6 +380,138 @@ describe("probeResumedSession", () => {  function fakeHandle(sendCommandAndWait:
   it("messageCount 非数字 → unknown", async () => {
     const handle = fakeHandle(vi.fn().mockResolvedValue(response({ messageCount: "7" })));
     expect((await probeResumedSession(handle)).status).toBe("unknown");
+  });
+});
+
+function probeFakeHandle(sendCommandAndWait: any): MemberProcessHandle {
+  return {
+    name: "coder",
+    start: vi.fn().mockResolvedValue(undefined),
+    stop: vi.fn().mockResolvedValue(undefined),
+    getState: vi.fn().mockReturnValue({ name: "coder", pid: 1, status: "running" }),
+    onEvent: vi.fn(),
+    sendCommand: vi.fn(),
+    sendCommandAndWait,
+  } as unknown as MemberProcessHandle;
+}
+
+const probeResponse = (data: any, success = true) => ({
+  type: "response",
+  command: "get_state",
+  success,
+  data,
+});
+
+describe("probeResumedSession — sessionFile（唤醒续接校验用）", () => {
+  it("带上成员实际的会话文件路径", async () => {
+    const handle = probeFakeHandle(
+      vi.fn().mockResolvedValue(probeResponse({ messageCount: 3, sessionFile: "/s/c.jsonl" }))
+    );
+    expect(await probeResumedSession(handle)).toEqual({
+      status: "resumed",
+      messageCount: 3,
+      sessionFile: "/s/c.jsonl",
+    });
+  });
+
+  it("字段缺失/非字符串时不带 sessionFile（不伪造）", async () => {
+    const handle = probeFakeHandle(vi.fn().mockResolvedValue(probeResponse({ messageCount: 3 })));
+    expect(await probeResumedSession(handle)).toEqual({ status: "resumed", messageCount: 3 });
+    const bad = probeFakeHandle(
+      vi.fn().mockResolvedValue(probeResponse({ messageCount: 3, sessionFile: 42 }))
+    );
+    expect((await probeResumedSession(bad)).sessionFile).toBeUndefined();
+  });
+});
+
+describe("queryMemberRuntimeState（空闲释放的权威探测）", () => {
+  it("完整状态 → 原样返回五项（含会话文件与消息条数）", async () => {
+    const handle = probeFakeHandle(
+      vi.fn().mockResolvedValue(
+        probeResponse({
+          isStreaming: false,
+          isCompacting: false,
+          pendingMessageCount: 0,
+          messageCount: 12,
+          sessionFile: "/s/c.jsonl",
+        })
+      )
+    );
+    expect(await queryMemberRuntimeState(handle)).toEqual({
+      isStreaming: false,
+      isCompacting: false,
+      pendingMessageCount: 0,
+      messageCount: 12,
+      sessionFile: "/s/c.jsonl",
+    });
+  });
+
+  it("pendingMessageCount 字段缺失 → 探测仍返回，但该字段 undefined（版本无法确认，区别于探测失败）", async () => {
+    const handle = probeFakeHandle(
+      vi.fn().mockResolvedValue(probeResponse({ isStreaming: false, isCompacting: false }))
+    );
+    const probe = await queryMemberRuntimeState(handle);
+    expect(probe).not.toBeNull();
+    expect(probe!.pendingMessageCount).toBeUndefined();
+  });
+
+  it("pendingMessageCount 非数字 → undefined（不猜成 0）", async () => {
+    for (const bogus of ["0", null, true, Number.NaN]) {
+      const handle = probeFakeHandle(
+        vi.fn().mockResolvedValue(
+          probeResponse({ isStreaming: false, isCompacting: false, pendingMessageCount: bogus })
+        )
+      );
+      const probe = await queryMemberRuntimeState(handle);
+      expect(probe!.pendingMessageCount).toBeUndefined();
+    }
+  });
+
+  it("isStreaming / isCompacting 缺失或非布尔 → null（无法确认 → 不释放）", async () => {
+    for (const state of [
+      { isCompacting: false },
+      { isStreaming: false },
+      { isStreaming: "false", isCompacting: false },
+      { isStreaming: false, isCompacting: 0 },
+    ]) {
+      const handle = probeFakeHandle(vi.fn().mockResolvedValue(probeResponse(state)));
+      expect(await queryMemberRuntimeState(handle)).toBeNull();
+    }
+  });
+
+  it("success:false / 无 data / 查询抛错 / 同步抛错 → null", async () => {
+    expect(
+      await queryMemberRuntimeState(probeFakeHandle(vi.fn().mockResolvedValue(probeResponse(undefined, false))))
+    ).toBeNull();
+    expect(
+      await queryMemberRuntimeState(probeFakeHandle(vi.fn().mockResolvedValue(probeResponse(null))))
+    ).toBeNull();
+    expect(
+      await queryMemberRuntimeState(
+        probeFakeHandle(vi.fn().mockRejectedValue(new Error("timed out")))
+      )
+    ).toBeNull();
+    expect(
+      await queryMemberRuntimeState(
+        probeFakeHandle(
+          vi.fn(() => {
+            throw new Error("boom");
+          })
+        )
+      )
+    ).toBeNull();
+  });
+
+  it("messageCount / sessionFile 仅在类型合法时带上", async () => {
+    const handle = probeFakeHandle(
+      vi.fn().mockResolvedValue(
+        probeResponse({ isStreaming: false, isCompacting: false, messageCount: "1", sessionFile: 7 })
+      )
+    );
+    const probe = await queryMemberRuntimeState(handle);
+    expect(probe).not.toBeNull();
+    expect(probe!.messageCount).toBeUndefined();
+    expect(probe!.sessionFile).toBeUndefined();
   });
 });
 

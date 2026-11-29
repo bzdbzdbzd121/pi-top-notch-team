@@ -95,6 +95,22 @@ describe("manifest sync", () => {
     expect(m2.memberPids).toEqual({ coder: 222 });
   });
 
+  it("releasedMember clears the pid but keeps the member in startedMembers (休眠仍可被 /team resume 重启)", () => {
+    startSession(team, { sessionId: "s1" });
+    syncActiveManifest({ startedMember: { name: "analyst", pid: 111 } });
+    syncActiveManifest({ startedMember: { name: "coder", pid: 222 } });
+
+    syncActiveManifest({ releasedMember: "analyst" });
+
+    const m = readManifestFile(getManifestPath(rootDir, "think-tank", "s1"))!;
+    expect(m.startedMembers.sort()).toEqual(["analyst", "coder"]);
+    expect(m.memberPids).toEqual({ coder: 222 });
+    // 二次释放同一成员幂等（不抛错、不影响其它字段）
+    syncActiveManifest({ releasedMember: "analyst" });
+    const m2 = readManifestFile(getManifestPath(rootDir, "think-tank", "s1"))!;
+    expect(m2.memberPids).toEqual({ coder: 222 });
+  });
+
   it("persists goal patches and keeps them across unrelated syncs", () => {
     startSession(team, { sessionId: "s1" });
     syncActiveManifest({ goal: { text: "完成任务", criteria: "- 全部通过" } });

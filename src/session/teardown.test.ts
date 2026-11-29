@@ -72,6 +72,39 @@ describe("teardownTeamSession — sessionEndedNotice", () => {
     expect(teamCtx.sessionEndedNotice).toBe(true);
   });
 
+  it("calls onTeardownStart BEFORE stopping members (idle-release scanner must stand down first)", async () => {
+    startSession({
+      name: "test-team",
+      description: "Test",
+      members: [{ name: "worker", systemPrompt: "do work" }],
+    });
+    const order: string[] = [];
+    teamCtx.onTeardownStart = () => order.push("teardown-start");
+    teamCtx.processManager = {
+      stopAll: async () => {
+        order.push("stopAll");
+      },
+    } as any;
+
+    await teardownTeamSession(pi, teamCtx);
+
+    expect(order).toEqual(["teardown-start", "stopAll"]);
+  });
+
+  it("clears the lastPendingCorrId registry (stale corrIds must not look like in-flight work)", async () => {
+    startSession({
+      name: "test-team",
+      description: "Test",
+      members: [{ name: "worker", systemPrompt: "do work" }],
+    });
+    const lastPendingCorrId = new Map([["worker", "corr-stale"]]);
+    teamCtx.lastPendingCorrId = lastPendingCorrId;
+
+    await teardownTeamSession(pi, teamCtx);
+
+    expect(lastPendingCorrId.size).toBe(0);
+  });
+
   it("does NOT set sessionEndedNotice when no session was active (bare /team stop must not produce a spurious banner)", async () => {
     await teardownTeamSession(pi, teamCtx);
     expect(teamCtx.sessionEndedNotice).toBe(false);

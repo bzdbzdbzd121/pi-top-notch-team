@@ -1310,11 +1310,15 @@ async function waitWithAllIdleCheck(
 
   // CorrId cleanup: resolved waits clear the lastPending registry; the rest
   // are cancelled so they don't leak in the waiter's pending map.
+  // 未回复成员也要删 lastPendingCorrId：否则该表会永久留下一串「看起来还有在途
+  // 任务」的 corrId——闲置释放判定（决策 #53）会据此拒绝休眠合法空闲的成员，
+  // 而队列表本身只服务下一次派发前的「成员已停止」早退判定（已由句柄状态覆盖）。
   for (const t of tasks) {
     if (results.has(t.to)) {
       lastPendingCorrId.delete(t.to);
     } else {
       responseWaiter.cancelByCorrId(t.corrId);
+      lastPendingCorrId.delete(t.to);
     }
   }
 

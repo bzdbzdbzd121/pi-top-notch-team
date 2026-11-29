@@ -814,6 +814,25 @@ describe("team_send_and_wait batch barrier (phase 3)", () => {
     expect(enqueuedFor(messageQueue, "b")[0].skipAutoCompact).toBe(true);
   });
 
+  it("等待收尾清掉未回复成员的 corrId 残留（闲置释放判定不留假在途）", async () => {
+    setup = setupBarrier({ states: { a: "idle" }, handles: { a: {} } });
+    ({ executeFn, messageQueue, lastPendingCorrId } = setup);
+    // 该成员永不回复：等待门控只收集到空结果。
+    setup.responseWaiter.waitForResponse = vi.fn(
+      () => new Promise<never>(() => {})
+    ) as any;
+
+    const result = await executeAndSettle({
+      tasks: [{ to: "a", content: "task-a" }],
+      nextSteps: "next",
+    });
+
+    expect(result.content[0].text).toContain("未收到回复");
+    expect(setup.responseWaiter.cancelByCorrId).toHaveBeenCalledTimes(1);
+    // 关键：残留的 corrId 必须清掉，否则释放扫描会永远把该成员当成「有在途任务」。
+    expect(lastPendingCorrId.has("a")).toBe(false);
+  });
+
   it("non-barrier paths produce NO marked messages (summarizer hard requirement)", async () => {
     // Legacy call without DI (no getAutoCompact/getHandle/autoCompact): batch
     // messages must go through the exact legacy path — no marker anywhere.

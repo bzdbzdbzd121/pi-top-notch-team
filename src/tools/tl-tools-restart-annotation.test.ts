@@ -34,6 +34,7 @@ function createHandle(
     }),
     stop: vi.fn(async () => {
       state = { name, pid: null, status: "stopped" };
+      return { exited: true, exitCode: 0, exitSignal: null, escalated: false };
     }),
     getState: vi.fn(() => ({ ...state })),
     onEvent: vi.fn(),

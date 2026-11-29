@@ -221,6 +221,73 @@ describe("createMemberProcess", () => {
     expect(spawnMock.mock.calls[1][1] as string[]).toContain("--continue");
   });
 
+  it("uses --session <abs path> when resumeSessionFile exists (精确续接，不用 --continue)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "member-resume-file-"));
+    const sessionFile = join(dir, "2024-01-01T00-00-00_abc.jsonl");
+    writeFileSync(sessionFile, "{}\n");
+    const { process: mockProcess, stdout } = createMockSpawn();
+    const spawnMock = vi.fn().mockReturnValue(mockProcess);
+
+    const member = createMemberProcess(
+      { ...defaultConfig, sessionDir: dir, resume: true, resumeSessionFile: sessionFile },
+      spawnMock
+    );
+    const startPromise = member.start();
+    emitReadyStdout(stdout);
+    await startPromise;
+
+    const args = spawnMock.mock.calls[0][1] as string[];
+    expect(args[args.indexOf("--session") + 1]).toBe(sessionFile);
+    // 互斥：--session 优先，绝不叠加 --continue
+    expect(args).not.toContain("--continue");
+  });
+
+  it("falls back to --continue when resumeSessionFile was recorded but the file vanished", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "member-resume-fallback-"));
+    writeFileSync(join(dir, "session.jsonl"), "{}\n");
+    const { process: mockProcess, stdout } = createMockSpawn();
+    const spawnMock = vi.fn().mockReturnValue(mockProcess);
+
+    const member = createMemberProcess(
+      {
+        ...defaultConfig,
+        sessionDir: dir,
+        resume: true,
+        resumeSessionFile: join(dir, "missing.jsonl"),
+      },
+      spawnMock
+    );
+    const startPromise = member.start();
+    emitReadyStdout(stdout);
+    await startPromise;
+
+    const args = spawnMock.mock.calls[0][1] as string[];
+    expect(args).not.toContain("--session");
+    expect(args).toContain("--continue");
+  });
+
+  it("omits both session flags when only an invalid resumeSessionFile is configured", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "member-resume-none-"));
+    const { process: mockProcess, stdout } = createMockSpawn();
+    const spawnMock = vi.fn().mockReturnValue(mockProcess);
+
+    const member = createMemberProcess(
+      {
+        ...defaultConfig,
+        sessionDir: dir,
+        resumeSessionFile: join(dir, "missing.jsonl"),
+      },
+      spawnMock
+    );
+    const startPromise = member.start();
+    emitReadyStdout(stdout);
+    await startPromise;
+
+    const args = spawnMock.mock.calls[0][1] as string[];
+    expect(args).not.toContain("--session");
+    expect(args).not.toContain("--continue");
+  });
+
   it("hasSessionFiles detects nested .jsonl and tolerates missing dirs", () => {
     const dir = mkdtempSync(join(tmpdir(), "hsf-"));
     expect(hasSessionFiles(dir)).toBe(false);
@@ -281,6 +348,112 @@ describe("createMemberProcess", () => {
     await stopPromise;
 
     expect(member.getState().status).toBe("stopped");
+  });
+
+  it("stop() reports the observed exit (StopOutcome: exited/exitCode/exitSignal/escalated)", async () => {
+    const { process: mockProcess, stdout } = createMockSpawn();
+    const spawnMock = vi.fn().mockReturnValue(mockProcess);
+
+    const member = createMemberProcess(defaultConfig, spawnMock);
+    const startPromise = member.start();
+    emitReadyStdout(stdout);
+    await startPromise;
+
+    const outcome = await member.stop();
+    expect(outcome).toEqual({
+      exited: true,
+      exitCode: 0,
+      exitSignal: "SIGTERM",
+      escalated: false,
+    });
+  });
+
+  it("stop() on a never-started handle reports exited without spawning anything", async () => {
+    const spawnMock = vi.fn();
+    const member = createMemberProcess(defaultConfig, spawnMock);
+    await expect(member.stop()).resolves.toEqual({
+      exited: true,
+      exitCode: null,
+      exitSignal: null,
+      escalated: false,
+    });
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
+  it("stop() escalates to SIGKILL and reports exited=false when no exit event arrives within the grace window", async () => {
+    const { process: mockProcess, stdout } = createMockSpawn();
+    const spawnMock = vi.fn().mockReturnValue(mockProcess);
+    const member = createMemberProcess(defaultConfig, spawnMock);
+    const startPromise = member.start();
+    emitReadyStdout(stdout);
+    await startPromise;
+
+    // kill() without emitting exit: the process never confirms it died
+    mockProcess.kill = vi.fn();
+    vi.useFakeTimers();
+    try {
+      const stopPromise = member.stop();
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(mockProcess.kill).toHaveBeenLastCalledWith("SIGKILL");
+      await vi.advanceTimersByTimeAsync(2000);
+      const outcome = await stopPromise;
+      expect(outcome).toEqual({
+        exited: false,
+        exitCode: null,
+        exitSignal: null,
+        escalated: true,
+      });
+      // 不再把「pid 已清空」当作已退出证据（否则可导致双写者）
+      expect(member.getState().pid).toBe(12345);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stop() resolves exited=true with SIGKILL details when the exit arrives during the grace window", async () => {
+    const { process: mockProcess, stdout } = createMockSpawn();
+    const spawnMock = vi.fn().mockReturnValue(mockProcess);
+    const member = createMemberProcess(defaultConfig, spawnMock);
+    const startPromise = member.start();
+    emitReadyStdout(stdout);
+    await startPromise;
+
+    mockProcess.kill = vi.fn();
+    vi.useFakeTimers();
+    try {
+      const stopPromise = member.stop();
+      await vi.advanceTimersByTimeAsync(3000);
+      mockProcess.emit("exit", null, "SIGKILL");
+      await vi.advanceTimersByTimeAsync(2000);
+      const outcome = await stopPromise;
+      expect(outcome).toEqual({
+        exited: true,
+        exitCode: null,
+        exitSignal: "SIGKILL",
+        escalated: true,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("process_exit events carry the optional exitSignal (crash visibility)", async () => {
+    const { process: mockProcess, stdout } = createMockSpawn();
+    const spawnMock = vi.fn().mockReturnValue(mockProcess);
+    const member = createMemberProcess(defaultConfig, spawnMock);
+    const startPromise = member.start();
+    emitReadyStdout(stdout);
+    await startPromise;
+
+    const events: any[] = [];
+    member.onEvent((e) => events.push(e));
+    mockProcess.emit("exit", null, "SIGSEGV");
+    expect(events[0]).toMatchObject({
+      type: "process_exit",
+      exitCode: null,
+      exitSignal: "SIGSEGV",
+      wasRunning: true,
+    });
   });
 
   it("calls onUpdate handler when event received on stdout", async () => {

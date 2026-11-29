@@ -4,8 +4,13 @@ import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { parseMemberThinkingSetting } from "./resolve-thinking";
 import { MIN_TL_SELF_WORK_GUARD_THRESHOLD } from "./resolve-tl-self-work-guard";
 import {
+  MAX_IDLE_RELEASE_MINUTES,
+  MIN_IDLE_RELEASE_MINUTES,
+} from "./resolve-idle-release";
+import {
   loadSettings,
   type AutoCompactSetting,
+  type IdleReleaseSetting,
   type MemberModelSetting,
   type MessageCoalescingSetting,
   type TeamSettings,
@@ -321,6 +326,23 @@ function sanitizeSnapshotData(data: Record<string, unknown>): DeepPartial<TeamSe
     }
     if (Object.keys(s).length > 0) {
       out.tlSelfWorkGuard = s;
+    }
+  }
+
+  // idleRelease：闲置成员自动释放（对象两字段；非 boolean / 越界分钟丢弃 = 不覆盖，
+  // 跟随全局；分钟校验与全局 loadSettings 同源——normalizeIdleReleaseMinutes）。
+  // **必须登记**——未登记则 /team resume 静默丢失该键（同 tlSelfWorkGuard 的验收教训）。
+  const ir = data.idleRelease;
+  if (isPlainObject(ir)) {
+    const r: DeepPartial<IdleReleaseSetting> = {};
+    if (typeof ir.enabled === "boolean") {
+      r.enabled = ir.enabled;
+    }
+    if (isIntInRange(ir.idleMinutes, MIN_IDLE_RELEASE_MINUTES, MAX_IDLE_RELEASE_MINUTES)) {
+      r.idleMinutes = ir.idleMinutes;
+    }
+    if (Object.keys(r).length > 0) {
+      out.idleRelease = r;
     }
   }
 

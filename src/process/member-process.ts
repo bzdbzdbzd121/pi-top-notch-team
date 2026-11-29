@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync } from "node:fs";
 import { listMemberSessionFiles } from "./member-session";
 import type { PeerMessagingMode } from "../settings/resolve-peer-messaging";
 
@@ -62,6 +63,13 @@ export interface MemberProcessConfig {
    * survives process death. Only honored when persisted session files exist.
    */
   resume?: boolean;
+  /**
+   * 唤醒时精确续接：指定会话文件绝对路径（存在时用 `--session`，优先于 `--continue`）。
+   * 方案 §4.5：`--continue` 在显式 sessionDir 且会话头 cwd 不匹配时静默开新会话；
+   * `--session <path>` 与 cwd 无关。文件不存在时回退到 `--continue` / 全新会话
+   * （`--session` 遇到不存在的路径也会静默新建会话，所以必须先用 existsSync 守卫）。
+   */
+  resumeSessionFile?: string;
 }
 
 export type MemberStatus = "stopped" | "running" | "error";
@@ -72,10 +80,23 @@ export interface MemberState {
   status: MemberStatus;
 }
 
+/**
+ * 一次停止尝试的结果。现有调用方全部忽略返回值（行为不变）；释放流程依赖它
+ * ——只有「退出事件已观察到」才能当进程真的没了（方案 §4.3）。
+ */
+export interface StopOutcome {
+  /** 退出事件已观察到（否则进程可能仍在退出）。 */
+  exited: boolean;
+  exitCode: number | null;
+  exitSignal: string | null;
+  /** 本次停止是否升级为 SIGKILL。 */
+  escalated: boolean;
+}
+
 export interface MemberProcessHandle {
   readonly name: string;
   start(): Promise<void>;
-  stop(): Promise<void>;
+  stop(): Promise<StopOutcome>;
   getState(): MemberState;
   onEvent(handler: (event: any) => void): void;
   sendCommand(command: object): void;
@@ -327,11 +348,13 @@ export function createMemberProcess(
           "--session-dir", sessionDir,
           "-e", memberExtensionPath,
         ];
-        // Resume the persisted session when explicitly requested (/team resume)
-        // or when this handle has run before (crash auto-restart). Guarded by
-        // hasSessionFiles: with no prior .jsonl, --continue would find nothing
-        // and pi would exit immediately.
-        if ((config.resume || startedOnce) && hasSessionFiles(sessionDir)) {
+        // Resume the persisted session. 唤醒优先用精确会话文件（--session）：它与 cwd 无关，
+        // 不会因会话头 cwd 不匹配而静默开新会话；文件不存在 → 回退 --continue /
+        // 全新会话（成员从没跑过回合时会话文件可能尚未落盘）。
+        // 三条互斥：--session > --continue > 不带 flag。
+        if (config.resumeSessionFile && existsSync(config.resumeSessionFile)) {
+          args.push("--session", config.resumeSessionFile);
+        } else if ((config.resume || startedOnce) && hasSessionFiles(sessionDir)) {
           args.push("--continue");
         }
         if (model) {
@@ -386,7 +409,7 @@ export function createMemberProcess(
         }
       });
 
-      child.on("exit", (code, _signal) => {
+      child.on("exit", (code, signal) => {
         const wasRunning = status === "running";
         status = "stopped";
         pid = null;
@@ -395,11 +418,15 @@ export function createMemberProcess(
           readyResolved = true;
           rejectReady(new Error(`Member "${name}" process exited (code: ${code}) before RPC was ready`));
         }
-        // Notify handlers so the manager can trigger auto-restart
+        // Notify handlers so the manager can trigger auto-restart.
+        // exitSignal 是可选的补充字段（现有消费方忽略即可）：Node 在「被信号杀死」时
+        // exitCode 为 null，只看 code 会把 SIGSEGV 当成正常退出；释放流程靠它分流
+        // 「我们发的 SIGTERM/SIGKILL」与「释放窗口内的真崩溃」。
         notifyHandlers({
           type: "process_exit",
           memberName: name,
           exitCode: code,
+          exitSignal: signal ?? null,
           wasRunning,
         });
       });
@@ -428,7 +455,7 @@ export function createMemberProcess(
       }
     },
 
-    async stop(): Promise<void> {
+    async stop(): Promise<StopOutcome> {
       // If start is in progress, wait for it to complete before stopping
       if (startingInProgress) {
         console.warn(
@@ -441,7 +468,8 @@ export function createMemberProcess(
 
       if (!child || status !== "running") {
         status = "stopped";
-        return;
+        // 没有活进程可等：对调用方而言「进程已经不在了」是真的。
+        return { exited: true, exitCode: null, exitSignal: null, escalated: false };
       }
 
       // Mark as stopped BEFORE sending the signal, so the exit handler
@@ -449,19 +477,27 @@ export function createMemberProcess(
       // stop from a crash.
       status = "stopped";
 
-      // 1. Register exit listener BEFORE sending the signal
+      // Capture this stop's exit details (code/signal) while waiting.
+      let exitInfo: { code: number | null; signal: string | null } | null = null;
       const exitPromise = new Promise<void>((resolve) => {
-        child!.on("exit", () => resolve());
+        child!.once("exit", (code, signal) => {
+          exitInfo = { code, signal: signal ?? null };
+          resolve();
+        });
       });
 
+      // 1. Register exit listener BEFORE sending the signal (done above)
       // 2. Then send SIGTERM
       child.kill("SIGTERM");
 
       // 3. Race: wait for graceful exit or timeout → SIGKILL
+      let escalated = false;
+      let escalateTimer: NodeJS.Timeout | undefined;
       await Promise.race([
         exitPromise,
         new Promise<void>((resolve) => {
-          setTimeout(() => {
+          escalateTimer = setTimeout(() => {
+            escalated = true;
             if (child && !child.killed) {
               child.kill("SIGKILL");
             }
@@ -469,9 +505,36 @@ export function createMemberProcess(
           }, 3000);
         }),
       ]);
+      if (escalateTimer) clearTimeout(escalateTimer);
 
+      // 4. SIGKILL 后仍可能没有立刻退出：再等 2 秒确认退出事件。
+      //    绝不能像旧实现那样「超时后无条件清空 pid」当作已退出——此时进程
+      //    可能仍在退出，据此启动新进程会出现两个写者追加同一会话文件。
+      if (!exitInfo) {
+        let graceTimer: NodeJS.Timeout | undefined;
+        await Promise.race([
+          exitPromise,
+          new Promise<void>((resolve) => {
+            graceTimer = setTimeout(resolve, 2000);
+          }),
+        ]);
+        if (graceTimer) clearTimeout(graceTimer);
+      }
+
+      if (!exitInfo) {
+        // 未观察到退出事件：保留 pid/child（调用方据此放弃标记休眠）。
+        return { exited: false, exitCode: null, exitSignal: null, escalated };
+      }
+
+      const observed = exitInfo as { code: number | null; signal: string | null };
       pid = null;
       child = null;
+      return {
+        exited: true,
+        exitCode: observed.code,
+        exitSignal: observed.signal,
+        escalated,
+      };
     },
   };
 

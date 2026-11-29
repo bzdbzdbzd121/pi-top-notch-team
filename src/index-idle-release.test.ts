@@ -1,0 +1,194 @@
+/**
+ * Idle-release wiring (决策 #53，阶段 1): the release scanner lifecycle must
+ * follow the team session, and leaving the session must clear every trace
+ * (sleep registry, stale corrIds) so the next session starts clean.
+ *
+ * The scanner and registry are mocked here: this file asserts the WIRING
+ * (start/stop/clear order and the injected dependencies), not the release
+ * algorithm (covered by idle-release.test.ts / member-sleep.test.ts).
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createMockContext } from "./test/fixtures/mock-extension-api";
+
+const h = vi.hoisted(() => ({
+  start: vi.fn(),
+  stop: vi.fn(),
+  runOnce: vi.fn(),
+  clearAll: vi.fn(),
+  clearSessionFiles: vi.fn(),
+  deps: [] as any[],
+}));
+
+vi.mock("./process/idle-release", () => ({
+  createIdleReleaseService: (deps: any) => {
+    h.deps.push(deps);
+    return { start: h.start, stop: h.stop, runOnce: h.runOnce };
+  },
+}));
+
+vi.mock("./process/member-sleep", () => ({
+  createMemberSleepRegistry: () => ({
+    disposition: () => "running",
+    isReleased: () => false,
+    stampIdle: () => {},
+    clearIdle: () => {},
+    idleSince: () => undefined,
+    beginRelease: () => true,
+    finishRelease: () => {},
+    releasePromise: () => undefined,
+    noteReleased: () => {},
+    clearReleased: () => {},
+    sessionFile: () => undefined,
+    messageCountAtRelease: () => undefined,
+    releasedAt: () => undefined,
+    clearSessionFiles: h.clearSessionFiles,
+    singleFlightWake: async () => ({ ok: true }),
+    wakeFailures: () => 0,
+    noteWakeFailure: () => {},
+    noteWakeSuccess: () => {},
+    enqueue: () => true,
+    drainOutbox: () => [],
+    outboxSize: () => 0,
+    clearAll: h.clearAll,
+  }),
+}));
+
+vi.mock("./process/member-process", () => ({
+  createMemberProcess: vi.fn(),
+  hasSessionFiles: () => false,
+}));
+
+vi.mock("./ui/team-mode-editor", () => ({
+  isBashModeText: () => false,
+  TeamModeEditor: class {
+    setTeamMode = vi.fn();
+  },
+}));
+
+describe("idle-release wiring (阶段 1)", () => {
+  let root: string;
+  let pi: any;
+  let command: (args: string, ctx: any) => Promise<void>;
+
+  const handler = (name: string) =>
+    pi.on.mock.calls.find(([event]: any[]) => event === name)![1];
+
+  beforeEach(async () => {
+    vi.resetModules();
+    h.start.mockClear();
+    h.stop.mockClear();
+    h.runOnce.mockClear();
+    h.clearAll.mockClear();
+    h.clearSessionFiles.mockClear();
+    h.deps.length = 0;
+    delete process.env.TEAM_ROLE;
+    root = mkdtempSync(join(tmpdir(), "idle-release-wiring-"));
+    process.env.TOP_NOTCH_TEAM_ROOT = root;
+
+    const tools: any[] = [];
+    pi = {
+      registerShortcut: vi.fn(),
+      registerCommand: vi.fn(),
+      registerTool: vi.fn((def: any) => tools.push(def)),
+      on: vi.fn(),
+      getAllTools: () => tools,
+      getActiveTools: () => tools.map((def) => def.name),
+      setActiveTools: vi.fn(),
+      sendMessage: vi.fn(),
+      sendUserMessage: vi.fn(),
+      appendEntry: vi.fn(),
+    };
+
+    const extension = await import("../index");
+    extension.default(pi);
+    command = pi.registerCommand.mock.calls.find(([name]: any[]) => name === "team")![1].handler;
+  });
+
+  afterEach(() => {
+    delete process.env.TOP_NOTCH_TEAM_ROOT;
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it("构造时注入释放判定所需的全部只读依赖（缺一个就永远不释放）", () => {
+    expect(h.deps).toHaveLength(1);
+    const deps = h.deps[0];
+    for (const key of [
+      "getSession",
+      "getSettings",
+      "getHandle",
+      "memberOpsStates",
+      "lastPendingCorrId",
+      "coalescer",
+      "autoCompact",
+      "tlWaitGate",
+      "registry",
+      "probe",
+      "notifyTl",
+      "notifyUser",
+      "markManifestReleased",
+      "onReleased",
+    ]) {
+      expect(deps[key], `missing dep: ${key}`).toBeDefined();
+    }
+    // 权威探测走 member-session 的真实实现（函数形态）
+    expect(typeof deps.probe).toBe("function");
+  });
+
+  it("会话开始启动扫描器，并先清掉上一会话的休眠登记", async () => {
+    const ctx = createMockContext();
+    handler("session_start")({ type: "session_start", reason: "new" }, ctx);
+    await command("dynamic", ctx);
+
+    expect(h.clearAll).toHaveBeenCalled();
+    expect(h.start).toHaveBeenCalledTimes(1);
+    // 先清残留、再启动（顺序：上一会话的状态不得参与本会话）
+    const clearedAt = h.clearAll.mock.invocationCallOrder[0]!;
+    const startedAt = h.start.mock.invocationCallOrder[0]!;
+    expect(clearedAt).toBeLessThan(startedAt);
+  });
+
+  it("/team stop 停扫描器并清登记（teardown 最开头就停，早于停成员）", async () => {
+    const ctx = createMockContext();
+    handler("session_start")({ type: "session_start", reason: "new" }, ctx);
+    await command("dynamic", ctx);
+    h.stop.mockClear();
+    h.clearAll.mockClear();
+
+    await command("stop", ctx);
+
+    expect(h.stop).toHaveBeenCalled();
+    expect(h.clearAll).toHaveBeenCalled();
+  });
+
+  it("session_shutdown 停扫描器（/reload、/new、/resume）", async () => {
+    const ctx = createMockContext();
+    handler("session_start")({ type: "session_start", reason: "new" }, ctx);
+    await command("dynamic", ctx);
+    h.stop.mockClear();
+
+    handler("session_shutdown")({ type: "session_shutdown", reason: "reload" });
+
+    expect(h.stop).toHaveBeenCalled();
+  });
+
+  it("团队改名清空缓存的成员会话文件路径（搬目录后旧路径失效）", async () => {
+    const ctx = createMockContext();
+    handler("session_start")({ type: "session_start", reason: "new" }, ctx);
+    await command("dynamic", ctx);
+
+    // set_team_name 在动态 bootstrap 中注册（模式工具族）；此处驱动真实改名事务。
+    const setTeamName = pi.registerTool.mock.calls
+      .map(([def]: any[]) => def)
+      .find((def: any) => def.name === "set_team_name");
+    expect(setTeamName).toBeDefined();
+    h.clearSessionFiles.mockClear();
+
+    const result = await setTeamName.execute("call-1", { name: "renamed-idle" });
+
+    expect(result.details.ok).toBe(true);
+    expect(h.clearSessionFiles).toHaveBeenCalledTimes(1);
+  });
+});

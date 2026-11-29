@@ -23,6 +23,7 @@ import {
   type DeepPartial,
 } from "./session-settings";
 import { resolveTlSelfWorkGuard } from "./resolve-tl-self-work-guard";
+import { resolveIdleRelease } from "./resolve-idle-release";
 
 /** Fresh full settings (a deep clone of DEFAULT_SETTINGS with a few custom values). */
 function makeGlobal(): TeamSettings {
@@ -1045,5 +1046,79 @@ describe("tlSelfWorkGuard 快照登记 (阶段 1：写快照 → 清内存 → r
     );
     expect(loadSessionSettingsSnapshot(sessionDir, "session-B")).toBe(false);
     expect(getSessionSettings()).toEqual({});
+  });
+});
+
+describe("idleRelease 快照登记 (阶段 1：写快照 → 清内存 → resume 恢复)", () => {
+  let sessionDir: string;
+
+  beforeEach(() => {
+    resetSessionSettingsState();
+    sessionDir = mkdtempSync(join(tmpdir(), "team-settings-idle-release-snap-test-"));
+  });
+
+  afterEach(() => {
+    resetSessionSettingsState();
+    rmSync(sessionDir, { recursive: true, force: true });
+  });
+
+  it("round-trips {enabled:true, idleMinutes:5} through the snapshot（未登记则 resume 静默丢失）", () => {
+    setSessionSetting("idleRelease", { enabled: true, idleMinutes: 5 });
+    expect(saveSessionSettingsSnapshot(sessionDir)).toBe(true);
+
+    const parsed = parseYaml(
+      readFileSync(getSessionSettingsSnapshotPath(sessionDir), "utf-8")
+    ) as Record<string, unknown>;
+    expect(parsed.idleRelease).toEqual({ enabled: true, idleMinutes: 5 });
+
+    clearSessionSettingsMemory();
+    expect(getSessionSettings()).toEqual({});
+    expect(loadSessionSettingsSnapshot(sessionDir, "session-B")).toBe(true);
+    expect(getSessionSettings()).toEqual({ idleRelease: { enabled: true, idleMinutes: 5 } });
+    expect(
+      resolveIdleRelease(resolveEffectiveSettings(makeGlobal(), getSessionSettings()))
+    ).toEqual({ enabled: true, idleMinutes: 5 });
+  });
+
+  it("字段级 merge：全局 {idleMinutes:60} + 临时 {enabled:true} → 生效 {true,60}", () => {
+    const global: TeamSettings = {
+      ...makeGlobal(),
+      idleRelease: { enabled: false, idleMinutes: 60 },
+    };
+    setSessionSetting("idleRelease", { enabled: true });
+
+    const effective = resolveEffectiveSettings(global, getSessionSettings());
+    expect(effective.idleRelease).toEqual({ enabled: true, idleMinutes: 60 });
+    // 合并隔离：不改动 global
+    expect(global.idleRelease).toEqual({ enabled: false, idleMinutes: 60 });
+  });
+
+  it("drops invalid idleMinutes from snapshots, keeps the valid sibling field", () => {
+    mkdirSync(sessionDir, { recursive: true });
+    for (const raw of ["0", "1441", "2.5", '"30"']) {
+      resetSessionSettingsState();
+      writeFileSync(
+        getSessionSettingsSnapshotPath(sessionDir),
+        `idleRelease:\n  enabled: true\n  idleMinutes: ${raw}\nwaitTimeoutMinutes: 5\n`,
+        "utf-8"
+      );
+      expect(loadSessionSettingsSnapshot(sessionDir, "session-B")).toBe(true);
+      expect(getSessionSettings().idleRelease).toEqual({ enabled: true });
+    }
+  });
+
+  it("drops a non-boolean enabled from snapshots (字段级校验负例)", () => {
+    mkdirSync(sessionDir, { recursive: true });
+    writeFileSync(
+      getSessionSettingsSnapshotPath(sessionDir),
+      'idleRelease:\n  enabled: "true"\n  idleMinutes: 5\nwaitTimeoutMinutes: 5\n',
+      "utf-8"
+    );
+    expect(loadSessionSettingsSnapshot(sessionDir, "session-B")).toBe(true);
+    expect(getSessionSettings().idleRelease).toEqual({ idleMinutes: 5 });
+    // 回落到全局（阶段 1/2 = 关闭）而不是把字符串猜成开启
+    expect(
+      resolveIdleRelease(resolveEffectiveSettings(makeGlobal(), getSessionSettings())).enabled
+    ).toBe(false);
   });
 });

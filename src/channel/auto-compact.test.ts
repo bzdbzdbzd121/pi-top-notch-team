@@ -372,6 +372,21 @@ describe("auto-compact runtime queueDuringCompaction + flushPending", () => {
     expect(flushed).toEqual([msg1, msg2, msg3]);
   });
 
+  it("pendingCount 只读查询：不消费、不触发 flush（空闲释放判定用）", async () => {
+    const rt = compactingRuntime();
+    expect(rt.pendingCount("worker")).toBe(0);
+    rt.queueDuringCompaction("worker", makeMsg("a"));
+    rt.queueDuringCompaction("worker", makeMsg("b"));
+    expect(rt.pendingCount("worker")).toBe(2);
+    // 查询两次仍然 2（不是消费型）
+    expect(rt.pendingCount("worker")).toBe(2);
+    // flush 之后归零
+    expect(rt.flushPending("worker")).toHaveLength(2);
+    expect(rt.pendingCount("worker")).toBe(0);
+    // 未知成员 → 0
+    expect(rt.pendingCount("nobody")).toBe(0);
+  });
+
   it("front option places the message at the HEAD (审查建议 2: stuck-compaction order — trigger A before B/C)", async () => {
     // B/C arrive while the compaction is running (queued FIFO). The trigger
     // message A then times out — its natural position is the HEAD: the

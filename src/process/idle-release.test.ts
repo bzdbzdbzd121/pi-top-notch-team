@@ -1,0 +1,629 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { createIdleReleaseService, type IdleReleaseDeps } from "./idle-release";
+import { createMemberSleepRegistry, type MemberSleepRegistry } from "./member-sleep";
+import type { MemberProcessHandle, StopOutcome } from "./member-process";
+import type { RuntimeProbe } from "./member-session";
+import type { MemberOperationalState } from "../session/context";
+import { DEFAULT_SETTINGS, type TeamSettings } from "../settings/settings";
+
+const NOW = 1_000_000_000;
+const IDLE_MINUTES = 30;
+
+function makeHandle(options: {
+  status?: "running" | "stopped" | "error";
+  stop?: () => Promise<StopOutcome>;
+} = {}): MemberProcessHandle {
+  // 镜像生产行为：stop() 先把句柄状态写成 stopped，再等退出事件（§4.3）。
+  let status = options.status ?? "running";
+  const stopImpl = options.stop ?? (async () => normalExit());
+  return {
+    name: "coder",
+    start: vi.fn().mockResolvedValue(undefined),
+    stop: vi.fn(async () => {
+      status = "stopped";
+      return stopImpl();
+    }),
+    getState: vi.fn(() => ({ name: "coder", pid: 123, status })),
+    onEvent: vi.fn(),
+    sendCommand: vi.fn(),
+    sendCommandAndWait: vi.fn(),
+  } as unknown as MemberProcessHandle;
+}
+
+function normalExit(overrides: Partial<StopOutcome> = {}): StopOutcome {
+  return { exited: true, exitCode: 0, exitSignal: "SIGTERM", escalated: false, ...overrides };
+}
+
+function makeProbe(overrides: Partial<RuntimeProbe> = {}): RuntimeProbe {
+  return {
+    isStreaming: false,
+    isCompacting: false,
+    pendingMessageCount: 0,
+    messageCount: 12,
+    sessionFile: "/sessions/coder.jsonl",
+    ...overrides,
+  };
+}
+
+function enabledSettings(idleMinutes = IDLE_MINUTES): TeamSettings {
+  return {
+    ...structuredClone(DEFAULT_SETTINGS),
+    idleRelease: { enabled: true, idleMinutes },
+  };
+}
+
+interface Harness {
+  deps: IdleReleaseDeps;
+  registry: MemberSleepRegistry;
+  handle: MemberProcessHandle;
+  opsStates: Map<string, MemberOperationalState>;
+  lastPendingCorrId: Map<string, string>;
+  probe: ReturnType<typeof vi.fn>;
+  notifyTl: ReturnType<typeof vi.fn>;
+  notifyUser: ReturnType<typeof vi.fn>;
+  markManifestReleased: ReturnType<typeof vi.fn>;
+  onReleased: ReturnType<typeof vi.fn>;
+  coalescerHas: ReturnType<typeof vi.fn>;
+  pendingCount: ReturnType<typeof vi.fn>;
+  hasInFlight: ReturnType<typeof vi.fn>;
+  isWaitActive: ReturnType<typeof vi.fn>;
+}
+
+function makeHarness(overrides: Partial<IdleReleaseDeps> = {}, idleMs = IDLE_MINUTES * 60_000): Harness {
+  const registry = overrides.registry ?? createMemberSleepRegistry();
+  const handle = makeHandle();
+  const opsStates = new Map<string, MemberOperationalState>([["coder", "idle"]]);
+  const lastPendingCorrId = new Map<string, string>();
+  const probe = (overrides.probe as ReturnType<typeof vi.fn>) ?? vi.fn(async () => makeProbe());
+  const notifyTl = vi.fn();
+  const notifyUser = vi.fn();
+  const markManifestReleased = vi.fn();
+  const onReleased = vi.fn();
+  const coalescerHas = vi.fn(() => false);
+  const pendingCount = vi.fn(() => 0);
+  const hasInFlight = vi.fn(() => false);
+  const isWaitActive = vi.fn(() => false);
+
+  registry.stampIdle("coder", NOW - idleMs);
+
+  const deps: IdleReleaseDeps = {
+    now: () => NOW,
+    getSession: () => ({ active: true, sessionId: "s1", members: ["coder"] }),
+    getSettings: () => enabledSettings(),
+    getHandle: (name) => (name === "coder" ? handle : undefined),
+    memberOpsStates: opsStates,
+    lastPendingCorrId,
+    coalescer: { has: coalescerHas },
+    autoCompact: { hasInFlightCompaction: hasInFlight, pendingCount },
+    tlWaitGate: { isWaitActive },
+    registry,
+    probe,
+    notifyTl,
+    notifyUser,
+    markManifestReleased,
+    onReleased,
+    ...overrides,
+  };
+
+  return {
+    deps,
+    registry,
+    handle,
+    opsStates,
+    lastPendingCorrId,
+    probe,
+    notifyTl,
+    notifyUser,
+    markManifestReleased,
+    onReleased,
+    coalescerHas,
+    pendingCount,
+    hasInFlight,
+    isWaitActive,
+  };
+}
+
+describe("idle-release — 判定矩阵（任一条件不满足 → 不释放）", () => {
+  it("全满足 → 释放（停进程一次、标记休眠、清单清 pid、刷新显示）", async () => {
+    const h = makeHarness();
+    const service = createIdleReleaseService(h.deps);
+
+    const result = await service.runOnce(NOW);
+
+    expect(result.released).toEqual(["coder"]);
+    expect(h.probe).toHaveBeenCalledTimes(1);
+    expect(h.handle.stop).toHaveBeenCalledTimes(1);
+    expect(h.registry.isReleased("coder", h.handle)).toBe(true);
+    expect(h.registry.sessionFile("coder")).toBe("/sessions/coder.jsonl");
+    expect(h.registry.messageCountAtRelease("coder")).toBe(12);
+    expect(h.registry.releasedAt("coder")).toBe(NOW);
+    expect(h.markManifestReleased).toHaveBeenCalledWith("coder");
+    expect(h.onReleased).toHaveBeenCalledWith("coder");
+    expect(h.notifyTl).not.toHaveBeenCalled(); // 成功路径零 TL 消息
+  });
+
+  it("开关关闭 → 零探测、零 stop、零消息、零清单写入", async () => {
+    const h = makeHarness({ getSettings: () => enableOff() });
+    const result = await createIdleReleaseService(h.deps).runOnce(NOW);
+
+    expect(result).toEqual({ released: [], skipped: [] });
+    expect(h.probe).not.toHaveBeenCalled();
+    expect(h.handle.stop).not.toHaveBeenCalled();
+    expect(h.notifyTl).not.toHaveBeenCalled();
+    expect(h.notifyUser).not.toHaveBeenCalled();
+    expect(h.markManifestReleased).not.toHaveBeenCalled();
+  });
+
+  it("设置读取抛错 → 不释放（保守方向）", async () => {
+    const h = makeHarness({
+      getSettings: () => {
+        throw new Error("boom");
+      },
+    });
+    expect((await createIdleReleaseService(h.deps).runOnce(NOW)).released).toEqual([]);
+    expect(h.handle.stop).not.toHaveBeenCalled();
+  });
+
+  it("会话不活跃 / 名册为空 → 跳过", async () => {
+    const inactive = makeHarness({ getSession: () => ({ active: false, members: ["coder"] }) });
+    expect((await createIdleReleaseService(inactive.deps).runOnce(NOW)).released).toEqual([]);
+    expect(inactive.handle.stop).not.toHaveBeenCalled();
+
+    const empty = makeHarness({ getSession: () => ({ active: true, sessionId: "s1", members: [] }) });
+    expect((await createIdleReleaseService(empty.deps).runOnce(NOW)).released).toEqual([]);
+    expect(empty.handle.stop).not.toHaveBeenCalled();
+  });
+
+  it("成员不在名册 / 无句柄 → 跳过", async () => {
+    const notInRoster = makeHarness({
+      getSession: () => ({ active: true, sessionId: "s1", members: ["other"] }),
+    });
+    expect((await createIdleReleaseService(notInRoster.deps).runOnce(NOW)).released).toEqual([]);
+    expect(notInRoster.handle.stop).not.toHaveBeenCalled();
+
+    const noHandle = makeHarness({ getHandle: () => undefined });
+    const result = await createIdleReleaseService(noHandle.deps).runOnce(NOW);
+    expect(result.skipped).toEqual([{ name: "coder", reason: "no-handle" }]);
+    expect(noHandle.handle.stop).not.toHaveBeenCalled();
+  });
+
+  it("句柄不在运行（已停止/崩溃）→ 跳过（不唤醒、不重复 stop）", async () => {
+    const h = makeHarness({ getHandle: () => makeHandle({ status: "stopped" }) });
+    const result = await createIdleReleaseService(h.deps).runOnce(NOW);
+    expect(result.released).toEqual([]);
+    expect(result.skipped[0].reason).toBe("not-running");
+  });
+
+  it("操作状态非 idle（working/compacting/crashed/stopped）→ 跳过", async () => {
+    for (const state of ["working", "compacting", "crashed", "stopped"] as const) {
+      const h = makeHarness();
+      h.opsStates.set("coder", state);
+      const result = await createIdleReleaseService(h.deps).runOnce(NOW);
+      expect(result.skipped).toEqual([{ name: "coder", reason: "not-idle" }]);
+      expect(h.handle.stop).not.toHaveBeenCalled();
+    }
+  });
+
+  it("有未闭合 corrId → 跳过", async () => {
+    const h = makeHarness();
+    h.lastPendingCorrId.set("coder", "corr-1");
+    const result = await createIdleReleaseService(h.deps).runOnce(NOW);
+    expect(result.skipped).toEqual([{ name: "coder", reason: "pending-response" }]);
+    expect(h.probe).not.toHaveBeenCalled();
+    expect(h.handle.stop).not.toHaveBeenCalled();
+  });
+
+  it("合并桶非空 → 跳过", async () => {
+    const h = makeHarness();
+    h.coalescerHas.mockReturnValue(true);
+    const result = await createIdleReleaseService(h.deps).runOnce(NOW);
+    expect(result.skipped).toEqual([{ name: "coder", reason: "coalescing-pending" }]);
+    expect(h.handle.stop).not.toHaveBeenCalled();
+  });
+
+  it("压缩积压非空 / 压缩在飞 → 跳过", async () => {
+    const withBacklog = makeHarness();
+    withBacklog.pendingCount.mockReturnValue(2);
+    expect((await createIdleReleaseService(withBacklog.deps).runOnce(NOW)).skipped).toEqual([
+      { name: "coder", reason: "compaction-pending" },
+    ]);
+    expect(withBacklog.handle.stop).not.toHaveBeenCalled();
+
+    const inFlight = makeHarness();
+    inFlight.hasInFlight.mockReturnValue(true);
+    expect((await createIdleReleaseService(inFlight.deps).runOnce(NOW)).skipped).toEqual([
+      { name: "coder", reason: "compaction-in-flight" },
+    ]);
+    expect(inFlight.handle.stop).not.toHaveBeenCalled();
+  });
+
+  it("等待在飞（team_send_and_wait）→ 跳过", async () => {
+    const h = makeHarness();
+    h.isWaitActive.mockReturnValue(true);
+    const result = await createIdleReleaseService(h.deps).runOnce(NOW);
+    expect(result.skipped).toEqual([{ name: "coder", reason: "wait-in-flight" }]);
+    expect(h.handle.stop).not.toHaveBeenCalled();
+  });
+
+  it("连续唤醒失败 ≥2 → 跳过（不再自动休眠它）", async () => {
+    const h = makeHarness();
+    h.registry.noteWakeFailure("coder");
+    h.registry.noteWakeFailure("coder");
+    const result = await createIdleReleaseService(h.deps).runOnce(NOW);
+    expect(result.skipped).toEqual([{ name: "coder", reason: "wake-failures-exhausted" }]);
+    expect(h.handle.stop).not.toHaveBeenCalled();
+  });
+
+  it("阈值边界：阈值差 1ms 不释放，达到阈值释放", async () => {
+    const below = makeHarness({}, IDLE_MINUTES * 60_000 - 1);
+    expect((await createIdleReleaseService(below.deps).runOnce(NOW)).released).toEqual([]);
+    expect(below.handle.stop).not.toHaveBeenCalled();
+
+    const at = makeHarness({}, IDLE_MINUTES * 60_000);
+    expect((await createIdleReleaseService(at.deps).runOnce(NOW)).released).toEqual(["coder"]);
+  });
+
+  it("依赖未接线（合并/压缩/等待门无法确认）→ 不释放", async () => {
+    for (const key of ["coalescer", "autoCompact", "tlWaitGate"] as const) {
+      const h = makeHarness({ [key]: undefined } as Partial<IdleReleaseDeps>);
+      const result = await createIdleReleaseService(h.deps).runOnce(NOW);
+      expect(result.released).toEqual([]);
+      expect(h.handle.stop).not.toHaveBeenCalled();
+    }
+  });
+});
+
+function enableOff(): TeamSettings {
+  return { ...structuredClone(DEFAULT_SETTINGS), idleRelease: { enabled: false, idleMinutes: 30 } };
+}
+
+describe("idle-release — 权威探测矩阵（任何不确定 → 不释放）", () => {
+  it("探测失败（null）→ 跳过，下一轮再试", async () => {
+    const h = makeHarness({ probe: vi.fn(async () => null) });
+    const result = await createIdleReleaseService(h.deps).runOnce(NOW);
+    expect(result.skipped).toEqual([{ name: "coder", reason: "probe-failed" }]);
+    expect(h.handle.stop).not.toHaveBeenCalled();
+  });
+
+  it("探测抛错 → 按探测失败处理（不抛出）", async () => {
+    const h = makeHarness({
+      probe: vi.fn(async () => {
+        throw new Error("boom");
+      }),
+    });
+    const result = await createIdleReleaseService(h.deps).runOnce(NOW);
+    expect(result.skipped).toEqual([{ name: "coder", reason: "probe-failed" }]);
+    expect(h.handle.stop).not.toHaveBeenCalled();
+  });
+
+  it("isStreaming=true（回合在跑）→ 不释放", async () => {
+    const h = makeHarness({ probe: vi.fn(async () => makeProbe({ isStreaming: true })) });
+    const result = await createIdleReleaseService(h.deps).runOnce(NOW);
+    expect(result.skipped).toEqual([{ name: "coder", reason: "probe-streaming" }]);
+    expect(h.handle.stop).not.toHaveBeenCalled();
+  });
+
+  it("isCompacting=true → 不释放", async () => {
+    const h = makeHarness({ probe: vi.fn(async () => makeProbe({ isCompacting: true })) });
+    const result = await createIdleReleaseService(h.deps).runOnce(NOW);
+    expect(result.skipped).toEqual([{ name: "coder", reason: "probe-compacting" }]);
+    expect(h.handle.stop).not.toHaveBeenCalled();
+  });
+
+  it("pendingMessageCount>0（排队中的提示）→ 不释放", async () => {
+    const h = makeHarness({ probe: vi.fn(async () => makeProbe({ pendingMessageCount: 1 })) });
+    const result = await createIdleReleaseService(h.deps).runOnce(NOW);
+    expect(result.skipped).toEqual([{ name: "coder", reason: "probe-pending-messages" }]);
+    expect(h.handle.stop).not.toHaveBeenCalled();
+  });
+
+  it("pendingMessageCount 字段缺失 → 不释放 + 提示一次（每会话）", async () => {
+    const h = makeHarness({
+      probe: vi.fn(async () => makeProbe({ pendingMessageCount: undefined })),
+      getSession: () => ({ active: true, sessionId: "s1", members: ["coder"] }),
+    });
+    const service = createIdleReleaseService(h.deps);
+    await service.runOnce(NOW);
+    await service.runOnce(NOW);
+    expect(h.notifyUser).toHaveBeenCalledTimes(1);
+    expect(String(h.notifyUser.mock.calls[0][0])).toContain("无法确认");
+    expect(h.handle.stop).not.toHaveBeenCalled();
+  });
+
+  it("新会话再次遇到字段缺失 → 重新提示一次", async () => {
+    let sessionId = "s1";
+    const h = makeHarness({
+      probe: vi.fn(async () => makeProbe({ pendingMessageCount: undefined })),
+      getSession: () => ({ active: true, sessionId, members: ["coder"] }),
+    });
+    const service = createIdleReleaseService(h.deps);
+    await service.runOnce(NOW);
+    sessionId = "s2";
+    await service.runOnce(NOW);
+    expect(h.notifyUser).toHaveBeenCalledTimes(2);
+  });
+
+  it("探测后复检：期间变 working / 出现 corrId / 开始压缩 → 不 stop", async () => {
+    const scenarios: Array<(h: Harness) => void> = [
+      (h) => h.opsStates.set("coder", "working"),
+      (h) => h.opsStates.set("coder", "compacting"),
+      (h) => h.lastPendingCorrId.set("coder", "corr-x"),
+      (h) => h.coalescerHas.mockReturnValue(true),
+      (h) => h.hasInFlight.mockReturnValue(true),
+      (h) => h.pendingCount.mockReturnValue(1),
+      (h) => h.isWaitActive.mockReturnValue(true),
+    ];
+    for (const mutate of scenarios) {
+      const h = makeHarness();
+      h.deps.probe = vi.fn(async () => {
+        mutate(h);
+        return makeProbe();
+      });
+      const result = await createIdleReleaseService(h.deps).runOnce(NOW);
+      expect(result.skipped).toEqual([{ name: "coder", reason: "not-idle-anymore" }]);
+      expect(h.handle.stop).not.toHaveBeenCalled();
+    }
+  });
+
+  it("探测期间会话结束 → 放弃（不 stop、不标记）", async () => {
+    let active = true;
+    const h = makeHarness();
+    h.deps.getSession = () => ({ active, sessionId: "s1", members: ["coder"] });
+    h.deps.probe = vi.fn(async () => {
+      active = false;
+      return makeProbe();
+    });
+    const result = await createIdleReleaseService(h.deps).runOnce(NOW);
+    expect(result.skipped).toEqual([{ name: "coder", reason: "session-ended" }]);
+    expect(h.handle.stop).not.toHaveBeenCalled();
+  });
+});
+
+describe("idle-release — 释放执行与退出确认", () => {
+  it("stop 只调用一次；正常退出 → 标记休眠", async () => {
+    const h = makeHarness();
+    await createIdleReleaseService(h.deps).runOnce(NOW);
+    expect(h.handle.stop).toHaveBeenCalledTimes(1);
+    expect(h.registry.isReleased("coder", h.handle)).toBe(true);
+    expect(h.notifyTl).not.toHaveBeenCalled();
+  });
+
+  it("exited=false（SIGKILL 后仍未见退出事件）→ 不标记休眠、不写清单、不发 TL 通知", async () => {
+    const h = makeHarness({
+      getHandle: () =>
+        makeHandle({
+          stop: async () =>
+            normalExit({ exited: false, exitCode: null, exitSignal: null, escalated: true }),
+        }),
+    });
+    const result = await createIdleReleaseService(h.deps).runOnce(NOW);
+    expect(result.skipped).toEqual([{ name: "coder", reason: "exit-unconfirmed" }]);
+    expect(h.registry.isReleased("coder")).toBe(false);
+    expect(h.markManifestReleased).not.toHaveBeenCalled();
+    expect(h.onReleased).not.toHaveBeenCalled();
+    expect(h.notifyTl).not.toHaveBeenCalled();
+  });
+
+  it("stop 抛错 → 按退出未确认处理（不标记休眠）", async () => {
+    const h = makeHarness({
+      getHandle: () =>
+        makeHandle({
+          stop: async () => {
+            throw new Error("kill failed");
+          },
+        }),
+    });
+    const result = await createIdleReleaseService(h.deps).runOnce(NOW);
+    expect(result.skipped).toEqual([{ name: "coder", reason: "exit-unconfirmed" }]);
+    expect(h.registry.isReleased("coder")).toBe(false);
+  });
+
+  it("已观察到退出但退出方式异常（非 0/143、非本次信号）→ 不标记休眠 + 一条 TL 通知", async () => {
+    for (const abnormal of [
+      { exitCode: 1, exitSignal: null },
+      { exitCode: 3, exitSignal: null },
+      { exitCode: null, exitSignal: "SIGSEGV" },
+      { exitCode: 137, exitSignal: null },
+    ]) {
+      const h = makeHarness({
+        getHandle: () => makeHandle({ stop: async () => normalExit(abnormal) }),
+      });
+      const result = await createIdleReleaseService(h.deps).runOnce(NOW);
+      expect(result.skipped).toEqual([{ name: "coder", reason: "crashed-during-release" }]);
+      expect(h.registry.isReleased("coder")).toBe(false);
+      expect(h.notifyTl).toHaveBeenCalledTimes(1);
+      expect(String(h.notifyTl.mock.calls[0][0])).toContain("异常退出");
+      expect(h.markManifestReleased).not.toHaveBeenCalled();
+    }
+  });
+
+  it("SIGTERM/SIGKILL 收尾与退出码 143 视为正常休眠", async () => {
+    for (const normal of [
+      { exitCode: 0, exitSignal: null },
+      { exitCode: null, exitSignal: "SIGTERM" },
+      { exitCode: null, exitSignal: "SIGKILL" },
+      { exitCode: 143, exitSignal: null },
+    ]) {
+      const h = makeHarness({
+        getHandle: () => makeHandle({ stop: async () => normalExit(normal) }),
+      });
+      const result = await createIdleReleaseService(h.deps).runOnce(NOW);
+      expect(result.released).toEqual(["coder"]);
+      expect(h.notifyTl).not.toHaveBeenCalled();
+    }
+  });
+
+  it("释放中会话结束（stop 期间）→ 不标记休眠（防跨会话残留）", async () => {
+    let sessionActive = true;
+    const registry = createMemberSleepRegistry();
+    registry.stampIdle("coder", NOW - IDLE_MINUTES * 60_000);
+    const h = makeHarness({
+      registry,
+      getSession: () => ({ active: sessionActive, sessionId: "s1", members: ["coder"] }),
+      getHandle: () =>
+        makeHandle({
+          stop: async () => {
+            sessionActive = false;
+            return normalExit();
+          },
+        }),
+    });
+    const result = await createIdleReleaseService(h.deps).runOnce(NOW);
+    expect(result.skipped).toEqual([{ name: "coder", reason: "session-ended" }]);
+    expect(registry.isReleased("coder")).toBe(false);
+  });
+
+  it("首次休眠给一次用户提示（多成员只提示一次；新会话重新提示）", async () => {
+    let names = ["coder", "writer"];
+    const registry = createMemberSleepRegistry();
+    const now = NOW;
+    registry.stampIdle("coder", now - IDLE_MINUTES * 60_000);
+    registry.stampIdle("writer", now - IDLE_MINUTES * 60_000);
+    const opsStates = new Map<string, MemberOperationalState>([
+      ["coder", "idle"],
+      ["writer", "idle"],
+    ]);
+    const handles = new Map<string, MemberProcessHandle>([
+      ["coder", makeHandle()],
+      ["writer", makeHandle()],
+    ]);
+    const notifyUser = vi.fn();
+    const deps: IdleReleaseDeps = {
+      now: () => now,
+      getSession: () => ({ active: true, sessionId: "s1", members: names }),
+      getSettings: () => enabledSettings(),
+      getHandle: (n) => handles.get(n),
+      memberOpsStates: opsStates,
+      lastPendingCorrId: new Map(),
+      coalescer: { has: () => false },
+      autoCompact: { hasInFlightCompaction: () => false, pendingCount: () => 0 },
+      tlWaitGate: { isWaitActive: () => false },
+      registry,
+      probe: async () => makeProbe(),
+      notifyTl: vi.fn(),
+      notifyUser,
+      markManifestReleased: vi.fn(),
+      onReleased: vi.fn(),
+    };
+    const service = createIdleReleaseService(deps);
+    const first = await service.runOnce(now);
+    expect(first.released.sort()).toEqual(["coder", "writer"]);
+    expect(notifyUser).toHaveBeenCalledTimes(1);
+
+    // 新会话（成员重新标记 idle）→ 再次提示一次
+    names = ["coder"];
+    registry.clearAll();
+    registry.stampIdle("coder", now - IDLE_MINUTES * 60_000);
+    handles.set("coder", makeHandle());
+    opsStates.set("coder", "idle");
+    deps.getSession = () => ({ active: true, sessionId: "s2", members: names });
+    await service.runOnce(now);
+    expect(notifyUser).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("idle-release — 扫描器生命周期", () => {
+  let setIntervalMock: ReturnType<typeof vi.fn>;
+  let clearIntervalMock: ReturnType<typeof vi.fn>;
+  let unref: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    unref = vi.fn();
+    setIntervalMock = vi.fn(() => ({ unref }));
+    clearIntervalMock = vi.fn();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function withTimer(h: Harness): IdleReleaseDeps {
+    return { ...h.deps, timer: { setInterval: setIntervalMock as any, clearInterval: clearIntervalMock as any } };
+  }
+
+  it("start 创建恰好一个定时器并 unref（不持有事件循环）；重复 start 幂等", () => {
+    const h = makeHarness();
+    const service = createIdleReleaseService(withTimer(h));
+    service.start();
+    service.start();
+    expect(setIntervalMock).toHaveBeenCalledTimes(1);
+    expect(setIntervalMock.mock.calls[0][1]).toBe(60_000);
+    expect(unref).toHaveBeenCalledTimes(1);
+  });
+
+  it("stop 清除定时器（幂等）", () => {
+    const h = makeHarness();
+    const service = createIdleReleaseService(withTimer(h));
+    service.start();
+    service.stop();
+    service.stop();
+    expect(clearIntervalMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("关闭开关时定时器照样存在（空转），tick 不产生任何副作用", async () => {
+    const h = makeHarness({ getSettings: () => enableOff() });
+    const service = createIdleReleaseService(withTimer(h));
+    service.start();
+    expect(setIntervalMock).toHaveBeenCalledTimes(1);
+    // 手动触发一次 tick（模拟 60 秒到点）
+    const tick = setIntervalMock.mock.calls[0][0] as () => void;
+    tick();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(h.probe).not.toHaveBeenCalled();
+    expect(h.handle.stop).not.toHaveBeenCalled();
+    expect(h.notifyTl).not.toHaveBeenCalled();
+    expect(h.notifyUser).not.toHaveBeenCalled();
+  });
+
+  it("会话中开启（关闭 → 开启）：下一次扫描立即生效，无需重启扫描器", async () => {
+    let settings = enableOff();
+    const h = makeHarness({ getSettings: () => settings });
+    const service = createIdleReleaseService(withTimer(h));
+    service.start();
+    await service.runOnce(NOW);
+    expect(h.handle.stop).not.toHaveBeenCalled();
+
+    settings = enabledSettings();
+    await service.runOnce(NOW);
+    expect(h.handle.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("不重叠扫描：上一轮仍在探测时，第二次 runOnce 直接返回空结果", async () => {
+    let releaseProbe: ((p: RuntimeProbe | null) => void) | undefined;
+    const h = makeHarness({
+      probe: vi.fn(
+        () =>
+          new Promise<RuntimeProbe | null>((resolve) => {
+            releaseProbe = resolve;
+          })
+      ),
+    });
+    const service = createIdleReleaseService(h.deps);
+    const first = service.runOnce(NOW);
+    const second = await service.runOnce(NOW);
+    expect(second).toEqual({ released: [], skipped: [] });
+    releaseProbe!(makeProbe());
+    await first;
+    expect(h.probe).toHaveBeenCalledTimes(1);
+    expect(h.handle.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("stop() 中止在飞扫描的后续判定（探测回来发现会话已停用）", async () => {
+    let releaseProbe: ((p: RuntimeProbe | null) => void) | undefined;
+    const h = makeHarness({
+      probe: vi.fn(
+        () =>
+          new Promise<RuntimeProbe | null>((resolve) => {
+            releaseProbe = resolve;
+          })
+      ),
+    });
+    const service = createIdleReleaseService(h.deps);
+    const scanning = service.runOnce(NOW);
+    service.stop();
+    releaseProbe!(makeProbe());
+    const result = await scanning;
+    expect(result.released).toEqual([]);
+    expect(h.handle.stop).not.toHaveBeenCalled();
+  });
+});
