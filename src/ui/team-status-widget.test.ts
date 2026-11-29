@@ -161,6 +161,18 @@ describe("createTeamStatusWidget", () => {
     expect(handle.sendCommandAndWait).not.toHaveBeenCalled();
   });
 
+  it("isReleased 抛错 → 显示层 fail-open（按未休眠渲染，不崩帧）", () => {
+    const h = build({
+      members: [createTeamMember("stopped", "停止员")],
+      opsStates: { stopped: "stopped" },
+      isReleased: () => {
+        throw new Error("detector down");
+      },
+    });
+    expect(() => h.widget.install(h.ui, h.theme)).not.toThrow();
+    expect(h.middle()).toContain("⏹️");
+  });
+
   it("未注入 isReleased → 旧渲染（stopped 仍是 ⏹️），关闭开关零行为变化", async () => {
     const h = build({
       members: [createTeamMember("stopped", "停止员")],

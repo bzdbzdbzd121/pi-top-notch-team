@@ -78,6 +78,15 @@ describe("Member Inspector overview integration", () => {
     comp.close();
   });
 
+  it("isReleased 抛错 → 总览渲染 fail-open（不崩帧，按未休眠显示）", async () => {
+    const { comp, deps } = setup([{ name: "a", label: "分析员" }], undefined, PLAIN_THEME);
+    (deps as any).isReleased = () => {
+      throw new Error("detector down");
+    };
+    expect(() => comp.render(100)).not.toThrow();
+    expect(rowOf(comp.render(100), "分析员")).not.toContain("休眠");
+  });
+
   it("休眠成员总览行显示「休眠」而不是「已停止」，上下文为「—」（阶段 2 验收 10）", async () => {
     const { comp, deps } = setup([{ name: "a", label: "分析员" }], undefined, PLAIN_THEME);
     deps.memberOpsStates.set("a", "stopped" as any);

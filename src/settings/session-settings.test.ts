@@ -1117,9 +1117,9 @@ describe("idleRelease 快照登记 (阶段 1：写快照 → 清内存 → resum
     );
     expect(loadSessionSettingsSnapshot(sessionDir, "session-B")).toBe(true);
     expect(getSessionSettings().idleRelease).toEqual({ idleMinutes: 5 });
-    // 回落到全局（阶段 1/2 = 关闭）而不是把字符串猜成开启
+    // 回落到全局默认（阶段 3 = 开启）而不是把字符串猜成某个值
     expect(
       resolveIdleRelease(resolveEffectiveSettings(makeGlobal(), getSessionSettings()), true).enabled
-    ).toBe(false);
+    ).toBe(true);
   });
 });

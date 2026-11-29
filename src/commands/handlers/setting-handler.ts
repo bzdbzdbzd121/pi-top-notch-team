@@ -19,6 +19,13 @@ import {
   resolveWaitTimeoutMinutes,
 } from "../../settings/resolve-wait-timeout";
 import {
+  DEFAULT_IDLE_RELEASE_MINUTES,
+  MAX_IDLE_RELEASE_MINUTES,
+  MIN_IDLE_RELEASE_MINUTES,
+  describeIdleReleaseSetting,
+  resolveIdleRelease,
+} from "../../settings/resolve-idle-release";
+import {
   MEMBER_THINKING_LEVELS,
   describeMemberThinkingSetting,
 } from "../../settings/resolve-thinking";
@@ -63,6 +70,7 @@ const OPT_MEMBER_MODEL = "成员默认模型";
 const OPT_MEMBER_THINKING = "成员思考强度";
 const OPT_AUTO_COMPACT = "自动压缩";
 const OPT_WAIT_TIMEOUT = "等待上限";
+const OPT_IDLE_RELEASE = "闲置成员释放";
 const OPT_COALESCE = "消息合并";
 /**
  * 顶层项名称必须保留「TL 亲自分析限制」字样：守卫的拦截文案与用户通知里已有
@@ -176,16 +184,19 @@ export async function handleSetting(
         }${SCOPE_LABEL.global}`
       : `${OPT_SCOPE}：全局（临时设置不可用：无法获取当前 pi 会话）`;
 
-    // 尺寸测量（阶段 4 审查）：当前顶层 10 项（有临时设置时 11 项），最长标签约
-    // 74 列（成员默认模型带 model ref 时），含标题/提示的整屏高度约 14 行——在常规
-    // 终端（≥ 80×24）内完整可见，故仍用 ctx.ui.select。**再增项（≥ 12）应迁
-    // src/ui/scroll-select.ts 的 scrollSelect**：内置 select 不做滚动，短终端会截断。
+    // 尺寸测量：顶层 11 项（有临时设置时 12 项），最长标签约 74 列（成员默认模型
+    // 带 model ref 时），含标题/提示的整屏高度约 14 行——在常规终端（≥ 80×24）内
+    // 完整可见，故仍用 ctx.ui.select。**决策 #53 已记录：本项是第 11 项、暂不迁移
+    // scrollSelect；但这是最后一项——之后再新增任何顶层项必须先迁
+    // src/ui/scroll-select.ts 的 scrollSelect**（内置 select 不滚动，短终端会截断）。
     const items = [
       scopeItem,
       `${OPT_MEMBER_MODEL}（当前：${describeMemberModelSetting(effective, currentModelRef(ctx))}）${badge("memberModel")}${teamYamlNote ? `（${teamYamlNote}）` : ""}`,
       `${OPT_MEMBER_THINKING}（当前：${describeMemberThinkingSetting(effective, ctx.thinkingLevel)}）${badge("memberThinkingLevel")}`,
       `${OPT_AUTO_COMPACT}（当前：${describeAutoCompactSetting(effective)}）${badge("autoCompact")}`,
       `${OPT_WAIT_TIMEOUT}（当前：${describeWaitTimeoutSetting(effective)}）${badge("waitTimeoutMinutes")}`,
+      // 阶段 3（决策 #53）：位置固定在「等待上限」之后（方案 §4.14）。
+      `${OPT_IDLE_RELEASE}（当前：${describeIdleReleaseSetting(effective)}）${badge("idleRelease")}`,
       `${OPT_COALESCE}（当前：${describeMessageCoalescingSetting(effective)}）${badge("messageCoalescing")}`,
       // 阶段 4：TL 亲自分析限制（插在消息合并之后、成员互发之前）。
       // 关闭态只显示「关闭」，不输出次数（避免「关闭 · 每回合 5 次」这种自相矛盾标签）。
@@ -258,6 +269,8 @@ export async function handleSetting(
       await configureAutoCompact(ctx, working, persistFor("autoCompact"), noticeSuffix);
     } else if (topChoice.startsWith(OPT_WAIT_TIMEOUT)) {
       await configureWaitTimeout(ctx, working, persistFor("waitTimeoutMinutes"), noticeSuffix);
+    } else if (topChoice.startsWith(OPT_IDLE_RELEASE)) {
+      await configureIdleRelease(ctx, working, persistFor("idleRelease"), noticeSuffix);
     } else if (topChoice.startsWith(OPT_COALESCE)) {
       await configureMessageCoalescing(ctx, working, persistFor("messageCoalescing"), noticeSuffix);
     } else if (topChoice.startsWith(OPT_SELF_WORK)) {
@@ -754,6 +767,89 @@ async function configureWaitTimeout(
       : `等待上限已设为 ${n} 分钟：wait 工具在超时后返回诊断，批屏障在超预算后直接派发。`) + noticeSuffix,
     "info"
   );
+}
+
+/**
+ * 闲置成员释放子菜单（阶段 3，决策 #53）：开关 / 空闲阈值（1–1440 分钟）/
+ * 恢复默认（30 分钟，保留开关状态）。
+ *
+ * 字段级 pin 语义（决策 #40）：临时作用域只把与全局不同的字段写进 overlay
+ * （开关与阈值各自独立 pin，未触及的字段继续跟随全局）。
+ */
+async function configureIdleRelease(
+  ctx: ExtensionCommandContext,
+  settings: TeamSettings,
+  persist: () => void,
+  noticeSuffix: string,
+): Promise<void> {
+  const base = () =>
+    settings.idleRelease ?? {
+      enabled: false,
+      idleMinutes: DEFAULT_IDLE_RELEASE_MINUTES,
+    };
+
+  for (;;) {
+    const resolved = resolveIdleRelease(settings);
+    const toggleLabel = `开关（当前：${resolved.enabled ? "开启" : "关闭"}）`;
+    const thresholdLabel = `空闲阈值（当前：${resolved.idleMinutes} 分钟，允许 ${MIN_IDLE_RELEASE_MINUTES}–${MAX_IDLE_RELEASE_MINUTES}）`;
+    const restoreLabel = `恢复默认（${DEFAULT_IDLE_RELEASE_MINUTES} 分钟）`;
+
+    const choice = await ctx.ui.select(
+      `闲置成员释放 — 成员空闲超过阈值且无在途工作时结束其进程，派发任务时自动唤醒（当前：${describeIdleReleaseSetting(settings)}，Esc 返回）`,
+      [toggleLabel, thresholdLabel, restoreLabel]
+    );
+    if (choice === undefined) return; // Esc
+
+    if (choice.startsWith("开关")) {
+      const next = !resolved.enabled;
+      // 保留兄弟字段：字段级 diff 只把真正变化的字段写进 overlay。
+      settings.idleRelease = { ...base(), enabled: next };
+      persist();
+      ctx.ui.notify(
+        (next
+          ? `闲置成员释放已开启：成员空闲超过 ${resolveIdleRelease(settings).idleMinutes} 分钟且无在途工作时自动休眠（进程释放），派发任务时自动唤醒。`
+          : "闲置成员释放已关闭：不再自动释放成员进程（行为与升级前一致）。") + noticeSuffix,
+        "info"
+      );
+      continue;
+    }
+
+    if (choice.startsWith("空闲阈值")) {
+      const text = await ctx.ui.input(
+        `空闲阈值（分钟，${MIN_IDLE_RELEASE_MINUTES}–${MAX_IDLE_RELEASE_MINUTES}）`,
+        String(resolved.idleMinutes)
+      );
+      if (text === undefined) continue; // Esc — no change
+      const n = Number(text.trim());
+      if (
+        !Number.isInteger(n) ||
+        n < MIN_IDLE_RELEASE_MINUTES ||
+        n > MAX_IDLE_RELEASE_MINUTES
+      ) {
+        ctx.ui.notify(
+          `无效输入：空闲阈值需为 ${MIN_IDLE_RELEASE_MINUTES}–${MAX_IDLE_RELEASE_MINUTES} 的整数分钟（0 与小数不接受；要关闭请用开关）。`,
+          "warning"
+        );
+        continue;
+      }
+      settings.idleRelease = { ...base(), idleMinutes: n };
+      persist();
+      ctx.ui.notify(
+        `空闲阈值已设为 ${n} 分钟：成员空闲超过该时长且无在途工作时自动休眠。` + noticeSuffix,
+        "info"
+      );
+      continue;
+    }
+
+    // 恢复默认（30 分钟）：只重置阈值，保留开关状态（同 tlSelfWorkGuard 的先例）。
+    settings.idleRelease = { ...base(), idleMinutes: DEFAULT_IDLE_RELEASE_MINUTES };
+    persist();
+    ctx.ui.notify(
+      `空闲阈值已恢复默认（${DEFAULT_IDLE_RELEASE_MINUTES} 分钟），开关状态保持不变（当前：${resolveIdleRelease(settings).enabled ? "开启" : "关闭"}）。` +
+        noticeSuffix,
+      "info"
+    );
+  }
 }
 
 async function configureMemberModel(

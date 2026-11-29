@@ -781,14 +781,14 @@ describe("idleRelease (闲置成员自动释放)", () => {
     rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it("阶段 1/2 默认关闭且阈值 30（方案 §5 阶段 1：不暴露 UI）", () => {
-    expect(DEFAULT_SETTINGS.idleRelease).toEqual({ enabled: false, idleMinutes: 30 });
-    expect(loadSettings(tmpDir).idleRelease).toEqual({ enabled: false, idleMinutes: 30 });
+  it("默认开启 + 30 分钟（阶段 3，方案 §4.13）", () => {
+    expect(DEFAULT_SETTINGS.idleRelease).toEqual({ enabled: true, idleMinutes: 30 });
+    expect(loadSettings(tmpDir).idleRelease).toEqual({ enabled: true, idleMinutes: 30 });
   });
 
-  it("back-fills the key for old settings files (absent → default, 零行为变化)", () => {
+  it("back-fills the key for old settings files (absent → 默认开启 + 30)", () => {
     writeFileSync(getSettingsPath(tmpDir), "memberModel:\n  mode: follow\n", "utf-8");
-    expect(loadSettings(tmpDir).idleRelease).toEqual({ enabled: false, idleMinutes: 30 });
+    expect(loadSettings(tmpDir).idleRelease).toEqual({ enabled: true, idleMinutes: 30 });
   });
 
   it("round-trips explicit enabled + idleMinutes", () => {
@@ -822,12 +822,12 @@ describe("idleRelease (闲置成员自动释放)", () => {
     }
   });
 
-  it("drops a non-boolean enabled → default disabled, warning once per file path", () => {
+  it("drops a non-boolean enabled → default enabled, warning once per file path", () => {
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       for (const raw of ['"false"', "0", "null"]) {
         writeFileSync(getSettingsPath(tmpDir), `idleRelease:\n  enabled: ${raw}\n`, "utf-8");
-        expect(loadSettings(tmpDir).idleRelease).toEqual({ enabled: false, idleMinutes: 30 });
+        expect(loadSettings(tmpDir).idleRelease).toEqual({ enabled: true, idleMinutes: 30 });
         const warns = () =>
           warnSpy.mock.calls.filter(
             (c) => String(c[0]).includes(tmpDir) && String(c[0]).includes("idleRelease.enabled")
@@ -846,7 +846,7 @@ describe("idleRelease (闲置成员自动释放)", () => {
     try {
       for (const raw of ['"off"', "30"]) {
         writeFileSync(getSettingsPath(tmpDir), `idleRelease: ${raw}\n`, "utf-8");
-        expect(loadSettings(tmpDir).idleRelease).toEqual({ enabled: false, idleMinutes: 30 });
+        expect(loadSettings(tmpDir).idleRelease).toEqual({ enabled: true, idleMinutes: 30 });
         const warns = () =>
           warnSpy.mock.calls.filter(
             (c) => String(c[0]).includes(tmpDir) && String(c[0]).includes("idleRelease")
@@ -865,10 +865,33 @@ describe("idleRelease (闲置成员自动释放)", () => {
     try {
       for (const raw of ["[]", "null"]) {
         writeFileSync(getSettingsPath(tmpDir), `idleRelease: ${raw}\n`, "utf-8");
-        expect(loadSettings(tmpDir).idleRelease).toEqual({ enabled: false, idleMinutes: 30 });
+        expect(loadSettings(tmpDir).idleRelease).toEqual({ enabled: true, idleMinutes: 30 });
         const warns = () =>
           warnSpy.mock.calls.filter(
             (c) => String(c[0]).includes(tmpDir) && String(c[0]).includes("idleRelease")
+          );
+        expect(warns()).toHaveLength(1);
+        loadSettings(tmpDir);
+        expect(warns()).toHaveLength(1);
+      }
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("越界空闲阈值：回退默认 30 并告警一次（0/5000/小数/文本）", () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      for (const raw of ["0", "5000", "2.5", '"30"']) {
+        writeFileSync(
+          getSettingsPath(tmpDir),
+          `idleRelease:\n  enabled: true\n  idleMinutes: ${raw}\n`,
+          "utf-8"
+        );
+        expect(loadSettings(tmpDir).idleRelease).toEqual({ enabled: true, idleMinutes: 30 });
+        const warns = () =>
+          warnSpy.mock.calls.filter(
+            (c) => String(c[0]).includes(tmpDir) && String(c[0]).includes("idleMinutes")
           );
         expect(warns()).toHaveLength(1);
         loadSettings(tmpDir);

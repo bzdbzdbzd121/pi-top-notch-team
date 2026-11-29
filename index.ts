@@ -359,7 +359,7 @@ export default function (pi: ExtensionAPI) {
     }
   };
 
-  // ── 休眠登记表（阶段 1/2）：纯状态；唤醒服务与释放扫描器共用 ────────────
+  // ── 休眠登记表：纯状态；唤醒服务与释放扫描器共用 ──────────────────────
   // outbox 溢出（>100 条待发消息）时给 TL 一条提示：静默丢旧消息等于静默丢任务。
   const sleepRegistry = createMemberSleepRegistry({
     onOutboxOverflow: (name, dropped) => {
@@ -409,9 +409,9 @@ export default function (pi: ExtensionAPI) {
   teamCtx.responseWaiter = responseWaiter;
   teamCtx.memberOperationalStates = memberOpsStates;
 
-  // ── 闲置成员自动释放（阶段 1：释放地基；默认关闭、不接唤醒）──────────
-  // 释放扫描器（阶段 1/2）：idleRelease.enabled 默认 false（升级零行为变化），
-  // 扫描器随会话启动（定时器空转、零副作用），会话中开启后下一次扫描即生效。
+  // ── 闲置成员自动释放（决策 #53）────────────────────────────────────
+  // 释放扫描器：默认开启（30 分钟，阶段 3）；关闭时定时器空转、零副作用，
+  // 与升级前行为一致。
   const idleReleaseService = createIdleReleaseService({
     getSession: () => {
       const session = getSessionState();

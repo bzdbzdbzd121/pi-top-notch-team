@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { idleReleaseDebug } from "./idle-release-debug";
 import type { TeamMessage } from "../channel/types";
 import type { MemberOperationalState } from "../session/context";
 import { transitionState } from "../session/state-machine";
@@ -522,6 +523,9 @@ export function createMemberWakeService(deps: MemberWakeDeps): MemberWakeService
 
       // singleFlightWake：waking 在飞时直接复用同一 promise（不重复启动）。
       const outcome = await deps.registry.singleFlightWake(name, () => runWake(name));
+      idleReleaseDebug(
+        `唤醒 ${name}：${outcome.ok ? `ok${outcome.alreadyRunning ? "(alreadyRunning)" : ""}${outcome.contextLoss ? "(contextLoss)" : ""}` : `失败(${outcome.reason ?? "unknown"})`}`
+      );
       if (outcome.ok) {
         // 兜底重放：正常路径已在 completeWake 内同步取走并重放；这里只兜
         // 「提交与飞行结算之间」理论上可能残留的条目（幂等，空则无操作）。

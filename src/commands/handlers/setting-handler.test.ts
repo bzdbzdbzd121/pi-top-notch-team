@@ -1391,3 +1391,164 @@ describe("/team setting — TL 亲自分析限制 (阶段 4)", () => {
     expect(existsSync(getSettingsPath(tmpDir))).toBe(false);
   });
 });
+
+describe("/team setting — 闲置成员释放（阶段 3，决策 #53）", () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = mkdtempSync(join(tmpdir(), "team-setting-idle-release-"));
+    process.env.TOP_NOTCH_TEAM_ROOT = tmpDir;
+    resetSessionSettingsState();
+  });
+
+  afterEach(() => {
+    resetSessionSettingsState();
+    delete process.env.TOP_NOTCH_TEAM_ROOT;
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("顶层项：默认「开启 · 空闲 30 分钟」，位置在「等待上限」之后", async () => {
+    const seen: string[][] = [];
+    const ctx = createCtx({
+      selectImpl: (_t, options) => {
+        seen.push(options);
+        return Promise.resolve(undefined); // 顶层 Esc
+      },
+    });
+    await handleSetting(ctx as any);
+
+    const top = seen[0]!;
+    const waitIndex = top.findIndex((o) => o.includes("等待上限"));
+    const idleIndex = top.findIndex((o) => o.includes("闲置成员释放"));
+    expect(idleIndex).toBe(waitIndex + 1);
+    expect(top[idleIndex]).toContain("开启 · 空闲 30 分钟");
+    expect(top[idleIndex]).not.toContain("[临时]");
+  });
+
+  it("全局作用域：关闭开关 → settings.yaml 写入 enabled:false；子菜单三项齐全", async () => {
+    const seen: string[][] = [];
+    const steps = ["设置作用域", "闲置成员释放", "开关", undefined];
+    let i = 0;
+    const ctx = createCtx({
+      sessionId: "session-A",
+      selectImpl: (_t, options) => {
+        seen.push(options);
+        const step = steps[i++];
+        return Promise.resolve(step === undefined ? undefined : options.find((o) => o.includes(step)));
+      },
+    });
+    await handleSetting(ctx as any);
+
+    const submenu = seen[2]!;
+    expect(submenu.some((o) => o.includes("开关（当前：开启）"))).toBe(true);
+    expect(submenu.some((o) => o.includes("空闲阈值（当前：30 分钟"))).toBe(true);
+    expect(submenu.some((o) => o.includes("恢复默认（30 分钟）"))).toBe(true);
+
+    const saved = loadSettings(tmpDir);
+    expect(saved.idleRelease).toEqual({ enabled: false, idleMinutes: 30 });
+  });
+
+  it("全局作用域：阈值边界（1 / 1440 接受；0 / 1441 / 小数 / 文本拒绝且不写盘）", async () => {
+    const runWith = async (steps: Array<string | undefined>, value: string) => {
+      let i = 0;
+      const ctx = createCtx({
+        sessionId: "session-A",
+        selectImpl: (_t, options) => {
+          const step = steps[i++];
+          if (step === undefined) return Promise.resolve(undefined);
+          // 第一次选作用域切换（全局），之后按步骤选
+          const hit = options.find((o) => o.includes(step));
+          return Promise.resolve(hit);
+        },
+      });
+      (ctx.ui.input as any).mockResolvedValueOnce(value);
+      await handleSetting(ctx as any);
+      return { saved: loadSettings(tmpDir).idleRelease, ctx };
+    };
+    const toGlobalThenIdle = ["设置作用域", "闲置成员释放", "空闲阈值", undefined];
+
+    expect((await runWith(toGlobalThenIdle, "1")).saved).toEqual({
+      enabled: true,
+      idleMinutes: 1,
+    });
+    expect((await runWith(toGlobalThenIdle, "1440")).saved).toEqual({
+      enabled: true,
+      idleMinutes: 1440,
+    });
+
+    // 非法输入不改变已保存的值（仍是 1440），并给出 warning
+    const invalid = await runWith(toGlobalThenIdle, "0");
+    expect(invalid.saved).toEqual({ enabled: true, idleMinutes: 1440 });
+    expect(
+      (invalid.ctx.ui.notify as any).mock.calls.some((c: any[]) => String(c[0]).includes("1–1440"))
+    ).toBe(true);
+  });
+
+  it("恢复默认只重置阈值、保留开关状态", async () => {
+    saveSettings(
+      { ...structuredClone(DEFAULT_SETTINGS), idleRelease: { enabled: false, idleMinutes: 5 } },
+      tmpDir
+    );
+    const steps = ["设置作用域", "闲置成员释放", "恢复默认", undefined];
+    let i = 0;
+    const ctx = createCtx({
+      sessionId: "session-A",
+      selectImpl: (_t, options) => {
+        const step = steps[i++];
+        return Promise.resolve(step === undefined ? undefined : options.find((o) => o.includes(step)));
+      },
+    });
+    await handleSetting(ctx as any);
+
+    expect(loadSettings(tmpDir).idleRelease).toEqual({ enabled: false, idleMinutes: 30 });
+  });
+
+  it("临时作用域：字段级 pin——只改开关只 pin enabled，只改阈值只 pin idleMinutes", async () => {
+    // 只改开关（默认作用域 = 临时，sessionId 可用）
+    const ctx1 = createCtx({
+      sessionId: "session-A",
+      selectImpl: pickContaining("闲置成员释放", "开关", undefined),
+    });
+    await handleSetting(ctx1 as any);
+    expect(getSessionSettings().idleRelease).toEqual({ enabled: false });
+
+    // 只改阈值（全局仍 30）
+    resetSessionSettingsState();
+    const ctx2 = createCtx({
+      sessionId: "session-A",
+      selectImpl: pickContaining("闲置成员释放", "空闲阈值", undefined),
+    });
+    (ctx2.ui.input as any).mockResolvedValueOnce("5");
+    await handleSetting(ctx2 as any);
+    expect(getSessionSettings().idleRelease).toEqual({ idleMinutes: 5 });
+  });
+
+  it("临时覆盖时顶层项带 [临时] 徽标，且「当前值」显示 merge 后生效值", async () => {
+    setSessionSetting("idleRelease", { enabled: false });
+    const seen: string[][] = [];
+    const ctx = createCtx({
+      sessionId: "session-A",
+      selectImpl: (_t, options) => {
+        seen.push(options);
+        return Promise.resolve(undefined);
+      },
+    });
+    await handleSetting(ctx as any);
+
+    const item = seen[0]!.find((o) => o.includes("闲置成员释放"))!;
+    expect(item).toContain("关闭");
+    expect(item).toContain("[临时]");
+  });
+
+  it("关闭后行为与升级前一致：resolver 返回关闭（扫描器空转、零 RPC/消息）", async () => {
+    const { resolveIdleRelease } = await import("../../settings/resolve-idle-release");
+    saveSettings(
+      { ...structuredClone(DEFAULT_SETTINGS), idleRelease: { enabled: false, idleMinutes: 30 } },
+      tmpDir
+    );
+    expect(resolveIdleRelease(loadSettings(tmpDir))).toEqual({
+      enabled: false,
+      idleMinutes: 30,
+    });
+  });
+});

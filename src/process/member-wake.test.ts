@@ -652,21 +652,24 @@ describe("member-wake — 会话结束与迟到回收", () => {
 });
 
 describe("member-wake — 多目标并发（广播场景，验收 6）", () => {
-  it("两个休眠目标各自入队一次并并行唤醒；唤醒挂起时派发到运行中成员不被阻塞", async () => {
+  it("三个休眠目标各自入队一次并并行唤醒；唤醒挂起时派发到运行中成员不被阻塞", async () => {
     const registry = createMemberSleepRegistry();
     const opsStates = new Map<string, MemberOperationalState>([
       ["a", "stopped"],
       ["b", "stopped"],
+      ["d", "stopped"],
       ["c", "idle"],
     ]);
     const stoppedHandle = (name: string) => makeHandle({ start: () => new Promise<void>(() => {}) });
     const handles = new Map<string, MemberProcessHandle>([
       ["a", stoppedHandle("a")],
       ["b", stoppedHandle("b")],
+      ["d", stoppedHandle("d")],
       ["c", makeHandle({ initialStatus: "running" })],
     ]);
     registry.noteReleased("a", { at: NOW });
     registry.noteReleased("b", { at: NOW });
+    registry.noteReleased("d", { at: NOW });
     const ensureAwake = vi.fn();
     const deps: MemberWakeDeps = {
       getSession: () => ({ active: true, sessionId: "s1" }),
@@ -703,10 +706,12 @@ describe("member-wake — 多目标并发（广播场景，验收 6）", () => {
     // 广播拆成逐目标派发（router 的真实行为）
     send("a", makeMessage({ to: "all" }));
     send("b", makeMessage({ to: "all" }));
+    send("d", makeMessage({ to: "all" }));
 
-    // 两目标各入队一份（to 已改写），尚未派发
+    // 三个目标各入队一份（to 已改写），尚未派发；每个目标各自触发一次唤醒
     expect(registry.outboxSize("a")).toBe(1);
     expect(registry.outboxSize("b")).toBe(1);
+    expect(registry.outboxSize("d")).toBe(1);
     expect(handles.get("a")!.sendCommand).not.toHaveBeenCalled();
 
     // 唤醒挂起期间，派发到运行中成员照常完成（同一消息队列不被阻塞）

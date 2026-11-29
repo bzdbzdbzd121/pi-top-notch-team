@@ -9,6 +9,8 @@ import {
 import {
   DEFAULT_IDLE_RELEASE_ENABLED,
   DEFAULT_IDLE_RELEASE_MINUTES,
+  MAX_IDLE_RELEASE_MINUTES,
+  MIN_IDLE_RELEASE_MINUTES,
   normalizeIdleReleaseMinutes,
 } from "./resolve-idle-release";
 
@@ -67,7 +69,7 @@ export interface TlSelfWorkGuardSetting {
  * 结束其进程（休眠），派发任务时自动唤醒。解析见 src/settings/resolve-idle-release.ts。
  */
 export interface IdleReleaseSetting {
-  /** 主开关。默认值分阶段：阶段 1/2 为 false（功能关闭），阶段 3 改为 true。 */
+  /** 主开关。默认 true（阶段 3 起，方案 §4.13）；关闭即完全回到升级前行为。 */
   enabled: boolean;
   /** 空闲阈值（分钟，[1, 1440]）。缺省/非法 → 30。 */
   idleMinutes?: number;
@@ -125,8 +127,8 @@ export interface TeamSettings {
    */
   tlSelfWorkGuard?: TlSelfWorkGuardSetting;
   /**
-   * 闲置成员自动释放：执行阶段派发前拦截之外的另一个「省资源」机制。缺省/非法值
-   * 回落为关闭（阶段 1/2）——异常方向是**不释放**（保守，见 resolver 注释）。
+   * 闲置成员自动释放（决策 #53）：缺省/非法值回落为默认（开启 + 30 分钟），
+   * **读取异常**方向是不释放（保守，见 resolver 注释）。
    */
   idleRelease?: IdleReleaseSetting;
 }
@@ -164,9 +166,10 @@ const warnedSelfWorkShape = new Set<string>();
 const warnedSelfWorkEnabled = new Set<string>();
 /** tlSelfWorkGuard.threshold 越界/非整数 warn 去重。 */
 const warnedSelfWorkThreshold = new Set<string>();
-/** idleRelease 近似意图 warn 去重（形态错 / enabled 非布尔 两类独立）。 */
+/** idleRelease 近似意图 warn 去重（形态错 / enabled 非布尔 / 阈值越界 三类独立）。 */
 const warnedIdleReleaseShape = new Set<string>();
 const warnedIdleReleaseEnabled = new Set<string>();
+const warnedIdleReleaseMinutes = new Set<string>();
 
 export function getSettingsPath(rootDir: string): string {
   return join(rootDir, SETTINGS_FILE);
@@ -375,7 +378,7 @@ export function loadSettings(rootDir: string): TeamSettings {
     }
 
     // idleRelease (top-level): 闲置成员自动释放。严格姿态同 tlSelfWorkGuard：
-    // enabled 仅接受 boolean，其余丢弃并回退默认（阶段 1/2 = 关闭，阶段 3 = 开启）；
+    // enabled 仅接受 boolean，其余丢弃并回退默认（阶段 3 起 = 开启）；
     // idleMinutes 仅接受 [1, 1440] 内的整数，其余丢弃回默认 30。warn-once 按
     // (filePath, kind) 去重：形态错 / enabled 非法两类独立，避免后一个问题被吞掉。
     // 文案不引导「用 0 关闭」——关闭只能走 enabled: false（0 不是合法分钟数）。
@@ -392,9 +395,16 @@ export function loadSettings(rootDir: string): TeamSettings {
       }
       const minutes = irObj.idleMinutes;
       if (minutes !== null && minutes !== undefined) {
-        // 非法阈值回退默认（不 clamp：静默改值不可见）。不新增 warn
-        // （不是意愿方向错误，resolver 也会归一化）。
-        settings.idleRelease!.idleMinutes = normalizeIdleReleaseMinutes(minutes);
+        const normalized = normalizeIdleReleaseMinutes(minutes);
+        settings.idleRelease!.idleMinutes = normalized;
+        // 越界/非整数阈值回退默认（不 clamp）；但必须留一次信号，否则用户
+        // 把 30 写成 0/5000 时会静默按 30 运行（「静默改值不可见」）。
+        if (normalized !== minutes && !warnedIdleReleaseMinutes.has(filePath)) {
+          warnedIdleReleaseMinutes.add(filePath);
+          console.warn(
+            `[top-notch-team] settings: idleRelease.idleMinutes 值 ${JSON.stringify(minutes)} 非法（需要 ${MIN_IDLE_RELEASE_MINUTES}–${MAX_IDLE_RELEASE_MINUTES} 的整数），已按默认 ${DEFAULT_IDLE_RELEASE_MINUTES} 分钟处理——请经 /team setting 或编辑 ${filePath} 修正。`
+          );
+        }
       }
     } else if (ir !== undefined && !warnedIdleReleaseShape.has(filePath)) {
       warnedIdleReleaseShape.add(filePath);

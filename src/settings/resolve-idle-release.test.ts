@@ -16,18 +16,18 @@ function makeSettings(partial?: Partial<TeamSettings>): TeamSettings {
 }
 
 describe("resolveIdleRelease", () => {
-  it("缺省设置 → 关闭（阶段 1/2 默认值；异常方向保守）", () => {
+  it("缺省设置 → 默认开启 + 30 分钟（阶段 3，方案 §4.13）", () => {
     expect(resolveIdleRelease(undefined)).toEqual({
-      enabled: false,
+      enabled: true,
       idleMinutes: DEFAULT_IDLE_RELEASE_MINUTES,
     });
-    expect(DEFAULT_IDLE_RELEASE_ENABLED).toBe(false);
+    expect(DEFAULT_IDLE_RELEASE_ENABLED).toBe(true);
   });
 
-  it("TeamSettings 但不带 idleRelease → 关闭", () => {
+  it("TeamSettings 但不带 idleRelease → 默认开启", () => {
     const settings = makeSettings();
     delete (settings as { idleRelease?: unknown }).idleRelease;
-    expect(resolveIdleRelease(settings).enabled).toBe(false);
+    expect(resolveIdleRelease(settings).enabled).toBe(true);
   });
 
   it("阶段闸门（阶段 2 起开启）：默认反映用户意图；显式 false 仍能拦住（机制保留）", () => {
@@ -50,12 +50,12 @@ describe("resolveIdleRelease", () => {
     ).toBe(false);
   });
 
-  it("非字面量 true 一律视为关闭（严格姿态）", () => {
+  it("非布尔 enabled 回落到默认（阶段 3 起 = 开启，与 loadSettings 严格丢弃后回落一致）", () => {
     for (const bogus of ["true", 1, {}, null]) {
       const s = makeSettings();
       // 绕过类型：模拟 YAML 解析出的非法形态
       (s as unknown as { idleRelease: unknown }).idleRelease = { enabled: bogus };
-      expect(resolveIdleRelease(s, true).enabled).toBe(false);
+      expect(resolveIdleRelease(s, true).enabled).toBe(true);
     }
   });
 

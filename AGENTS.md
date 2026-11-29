@@ -94,8 +94,16 @@ src/
 │   └── event-handler.ts    ← Member RPC event handler (state machine, dedup, routing; N4 调用点隔离)；S1 接线：入桶判定 + agent_end flush + compaction_end 后 flush + process_exit drain（决策 #37）
 ├── process/          ← Member process lifecycle
 │   ├── member-process.ts  ← pi --mode rpc spawn wrapper (write queue, size guard)
-│   ├── member-session.ts  ← 成员会话文件（阶段 2/3）：递归枚举（hasSessionFiles 与归档共用）、同步归档到 .member-resets、累计统计、probeResumedSession（get_state，阶段 4 消费）、归档扫描/删除/纯函数格式化（/team clean）
-│   ├── member-session.test.ts ← 枚举一致性/归档各形态/失败注入/累计/probe 六态/扫描（符号链接·只读·团队过滤）/删除（空父目录·单条失败·越界）/预览与结果文案
+│   ├── member-session.ts  ← 成员会话文件（阶段 2/3）：递归枚举（hasSessionFiles 与归档共用）、同步归档到 .member-resets、累计统计、probeResumedSession（get_state，阶段 4 消费）、RuntimeProbe + queryMemberRuntimeState（isStreaming/isCompacting/pendingMessageCount，字段缺失=无法确认）、归档扫描/删除/纯函数格式化（/team clean）
+│   ├── member-session.test.ts ← 枚举一致性/归档各形态/失败注入/累计/probe 六态/运行时探测矩阵/扫描（符号链接·只读·团队过滤）/删除（空父目录·单条失败·越界）/预览与结果文案
+│   ├── member-sleep.ts  ← 休眠登记（纯状态，决策 #53）：disposition 五态（running/released/releasing/waking/dead，running 优先并清理残留）、空闲计时、释放 promise（clearAll 结算为 session-ended）、单飞唤醒、失败计数（MAX_WAKE_FAILURES=2）、outbox（FIFO / to 改写 / 上限 100 溢出回调）
+│   ├── member-sleep.test.ts ← disposition 矩阵/计时/释放登记/契约（已结算 promise、clearAll 结算）/单飞/outbox
+│   ├── idle-release.ts  ← 空闲释放扫描器（决策 #53）：60s unref 扫描、11 条前置条件、权威探测 + 探测后复检、句柄 stop() 与退出确认、崩溃分流、事件驱动空闲计时（onMemberEvent）、epoch 中止
+│   ├── idle-release.test.ts ← 判定/探测矩阵/复检/释放执行/定时器生命周期/事件驱动计时回归
+│   ├── idle-release-debug.ts ← `TOP_NOTCH_TEAM_IDLE_RELEASE_DEBUG=1` 时每次释放/唤醒决策一行到 stderr（零行为影响）
+│   ├── member-wake.ts   ← 唤醒服务（决策 #53）：单飞、配置重建、`--session` 续接、就绪/续接校验、20s 预算 + 迟到回收 + 收养账本、outbox 提交时同步重放、失败通知冷却与人工恢复（manual 跳过耗尽守卫）
+│   ├── member-wake.test.ts ← 单飞/成功/失败/超时/会话边界/收养/耗尽人工恢复/提交顺序/多目标并发
+│   ├── idle-wake-stress.test.ts ← 验收 7 压测：50 次「释放→唤醒」+ 并发「派发 + start_member」，存活句柄恒为 1
 │   └── manager.ts    ← Multi-member lifecycle + operational state + auto-restart
 ├── tools/
 │   ├── tl-tools.ts   ← 6 TL process management tools (Deps-based DI)
@@ -193,6 +201,7 @@ src/
 │   ├── resolve-auto-compact.ts ← Pure functions: auto-compaction resolution + threshold check + menu label
 │   ├── resolve-message-coalescing.ts ← 纯函数：消息合并设置解析（enabled + 上限回退默认）与菜单标签
 │   ├── resolve-wait-timeout.ts ← Pure functions: 顶层通用等待预算 waitTimeoutMinutes（wait 工具 all-idle deadline + 批屏障共享，独立于自动压缩）
+│   ├── resolve-idle-release.ts ← 闲置成员释放解析（决策 #53）：IDLE_RELEASE_AVAILABLE 阶段闸门、默认 enabled=true / idleMinutes=30、区间 [1,1440]、异常→关闭、菜单文案；resolve-idle-release.test.ts 覆盖闸门/默认/边界/异常矩阵
 │   ├── resolve-peer-messaging.ts ← 纯函数：成员互发策略解析（决策 #41：===false→tl-only，fail-open 异常→allowed）+ PeerMessagingMode 共享词汇 + 菜单标签；DEFAULT 显式 true
 │   ├── resolve-peer-messaging.test.ts ← resolver fail-open 矩阵（undefined/true/false/异常/null settings）+ 菜单标签用例
 │   ├── resolve-agent-session.ts ← 纯函数：agent 自主会话开关解析（决策 #42：===false→禁止，fail-open 异常→允许；不对称论证入注释）+ 菜单标签；DEFAULT 显式 true；late-evaluation 纪律（消费点 per-call 求值）
@@ -216,7 +225,7 @@ src/
 │   ├── member-overview-store.ts / .test.ts ← 会话级语义记录 + 时间轴证据（P1）：每成员64条环形缓冲、`at`/`endedAt`（点事件 `endedAt===at`）、全局单调钳制、`getTimelineInfo`（knownFrom/truncated/回合上限16/openTurnStart）、`getLastActivityAt`、死亡后迟到 agent_start 不复活、关闭浮窗仍采集、有界关联索引
 │   ├── member-overview-state.ts / .test.ts ← 总览表头窗口 + 时间轴复用的辅助（marker/名称列/上下文栏/名称清洗）；旧图标轨迹已删除
 │   ├── member-overview-timeline.ts / .test.ts ← 总览时间轴纯函数（决策 #52）：档位 {1,2,3,5}s + 180s 目标窗口、锚点/空闲冻结（frozenAt）、cell↔时刻、单遍落格 + §3.4 优先级（候选排序 + 先到先占 + 占满即停）、字形（█/▓/▒/!/-/·/▁/░/空格）、同色合并 + 行尾 `\x1b[39m`、刻度行（右端「现在」/冻结时刻，10 列一份标签）、`?` 图例（9 类，右侧先删）、D 级色块兜底（无轴、无 `(N)`、零 emoji）、`timelineCapacity`/`timelineStepFor`/`timelineSignature`/`buildFrozenNotice`、未来戳不画（回拨守卫）
-│   ├── member-overview-badge.ts / .test.ts ← 11 状态 × 2 档词表（3 字/6 列、2 字/4 列，单一事实来源）、左对齐补齐、档位判定（lane 20/14）、状态词判定（控制面优先 → 阶段 → 等待中/工作中）、状态词 → 颜色类
+│   ├── member-overview-badge.ts / .test.ts ← 12 状态 × 2 档词表（3 字/6 列、2 字/4 列，单一事实来源）、左对齐补齐、档位判定（lane 20/14）、状态词判定（休眠优先 → 控制面优先 → 阶段 → 等待中/工作中）、状态词 → 颜色类（休眠复用 idle 中性色）
 │   ├── member-overview-palette.ts / .test.ts ← 语义 → ANSI 三层回退（主题 token → 固定 RGB 真彩/256 → 基础 16 色 → 无色）：`OpClass` 13 类（含 `failed`/`idle`）、`mode:"none"` 不发色、逐语义 fail-open
 │   ├── member-inspector.overview.test.ts ← 总览集成：默认时间轴/轴在首正文行/容量12、推进计数与冻结文案、`?` 图例（含 kitty `47;2:1u` 与 release 负例）、回拨不爆发、斜纹水位、零 emoji、页面导航、stats 并发与陈旧值、风暴、小高度、关闭清理回归
 │   ├── pi-key-decode.ts      ← decodePrintableKey 本地实现（decodeKittyPrintable 主入口导入 + modifyOtherKeys 回退按上游 keys.js 复刻；不能深导入 pi-tui/dist/keys.js——loader jiti alias 前缀替换会拼坏子路径，见 DESIGN.md §17）+ `decodeCommandChar`（命令键：接受 kitty `:<event>` 后缀、拒绝 release、Shift+基础符号 `/`→`?` 归一，两协议同一假设）
@@ -549,18 +558,30 @@ src/
     - **已知限制**：无派发时刻数据源（`等待中` 只能推断）；7 类色相是实测上限（压缩不占色相、`failed` 与崩溃同色相）；无跨会话回放；纯文本自分析落在「回合在跑」的细横条；16 色非正常路径；3 字状态不细分工具；**冻结提示的分钟数不自走**（签名不变就不重绘，只在下次其它原因重绘时更新）；同格合并丢精确历史（进成员页）；D 级按记录数而非时间，未来戳在 D 级仍会出现；**命令键忽略 kitty alternate（shifted）码位**（`CSI 49:33;2u` 取基础码位 `49`；今天无可见差异，下一次加「Shift + 数字/符号」类命令键时必须处理）。
     - **台账**：`buildOverviewTrail`/`buildOverviewLines`/`ICONS`/`MAX_TRAIL_ICONS`/`actionTotal`/`currentAction` 与 62 条用例已删除；`OverviewRow.actionCount`/`started`、`MemberInspectorDeps.getActionCount`/`getStartedMembers`、`MemberOverviewStore.getActionCount`、`index.ts` 的 `overviewStarted` 同批删除。不要按旧设计改回去。
 
+53. **闲置成员自动释放（自动休眠 + 派发时唤醒，决策 #53，阶段 1–3 收口）** — 成员干完活空闲后进程一直常驻（每成员进程树约 60–220 MB）。本决策给它加自动休眠：空闲超过阈值且**确实没有在途工作**时结束成员进程；派发任务时自动拉起并续接会话。完整语义、失败矩阵、显示词面与手工验收见 DESIGN.md §38；ADR 见 `docs/adr/0010-idle-member-release.md`。
+    - **状态表示**：不新增运行状态——休眠成员的运行状态就是 `stopped`（进程确实没了），另有纯状态登记表 `src/process/member-sleep.ts`（disposition 五态 `running/released/releasing/waking/dead`、空闲计时、outbox、失败计数、单飞 promise）。显示/等待/统计沿用 stopped 的正确行为，只补**词面**。
+    - **判定**（单一入口 `src/process/idle-release.ts`）：11 条同步前置条件（会话活跃 / 开关 / 名册与句柄 / disposition=running / ops=idle / 无未闭合 corrId / 合并桶空 / 压缩积压与租约空 / 无 wait 在飞 / 失败计数 < 2 / 达阈值）+ `get_state` 权威探测（isStreaming / isCompacting / pendingMessageCount；**字段缺失=版本不支持→不释放并每会话提示一次**）+ 探测后复检。依赖未接线或任何「无法确认」一律不释放。空闲计时**事件驱动**（`agent_end` 盖章、其它成员事件清零、60s 扫描兜底）。
+    - **释放**：句柄 `stop()`（不用 `manager.stop()`，保留释放窗口内的崩溃可见性）→ `StopOutcome`；`exited=false` 不标记休眠；异常退出不标记 + 一条通知；正常退出标记休眠、清单只清 pid（保留 startedMembers）、每会话首次提示。SIGKILL 升级判据只看进程自身 `exitCode/signalCode`（`child.killed` 在 SIGTERM 成功后就为 true，会变成死代码），并允许对「句柄已 stopped 但进程可能仍在退出」的成员再次发信号。
+    - **唤醒**：工具层在批屏障**之前**并行唤醒显式目标（≤3，失败整批拒绝零副作用；顺序：唤醒→屏障→corrId→入队→等待）；发送层在 `dispatchWithAutoCompact` 第一行 + `dispatchPromptToMember` 拦截休眠/释放中/唤醒中的接收者 → outbox + 后台唤醒（同步返回，不阻塞队列）。单飞 + 配置重建 + `--session <绝对路径>` 续接 + `get_state` 就绪/续接校验（路径不一致/条数倒退 → 如实通知，不算失败）+ 20s 预算与迟到回收（**收养账本**：完成/收养的句柄不得被迟到回调停掉）+ 会话身份/epoch 复核。成功同一 tick 内原子取走 outbox 并 FIFO 重放（在显示刷新之前），此后「已提交」判定让新消息直接派发。失败：一条通知（60s 合并）+ outbox 结算未送达 + 状态回滚 + 失败计数。
+    - **人工路径**：`start_member` 打到休眠成员 = 唤醒且 `manual: true`（**跳过耗尽守卫**，否则人工恢复被自己堵死）；`fresh:true` / `stop_member` 后再 `start_member` 是另两条明路，三处文案都必须写出；`stop_member` 打到休眠成员视为成功并清登记。耗尽后仅停止**自动**唤醒。
+    - **设置**：`idleRelease: { enabled: true, idleMinutes: 30 }`（阶段 3 起默认开启；1–1440，0/小数不接受）。`/team setting` 顶层第 11 项（「等待上限」之后）——**再新增顶层项必须先迁 `scrollSelect`**；子菜单：开关 / 空闲阈值 / 恢复默认（保留开关状态）。临时作用域字段级 pin；读取异常与非法值 → **不释放**（保守方向，与「放开能力」类开关相反）；关闭 = 与升级前逐字节一致（零探测/零 RPC/零消息，定时器空转 `unref`）。
+    - **显示词面**（四处 + 状态栏）：状态栏 💤（无百分比、轮询跳过、与 ⏹️ 区分）、浮窗总览「休眠中/休眠」（复用 idle 色）、`/team status`「💤 休眠（空闲 N 分钟）」、`list_members`/`wait_and_get_member_status`「休眠（…无需 start_member）」；均不得出现「已停止」；显示依赖抛错 fail-open。
+    - **可观测性**：成功路径零 TL 消息；失败/未续接/释放中崩溃各一条 `team-route`；意外分支一行 `console.warn`；`TOP_NOTCH_TEAM_IDLE_RELEASE_DEBUG=1` → 每次释放/唤醒决策一行到 stderr。
+    - **明确不做**：不回收 TL 进程；不改 `/team resume` 语义（休眠成员会被重启，内存回高位）；不做保热 K、休眠跨 resume 保留、休眠日志读取、统计（阶段 4）；不冻结进程（SIGSTOP 不释放内存）。
+
 ## Dependency Injection Pattern
 
 The codebase uses an explicit Dependency Injection (DI) pattern to decouple modules and enable testability. Every subsystem receives its dependencies through a typed interface, rather than importing them directly.
 
 | DI Interface | Module | Dependencies |
 |-------------|--------|-------------|
-| `TlToolsDeps` | `tools/tl-tools.ts` | `pi`, `manager`, `responseWaiter`, `memberOpsStates`, `lastPendingCorrId`, `messageQueue`, `createMember?`, `buildMemberConfig?`, `getMemberLog?`, `isDynamicSession?`, `addMemberToSession?`, `onDynamicMemberAdded?`, `onDynamicPhaseTransition?`, `getAutoCompact?`, `getSettings?`, `getHandle?`, `autoCompact?` |
+| `TlToolsDeps` | `tools/tl-tools.ts` | `pi`, `manager`, `responseWaiter`, `memberOpsStates`, `lastPendingCorrId`, `messageQueue`, `createMember?`, `buildMemberConfig?`, `getMemberLog?`, `isDynamicSession?`, `addMemberToSession?`, `onDynamicMemberAdded?`, `onDynamicPhaseTransition?`, `getAutoCompact?`, `getSettings?`, `getHandle?`, `autoCompact?`, `getSleepDisposition?`, `ensureAwake?`（`{manual}` 透传）, `onMemberStarted?`, `onMemberStopped?`, `getSleepReleasedAt?`（决策 #53） |
 | `MemberLifecycleDeps` | `setup/member-lifecycle.ts` | `pi`, `memberOpsStates`, `messageQueue`, `responseWaiter`, `lastPendingCorrId`, `recentlyProcessedMessages`, `processManager?`, `memberHandles?`, `autoCompact?`, `coalescer?`, `onMemberActivity?` |
-| `MessageChannelDeps` | `setup/message-channel.ts` | `pi`, `memberOpsStates`, `lastPendingCorrId`, `memberHandles`, `onRouteNotification?`, `getAutoCompact?`, `getCoalescing?` |
-| `EventHandlerDeps` | `channel/event-handler.ts` | `pi`, `memberOpsStates`, `messageQueue`, `responseWaiter`, `lastPendingCorrId`, `recentlyProcessedMessages`, `processManager?`, `onMemberActivity?`, `memberHandles?`, `autoCompact?`, `coalescer?` |
-| `SendToMemberDeps` | `channel/event-handler.ts` | `pi`, `memberOpsStates`, `memberHandles`, `getAutoCompact?`, `autoCompact?`, `coalescer?`, `getCoalescing?` |
-| `MemberInspectorDeps` | `ui/member-inspector.ts` | `getMembers`, `getHandle`, `memberOpsStates`, `getActivity?`, `getRecentActions?`, `isCompacting?`, `getTimelineInfo?`, `getLastActivityAt?`（后5项只读显示依赖；`getTimelineInfo` 提供观测水位/截断/回合，`getLastActivityAt` 供冻结锚点；isCompacting 为成员侧压缩证据，排除 stats 预检占位） |
+| `MessageChannelDeps` | `setup/message-channel.ts` | `pi`, `memberOpsStates`, `lastPendingCorrId`, `memberHandles`, `onRouteNotification?`, `getAutoCompact?`, `getCoalescing?`, `sleep?`（发送层休眠拦截，决策 #53） |
+| `EventHandlerDeps` | `channel/event-handler.ts` | `pi`, `memberOpsStates`, `messageQueue`, `responseWaiter`, `lastPendingCorrId`, `recentlyProcessedMessages`, `processManager?`, `onMemberActivity?`, `memberHandles?`, `autoCompact?`, `coalescer?`, `sleep?`（压缩补发的休眠拦截） |
+| `SendToMemberDeps` | `channel/event-handler.ts` | `pi`, `memberOpsStates`, `memberHandles`, `getAutoCompact?`, `autoCompact?`, `coalescer?`, `getCoalescing?`, `sleep?` |
+| `MemberInspectorDeps` | `ui/member-inspector.ts` | `getMembers`, `getHandle`, `memberOpsStates`, `getActivity?`, `getRecentActions?`, `isCompacting?`, `getTimelineInfo?`, `getLastActivityAt?`、`isReleased?`、`ensureAwake?`（决策 #53：浮窗直发先唤醒；显示依赖抛错 fail-open） |
+| `IdleReleaseDeps` / `MemberWakeDeps` | `process/idle-release.ts` / `process/member-wake.ts` | 释放：`getSession`/`getSettings`/`getHandle`/`memberOpsStates`/`lastPendingCorrId`/`coalescer?`/`autoCompact?`/`tlWaitGate?`/`registry`/`probe`/`notifyTl`/`notifyUser`/`markManifestReleased`/`onReleased`；唤醒：另加 `buildConfig`/`createMember`/`queryState`/`syncManifestStarted`/`cancelWait`/`redispatch`/`onWoken?`/`budgetMs?` |
 | `SyncCommandDeps` | `sync/command.ts` | `rootDir?`, `runGit?`, `now?`, `statusTimeoutMs?`, `getEditingTeamName?`（编辑模式确认的唯一注入点，由 `commands/team.ts` 传 `teamCtx.editingTeamName`） |
 | `DetectOptions` | `sync/detect.ts` | `rootDir?`, `runGit?`, `loadConfig?`, `networkTimeoutMs?`, `hardTimeoutMs?`（生产不设置 → 统一执行器 + 真实 `sync.yaml`；`index.ts` 经 `setCloudDetectOptionsForTests` 暴露测试注入点） |
 | `DetectSession` | `sync/detect.ts` | `mode?`, `hasUI?`, `reason?`, `notify`（`session_start` 挂载点只传这些，检测逻辑与 UI 解耦） |
@@ -698,6 +719,7 @@ printf '' | timeout 10 ./node_modules/.bin/pi --mode json --no-tools -e ./index.
 | `TEAM_SESSION_DIR` | Member process | Session file storage path (`sessions/<team-name>/<sessionId>/<memberName>/`) |
 | `TEAM_SHARED_CONTEXT_PATH` | Member process | Shared context file path (`sessions/<team-name>/<sessionId>/.shared-context.md`) |
 | `TEAM_PEER_MESSAGING` | Member process | Peer-messaging policy snapshot (决策 #41：`"allowed" \| "tl-only"`，缺省 "allowed"；tl-only 收缩 validTargets / 工具描述两态 / 提示词两态) |
+| `TOP_NOTCH_TEAM_IDLE_RELEASE_DEBUG` | TL process | `1` 时每次闲置释放/唤醒决策输出一行到 stderr（`[idle-release] …`）；不影响行为与聊天区（决策 #53，DESIGN.md §38.11） |
 | `TOP_NOTCH_TEAM_BORDER_ANIMATION` | TL process | 边框动效开关（决策 #51）：`0` / `false` / `off`（大小写与首尾空白不敏感）关闭流动，保留静态渐变且不创建定时器；缺省/空值/其它值 = 开启。这是本扩展唯一新增的持续重绘源（成本、边界与真机验收清单见 DESIGN.md §37）|
 
 ## Commands Reference
@@ -716,10 +738,10 @@ printf '' | timeout 10 ./node_modules/.bin/pi --mode json --no-tools -e ./index.
 | `/team cancel`           | Alias for `/team done` (backward compatibility) |
 | `/team delete <name>` | Delete a team definition (with confirmation) |
 | `/team clean [团队名]` | 清理成员重启归档（`start_member({fresh:true})` 的产物）：只删除 `sessions/<团队>[/<会话>]/.member-resets/<成员>/<时间戳>/`，不影响团队定义、会话历史、共享上下文与成员会话目录。先只读扫描并预览（团队/会话/归档数 + 合计大小），确认后才删除（单个失败不中断并逐条报告）；无归档时只提示一句、不弹确认。会话进行中也可用。越界/符号链接/形状不合规条目一律跳过并报告（方案 §3.3.4） |
-| `/team status` | Show active session + member process statuses |
+| `/team status` | Show active session + member process statuses；休眠成员显示 `💤 休眠（进程已释放，空闲 N 分钟，派发任务时自动唤醒）`（决策 #53；不显示成「已停止」） |
 | `/team sync` | 与云端私有仓库双向同步团队定义（ADR-0008）：首次运行引导配置 `sync.yaml`；无冲突同步零额外确认；冲突逐个决策（TUI 内置可滚动差异视图 / RPC 降级为选项 + 两侧信息）；被放弃的一侧留档到 `sync-conflicts/`；「两边都留」把云端版本导入为新团队。唯一允许的中间态是「本地已提交未推送」（摘要明确标注，重跑收敛）。**创建模式守卫**：create 落盘时目标 `teams/<name>.yaml` 已存在 → 拒绝创建并引导 `/team edit`（防止覆盖同步下载的同名团队）。**进行中反馈**：执行期间底部状态栏（键 `cloud-sync`）显示当前阶段与已用秒数，等待你确认/决策时显示等待态（无秒数），结束自动清除；不新增聊天区输出（`notify` 序列与文案不变，DESIGN.md §33.9） |
 | `/team sync status` | 查看云同步状态（不推送、不改团队文件与工作区；读取云端并更新 `.git` 内对象/远端跟踪引用，**不写 FETCH_HEAD**）：配置/分支/远端落后或领先/本机未提交与未推送/归档计数/非法 YAML/仓库需处理（`index.lock`）。**进行中反馈**：实际发起网络检查时底部状态栏显示「正在检查云端状态…（Ns）」，结束（成功/失败）自动清除；未配置/未启用/尚未接入分支不设置状态 |
-| `/team setting` | Interactive settings menu — 顶层作用域开关（决策 #40）：默认「仅当前会话（临时）」，切换「全局」后直写 settings.yaml。临时作用域写入 overlay（不触碰 settings.yaml），「当前值」恒显示 merge 后生效值，覆盖键带 [临时] 徽标；⑦ 一键清除全部临时设置（内存+快照双清，仅 overlay 非空时显示）。八项子菜单：member default model (follow / fixed；团队 YAML 指定 model 时附注不生效) + member thinking level (成员思考强度三段式：默认 / 跟随 TL（当前：TL 级别，未知时显示「TL 级别未知」）/ 指定级别…二级 7 级别；对象形态 {mode:follow|fixed, level?}，follow = spawn 时快照 TL 思考强度) + auto-compaction (toggle / percent & token thresholds / timeout) + wait budget (等待上限, 0=永不超时 — wait 工具 all-idle deadline 与批屏障共享的顶层通用预算) + message coalescing (消息合并: 开关/批量上限/字符上限，S1 阶段 2；互发禁用态子菜单附 no-op 退化注记) + **TL 亲自分析限制**（决策 #48：「开启 / 关闭」+ 每回合允许次数（整数 ≥ 2，默认 3，`0`/`1` 不接受）/ 恢复默认次数（3 次）；顶层项名固定为「TL 亲自分析限制」——守卫拦截文案与首次拦截通知按该名字引用，改名即死指针；关闭态只显示「关闭」不显示次数；开关**同时**覆盖执行阶段派发前拦截与设计阶段 read 提醒，次数**只作用于执行阶段**（设计阶段节奏固定 4 次）；通知统一写「下一回合生效（当前回合仍按旧值）」；临时作用域只 pin 实际改动的子字段；顶层 10 项（临时覆盖时 11 项），再增 ≥12 须迁 `scrollSelect`） + 成员互发消息 (P4 决策 #41: 「允许 / 仅限回复 TL」标量两段式，● 标记当前值；TL 侧即时生效，成员侧仅影响之后启动的成员) + Agent 自主团队会话 (决策 #42: 「允许 / 禁止」标量两段式，● 标记当前值；仅影响 agent 自主启动相，运行中会话不终止，手动 /team start、/team dynamic 不受影响；下一回合边界即生效，无需重启). 通知按场景附注「（仅当前 pi 会话生效；/team resume 本团队会话时将恢复）」/「（仅当前 pi 会话生效，重启后失效）」；sessionId 不可用时临时入口禁用（fail-open）。Also allowed during a session |
+| `/team setting` | Interactive settings menu — 顶层作用域开关（决策 #40）：默认「仅当前会话（临时）」，切换「全局」后直写 settings.yaml。临时作用域写入 overlay（不触碰 settings.yaml），「当前值」恒显示 merge 后生效值，覆盖键带 [临时] 徽标；⑦ 一键清除全部临时设置（内存+快照双清，仅 overlay 非空时显示）。九项子菜单（含阶段 3 新增「闲置成员释放」）：member default model (follow / fixed；团队 YAML 指定 model 时附注不生效) + member thinking level (成员思考强度三段式：默认 / 跟随 TL（当前：TL 级别，未知时显示「TL 级别未知」）/ 指定级别…二级 7 级别；对象形态 {mode:follow|fixed, level?}，follow = spawn 时快照 TL 思考强度) + auto-compaction (toggle / percent & token thresholds / timeout) + wait budget (等待上限, 0=永不超时 — wait 工具 all-idle deadline 与批屏障共享的顶层通用预算) + message coalescing (消息合并: 开关/批量上限/字符上限，S1 阶段 2；互发禁用态子菜单附 no-op 退化注记) + **TL 亲自分析限制**（决策 #48：「开启 / 关闭」+ 每回合允许次数（整数 ≥ 2，默认 3，`0`/`1` 不接受）/ 恢复默认次数（3 次）；顶层项名固定为「TL 亲自分析限制」——守卫拦截文案与首次拦截通知按该名字引用，改名即死指针；关闭态只显示「关闭」不显示次数；开关**同时**覆盖执行阶段派发前拦截与设计阶段 read 提醒，次数**只作用于执行阶段**（设计阶段节奏固定 4 次）；通知统一写「下一回合生效（当前回合仍按旧值）」；临时作用域只 pin 实际改动的子字段；顶层 10 项（临时覆盖时 11 项），再增 ≥12 须迁 `scrollSelect`） + **闲置成员释放**（决策 #53：顶层项在「等待上限」之后，子菜单 开关 / 空闲阈值（1–1440 分钟）/ 恢复默认（30 分钟，保留开关状态）；默认开启 + 30 分钟；临时作用域字段级 pin；关闭 = 与升级前逐字节一致；**再新增顶层项必须先迁 scrollSelect**）+ 成员互发消息 (P4 决策 #41: 「允许 / 仅限回复 TL」标量两段式，● 标记当前值；TL 侧即时生效，成员侧仅影响之后启动的成员) + Agent 自主团队会话 (决策 #42: 「允许 / 禁止」标量两段式，● 标记当前值；仅影响 agent 自主启动相，运行中会话不终止，手动 /team start、/team dynamic 不受影响；下一回合边界即生效，无需重启). 通知按场景附注「（仅当前 pi 会话生效；/team resume 本团队会话时将恢复）」/「（仅当前 pi 会话生效，重启后失效）」；sessionId 不可用时临时入口禁用（fail-open）。Also allowed during a session |
 | `/team help` | Display usage help for all subcommands |
 
 ## TL Tools (session-scoped registration + activation; exception below)
@@ -738,12 +760,12 @@ printf '' | timeout 10 ./node_modules/.bin/pi --mode json --no-tools -e ./index.
 | `set_team_name(name)` | **模式工具**（与 `add_dynamic_member` 同生命周期：动态 bootstrap / `/team resume` 注册并激活；**不属于、也不改变那 9 个会话工具**）。给动态/自主会话的团队起一个可读名字，改名**迁移会话目录** `sessions/<旧名>/<sessionId> → sessions/<新名>/<sessionId>` 并同步清单、临时设置绑定、状态栏与之后启动成员的 `TEAM_NAME`。窗口 = 设计阶段且无成员进程 running；**名字在第一个 `start_member` 成功后冻结**（注册成员不影响），执行阶段调用会被工具拒绝并给出真实出路。名字规则：中文/字母/数字/`-`/`_`，≤20 显示列，不得与预定义团队同名（决策 #50）。 |
 | `set_goal(text, criteria)` | Set a session goal with verifiable completion criteria. The system reminds the TL only after one run is fully settled (with no automatic retry, compaction, or queued continuation) while the goal remains active (not yet closed); `agent_end` alone never sends a reminder. **可见性**：仅团队会话（`/team start`/`/team dynamic`）期间可见——`onSessionStart` 注册，`before_agent_start` 回合边界强制（见决策 #10）。 |
 | `finish_goal()` | Mark the current goal as completed and stop the reminder system. Call when all goal criteria are met, or when an unresolvable blocker is encountered. **仅条件全部满足或遇到不可解决阻塞时调用**——条件未满足且仍可推进时不得调用，继续派发任务；仅口头宣称完成不会停止提醒（提醒系统只认真实的 finish_goal 调用）。promptSnippet 区分于 set_goal（Finish 语义）。 |
-| `start_member(name, fresh?)` | Launch a Member's pi RPC process (dynamic mode: the first call triggers the design→execution phase transition). **重启默认尝试续接**该成员持久化的会话（实际是否续接见会话附注，不承诺上下文已保留）；`fresh: true` 丢弃该成员的对话（旧会话文件归档到 `<会话目录>/.member-resets/<成员>/<时间戳>/`，可恢复、`/team clean` 清理），**不回滚**已改写文件、不动共享上下文。**重复启动被拒绝**（已 running → 返回 PID + 三条出路；`stopped + PID 非空` → 「正在停止中」；命中零副作用；`createAndRegisterMember` 内另有结构性兜底）。结果含**会话事实附注**（决策 #49）：`已续接（历史 N 条）` / `⚠️ 未续接（查询到 0 条）` / `无法确认` / `全新会话（无历史）` / `全新会话（已归档 N 个 → 路径）` / `⚠️ 未能归档 M 个`，并带 `details.sessionMode` 等结构化字段；另附 tl-only 态「成员间互发：禁用」与设置来源（决策 #41）。 |
-| `stop_member(name)` | Gracefully terminate a Member process。**仅当该成员确有会话文件**时结果追加「会话已保留；再次 start_member 会尝试续接它（实际是否续接见启动结果；需要全新上下文时传 fresh: true）」（决策 #49） |
-| `list_members()` | Show all member statuses |
-| `get_member_log(name, lines?, maxContentLength?)` | Query Member's recent session via RPC. `maxContentLength` truncates each message content (default 200 chars). Truncation uses `slice(0, max-3) + "..."` so total length = maxContentLength. |
-| `wait_and_get_member_status()` | 等待所有 member 空闲后查看所有 Member 的运行状态 (idle/working/crashed/stopped)。No parameters. 如果任何 member 仍在工作中会阻塞，和 team_send_and_wait 的 all-idle 门控完全一致（team_send_and_wait 同样必须等到全员空闲才结束等待，见决策 #38）。 |
-| `team_send_and_wait({tasks: [{to, content}], nextSteps})` | Send message(s) to **one or more** team members and WAIT until ALL members are idle（决策 #38：回复到达不结束等待——必须等到全员空闲，与 wait_and_get_member_status 一致）；等待期间到达的非回复 member→TL 消息并入工具结果一并返回（`[from message]` 段落，决策 #39 v2）. tasks 支持批量发送到不同 member 实现并发执行。Returns partial results if some members fail. nextSteps 在 wait 结束后随结果返回。**派发前目标校验（决策 #49 阶段 5）**：显式目标句柄明确非运行（stopped/error）→ 立即返回可执行提示，零副作用（不入队、不注册等待、不写状态）；句柄不存在/查询未接线保持旧行为。
+| `start_member(name, fresh?)` | **打到休眠成员 = 唤醒**（`ensureAwake(manual: true)`，跳过「自动唤醒已暂停」守卫；结果附注「已唤醒（此前处于休眠）」并说明续接情况；不产生第二个进程）（决策 #53）。Launch a Member's pi RPC process (dynamic mode: the first call triggers the design→execution phase transition). **重启默认尝试续接**该成员持久化的会话（实际是否续接见会话附注，不承诺上下文已保留）；`fresh: true` 丢弃该成员的对话（旧会话文件归档到 `<会话目录>/.member-resets/<成员>/<时间戳>/`，可恢复、`/team clean` 清理），**不回滚**已改写文件、不动共享上下文。**重复启动被拒绝**（已 running → 返回 PID + 三条出路；`stopped + PID 非空` → 「正在停止中」；命中零副作用；`createAndRegisterMember` 内另有结构性兜底）。结果含**会话事实附注**（决策 #49）：`已续接（历史 N 条）` / `⚠️ 未续接（查询到 0 条）` / `无法确认` / `全新会话（无历史）` / `全新会话（已归档 N 个 → 路径）` / `⚠️ 未能归档 M 个`，并带 `details.sessionMode` 等结构化字段；另附 tl-only 态「成员间互发：禁用」与设置来源（决策 #41）。 |
+| `stop_member(name)` | **打到休眠成员视为成功**并清除休眠登记（此后派发不再自动唤醒它，需 start_member）（决策 #53）。Gracefully terminate a Member process。**仅当该成员确有会话文件**时结果追加「会话已保留；再次 start_member 会尝试续接它（实际是否续接见启动结果；需要全新上下文时传 fresh: true）」（决策 #49） |
+| `list_members()` | Show all member statuses；休眠成员显示 `💤 名字: 休眠（进程已释放，派发任务时自动唤醒，无需 start_member）`（决策 #53） |
+| `get_member_log(name, lines?, maxContentLength?)` | 休眠成员**不唤醒**：返回「处于休眠（空闲 N 分钟）…会话记录仍保留在磁盘」的说明（零 RPC）（决策 #53）。Query Member's recent session via RPC. `maxContentLength` truncates each message content (default 200 chars). Truncation uses `slice(0, max-3) + "..."` so total length = maxContentLength. |
+| `wait_and_get_member_status()` | 等待所有 member 空闲后查看所有 Member 的运行状态（休眠成员显示 💤 休眠说明，决策 #53）。No parameters. 如果任何 member 仍在工作中会阻塞，和 team_send_and_wait 的 all-idle 门控完全一致（team_send_and_wait 同样必须等到全员空闲才结束等待，见决策 #38）。 |
+| `team_send_and_wait({tasks: [{to, content}], nextSteps})` | **休眠目标在批屏障之前被并行唤醒（≤3）；任一唤醒失败 → 整批拒绝、零副作用**（决策 #53）。Send message(s) to **one or more** team members and WAIT until ALL members are idle（决策 #38：回复到达不结束等待——必须等到全员空闲，与 wait_and_get_member_status 一致）；等待期间到达的非回复 member→TL 消息并入工具结果一并返回（`[from message]` 段落，决策 #39 v2）. tasks 支持批量发送到不同 member 实现并发执行。Returns partial results if some members fail. nextSteps 在 wait 结束后随结果返回。**派发前目标校验（决策 #49 阶段 5）**：显式目标句柄明确非运行（stopped/error）→ 立即返回可执行提示，零副作用（不入队、不注册等待、不写状态）；句柄不存在/查询未接线保持旧行为。
 >
 > **批屏障（统一开始）**：多 task 批次（tasks.length > 1）中若有成员需自动压缩，整批 prompt 在**最后一个需要的压缩完成后才统一派发**——一个都不先跑（压缩完成后任务间仍并发执行）。屏障对 TL **完全静默**（TL 无需感知压缩屏障，只感知更长的等待），受批预算限制（默认 15 分钟，`/team setting` 可调，0=不限）。单任务批次与 autoCompact 关闭时完全走旧路径，零预检。
 >
@@ -898,8 +920,9 @@ TL: 监控进展、协调异常、write_shared_context 更新共享上下文（�
 - `docs/adr/0006-pi-upstream-abort-compaction-rpc.md` — Upstream `abort_compaction` RPC proposal (`agent-session.abortCompaction()` exists but is not reachable over RPC; ~3-line wiring in rpc-mode.js; non-blocking, for pi upstream issue)
 - `docs/adr/0007-pi-upstream-context-usage-reason.md` — Upstream `getContextUsage()` structured-reason proposal (`percent:null` after compaction is a legal state, indistinguishable from config-missing `undefined` by consumers; reason field primary / estimate alternative; non-blocking, for pi upstream issue)
 - `docs/adr/0008-team-definition-cloud-sync.md` — 团队定义云同步：git 私有仓库为后端、`teams/` 即工作区、提交树以云端树为基、不自动合并、冲突产物离开 `teams/`、配置独立文件、允许的唯一中间态
+- `docs/adr/0010-idle-member-release.md` — 闲置成员自动释放（决策 #53）：逐成员阈值、复用 stopped + 独立休眠登记、句柄 stop 与退出确认、`--session` 续接、工具层/发送层双层唤醒点、outbox 独立于压缩 pending、失败方向保守与人工恢复明路、默认开启 30 分钟（关闭 = 升级前行为）；含被否决的替代方案与限制
 - `docs/adr/0009-dynamic-team-naming.md` — 动态/自主团队命名：一个名字（可见名=清单名=TEAM_NAME=目录名）、设计期且无成员运行才可改名（冻结点是启动成员）、命名是建议不做硬门控；含被否决的双名与固定父目录方案及切换条件
 
 ## Design Document
 
-See [DESIGN.md](./DESIGN.md) for the full design specification (37 sections), including the Goal reminder lifecycle, the TL self-work limit（§35：可配置 + 可关闭、排障判别表、发布检查清单）, dynamic/agent team naming（§36：命名规则、设计期改名事务、恢复自愈）, the flowing border（§37：边框着色与心跳、成本预算、生命周期、关闭方式、待真机验收清单）and release verification checklists.
+See [DESIGN.md](./DESIGN.md) for the full design specification (38 sections), including the Goal reminder lifecycle, the TL self-work limit（§35：可配置 + 可关闭、排障判别表、发布检查清单）, dynamic/agent team naming（§36：命名规则、设计期改名事务、恢复自愈）, the flowing border（§37：边框着色与心跳、成本预算、生命周期、关闭方式、待真机验收清单）and release verification checklists.

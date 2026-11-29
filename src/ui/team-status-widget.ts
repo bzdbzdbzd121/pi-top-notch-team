@@ -200,7 +200,13 @@ export function createTeamStatusWidget(options: {
 
     for (const m of buckets.flat()) {
       const logicalState = memberOpsStates.get(m.name) ?? "stopped";
-      const released = isReleased?.(m.name) === true;
+      // 显示回调 fail-open：一个抛错的依赖不能把整帧渲染干掉（TUI 崩溃）。
+      let released = false;
+      try {
+        released = isReleased?.(m.name) === true;
+      } catch {
+        released = false;
+      }
       const info = contextUsageMap.get(m.name);
       const label = singleLine(m.label ?? m.name);
 
@@ -425,7 +431,11 @@ export function createTeamStatusWidget(options: {
         const state = memberOpsStates.get(member.name);
         // 休眠成员的进程已释放：不发 RPC（也不显示冻结的旧百分比）。
         if (!handle || state === "stopped" || state === "crashed") return;
-        if (isReleased?.(member.name)) return;
+        try {
+          if (isReleased?.(member.name)) return;
+        } catch {
+          /* 判定失败 → 按未休眠处理（旧行为），不影响轮询 */
+        }
         try {
           const response = await handle.sendCommandAndWait(
             { type: "get_session_stats" },

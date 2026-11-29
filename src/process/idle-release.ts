@@ -1,5 +1,6 @@
 import type { TeamSettings } from "../settings/settings";
 import { resolveIdleRelease } from "../settings/resolve-idle-release";
+import { idleReleaseDebug } from "./idle-release-debug";
 import type { MemberOperationalState } from "../session/context";
 import type { MemberProcessHandle, StopOutcome } from "./member-process";
 import type { RuntimeProbe } from "./member-session";
@@ -8,11 +9,10 @@ import { MAX_WAKE_FAILURES, type MemberSleepRegistry } from "./member-sleep";
 export type { ReleaseOutcome } from "./member-sleep";
 
 /**
- * 闲置成员自动释放（方案 §3.1 / §3.2 / §5 阶段 1）。
+ * 闲置成员自动释放（方案 §3.1 / §3.2；决策 #53）。
  *
  * 职责：判断「这个成员现在可以安全释放」并安全地把它停掉。
- * 阶段闸门 `IDLE_RELEASE_AVAILABLE`（resolver）在阶段 1 为 false、阶段 2 接入
- * 唤醒后改为 true；默认 `enabled=false` 让升级行为零变化，手动开启即完整可用（方案 §5 阶段 2）。
+ * 默认开启 + 30 分钟（阶段 3）；关闭后不探测、不发 RPC、不发消息，行为与升级前一致。
  *
  * 两条硬纪律：
  *  1. **失败方向一律「不释放」**。任何一条件无法确认（探测失败、依赖未接线、
@@ -253,6 +253,7 @@ export function createIdleReleaseService(deps: IdleReleaseDeps): IdleReleaseServ
       return { released: false, reason: "crashed-during-release" };
     }
 
+    idleReleaseDebug(`释放成功：${name}（sessionFile=${String(probe.sessionFile)}）`);
     deps.registry.noteReleased(name, {
       ...(probe.sessionFile ? { sessionFile: probe.sessionFile } : {}),
       ...(typeof probe.messageCount === "number" ? { messageCount: probe.messageCount } : {}),
@@ -269,7 +270,10 @@ export function createIdleReleaseService(deps: IdleReleaseDeps): IdleReleaseServ
     if (releaseNoticeSessionId !== noticeKey) {
       releaseNoticeSessionId = noticeKey;
       safe(() =>
-        deps.notifyUser(`💤 成员 "${name}" 已休眠（进程已释放），派发任务时会自动唤醒。`)
+        deps.notifyUser(
+          `💤 成员 "${name}" 已休眠（进程已释放），派发任务时会自动唤醒；` +
+            `可在 /team setting → 闲置成员释放 中调整或关闭。`
+        )
       );
     }
     return { released: true };
@@ -286,7 +290,10 @@ export function createIdleReleaseService(deps: IdleReleaseDeps): IdleReleaseServ
       return result;
     }
     const resolved = resolveIdleRelease(settings);
-    if (!resolved.enabled) return result;
+    if (!resolved.enabled) {
+      idleReleaseDebug("扫描跳过：开关关闭");
+      return result;
+    }
 
     let session: IdleReleaseSession;
     try {
@@ -378,6 +385,12 @@ export function createIdleReleaseService(deps: IdleReleaseDeps): IdleReleaseServ
       else result.skipped.push({ name, reason: outcome.reason ?? "release-failed" });
     }
 
+    idleReleaseDebug(
+      `扫描完成：released=[${result.released.join(", ")}]` +
+        (result.skipped.length > 0
+          ? ` skipped=[${result.skipped.map((s) => `${s.name}:${s.reason}`).join(", ")}]`
+          : "")
+    );
     return result;
   }
 

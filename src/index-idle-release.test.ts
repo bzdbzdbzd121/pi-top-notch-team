@@ -171,17 +171,21 @@ describe("idle-release wiring (阶段 1)", () => {
     expect(typeof deps.probe).toBe("function");
   });
 
-  it("阶段 2：手动开启即生效（默认仍关闭），生产接线不带测试后门", () => {
+  it("阶段 3：默认开启 + 30 分钟；生产接线不带测试后门", () => {
     const deps = h.deps[0];
     // 测试专用解析注入已随闸门打开移除；生产只走真实 resolver。
     expect(deps.resolveSettings).toBeUndefined();
+    expect(resolveIdleRelease(structuredClone(DEFAULT_SETTINGS))).toEqual({
+      enabled: true,
+      idleMinutes: 30,
+    });
+    // 关闭即完全回到升级前行为（扫描器空转，见阶段 1 用例）
     expect(
       resolveIdleRelease({
         ...structuredClone(DEFAULT_SETTINGS),
-        idleRelease: { enabled: true, idleMinutes: 1 },
+        idleRelease: { enabled: false, idleMinutes: 30 },
       }).enabled
-    ).toBe(true);
-    expect(resolveIdleRelease(structuredClone(DEFAULT_SETTINGS)).enabled).toBe(false);
+    ).toBe(false);
   });
 
   it("会话开始启动扫描器，并先清掉上一会话的休眠登记", async () => {

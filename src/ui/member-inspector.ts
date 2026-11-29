@@ -460,6 +460,15 @@ export class MemberInspectorComponent {
     return false;
   }
 
+  /** 休眠判定的 fail-open 包装（显示层绝不因依赖抛错而崩）。 */
+  private safelyReleased(name: string): boolean {
+    try {
+      return this.deps.isReleased?.(name) === true;
+    } catch {
+      return false;
+    }
+  }
+
   private overviewRows(capacity: number): TimelineRow[] {
     this.state.ensureOverviewVisible(Math.max(1, capacity));
     const offset = this.state.overviewOffset;
@@ -483,7 +492,8 @@ export class MemberInspectorComponent {
         percent: tab.contextInfo?.percent,
         contextStale: tab.contextStale,
         // 休眠（阶段 2 验收 10）：状态词显示「休眠」，不是「已停止」。
-        ...(this.deps.isReleased?.(tab.name) ? { asleep: true } : {}),
+        // 显示回调 fail-open：依赖抛错不得让整帧渲染失败。
+        ...(this.safelyReleased(tab.name) ? { asleep: true } : {}),
         actions: visible ? this.deps.getRecentActions?.(tab.name) ?? [] : [],
         // Timeline evidence is only read for visible rows (the same O(visible) rule).
         ...(visible && this.deps.getTimelineInfo ? { info: this.deps.getTimelineInfo(tab.name) } : {}),
