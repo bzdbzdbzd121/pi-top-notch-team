@@ -30,7 +30,16 @@ export async function handleStatus(
 
   for (const m of team.members) {
     const actual = statusMap.get(m.name);
-    if (actual) {
+    if (actual?.asleep) {
+      // 休眠（阶段 2 验收 10）：进程确实已释放，但语义是「派发任务时自动唤醒」，
+      // 不能显示成「已停止」（那是用户主动停的，不会自动回来）。
+      const idleMinutes =
+        typeof actual.releasedAt === "number"
+          ? Math.max(0, Math.round((Date.now() - actual.releasedAt) / 60_000))
+          : undefined;
+      const idleNote = idleMinutes !== undefined ? `，空闲 ${idleMinutes} 分钟` : "";
+      output += `  💤 ${m.label ?? m.name}: 休眠（进程已释放${idleNote}，派发任务时自动唤醒）`;
+    } else if (actual) {
       const statusIcon =
         actual.status === "running" ? "🟢" :
         actual.status === "error" ? "🔴" : "⚪";

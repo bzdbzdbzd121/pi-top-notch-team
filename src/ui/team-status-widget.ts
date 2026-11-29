@@ -148,8 +148,22 @@ export function createTeamStatusWidget(options: {
    * Defaults to "user".
    */
   origin?: "user" | "agent";
+  /**
+   * 休眠成员判定（阶段 2 验收 10）：休眠是「插件为省内存临时退下、派发自动唤醒」，
+   * 与用户主动停止不同 —— 图标 💤、不查询已死进程、不显示旧的上下文百分比。
+   * Absent = 全部按旧渲染（stopped 显示 ⏹️）。
+   */
+  isReleased?: (name: string) => boolean;
 }): TeamStatusWidget {
-  const { getTeamName, getMembers, teamCtx, memberOpsStates, activityTracker, origin = "user" } = options;
+  const {
+    getTeamName,
+    getMembers,
+    teamCtx,
+    memberOpsStates,
+    activityTracker,
+    origin = "user",
+    isReleased,
+  } = options;
   const originMarker = origin === "agent" ? "🤖" : "👤";
   const contextUsageMap = new Map<string, MemberContextInfo | null>();
 
@@ -186,6 +200,7 @@ export function createTeamStatusWidget(options: {
 
     for (const m of buckets.flat()) {
       const logicalState = memberOpsStates.get(m.name) ?? "stopped";
+      const released = isReleased?.(m.name) === true;
       const info = contextUsageMap.get(m.name);
       const label = singleLine(m.label ?? m.name);
 
@@ -200,6 +215,12 @@ export function createTeamStatusWidget(options: {
       if (logicalState === "compacting") {
         icon = "🗜️";
         color = "accent";
+      } else if (released) {
+        // 休眠：与 stopped 一样不查 stats、不显示百分比，但图标必须区分
+        // （用户主动停的 ⏹️ vs 插件临时退下的 💤）。
+        icon = "💤";
+        color = "muted";
+        extraRaw = " —";
       } else if (logicalState === "crashed") {
         icon = "💥";
         color = "muted";
@@ -255,7 +276,7 @@ export function createTeamStatusWidget(options: {
       // stopped/crashed keep the " —" placeholder instead. percent:null is a
       // LEGAL post-compaction "unknown" (上游 getContextUsage 契约)——渲染
       // "?"，不得 Math.round(null)===0 显示误导性 "0%"（问题二 Phase 2）。
-      if (info != null && logicalState !== "stopped" && logicalState !== "crashed") {
+      if (!released && info != null && logicalState !== "stopped" && logicalState !== "crashed") {
         extraRaw += info.percent === null ? " ?" : ` ${Math.round(info.percent)}%`;
       }
 
@@ -402,7 +423,9 @@ export function createTeamStatusWidget(options: {
       currentMembers.map(async (member) => {
         const handle = teamCtx.getHandle(member.name);
         const state = memberOpsStates.get(member.name);
+        // 休眠成员的进程已释放：不发 RPC（也不显示冻结的旧百分比）。
         if (!handle || state === "stopped" || state === "crashed") return;
+        if (isReleased?.(member.name)) return;
         try {
           const response = await handle.sendCommandAndWait(
             { type: "get_session_stats" },

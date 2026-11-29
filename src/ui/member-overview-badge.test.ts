@@ -32,12 +32,12 @@ describe("member overview badge", () => {
     expect(BADGE_WORDS[3]).toEqual({
       thinking: "思考中", output: "输出中", read: "读取中", modify: "写入中", tool: "执行中",
       compacting: "压缩中", waiting: "等待中", working: "工作中", idle: "空闲",
-      crashed: "已崩溃", stopped: "已停止",
+      crashed: "已崩溃", stopped: "已停止", asleep: "休眠中",
     });
     expect(BADGE_WORDS[2]).toEqual({
       thinking: "思考", output: "输出", read: "读取", modify: "写入", tool: "执行",
       compacting: "压缩", waiting: "等待", working: "工作", idle: "空闲",
-      crashed: "崩溃", stopped: "停止",
+      crashed: "崩溃", stopped: "停止", asleep: "休眠",
     });
     // Every status exists exactly once per tier; the two tiers stay in lockstep.
     for (const word of STATUS_WORDS) expect(BADGE_WORDS[2][word]).toBeTruthy();
@@ -72,11 +72,12 @@ describe("member overview badge", () => {
       for (const phase of phases)
         for (const latest of latests)
           for (const turnOpen of [false, true])
-            for (const hasActionThisTurn of [false, true]) {
-              const word = statusWord({ state, phase, latest, turnOpen, hasActionThisTurn });
-              expect(STATUS_WORDS).toContain(word);
-              seen.add(word);
-            }
+            for (const hasActionThisTurn of [false, true])
+              for (const asleep of [false, true]) {
+                const word = statusWord({ state, phase, latest, turnOpen, hasActionThisTurn, asleep });
+                expect(STATUS_WORDS).toContain(word);
+                seen.add(word);
+              }
     // The exhaustive sweep really reaches every word.
     expect(seen.size).toBe(STATUS_WORDS.length);
   });

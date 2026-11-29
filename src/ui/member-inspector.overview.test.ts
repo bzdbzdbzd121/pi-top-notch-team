@@ -78,6 +78,20 @@ describe("Member Inspector overview integration", () => {
     comp.close();
   });
 
+  it("休眠成员总览行显示「休眠」而不是「已停止」，上下文为「—」（阶段 2 验收 10）", async () => {
+    const { comp, deps } = setup([{ name: "a", label: "分析员" }], undefined, PLAIN_THEME);
+    deps.memberOpsStates.set("a", "stopped" as any);
+    (deps as any).isReleased = (name: string) => name === "a";
+    await (comp as any).pollStats();
+
+    const row = rowOf(comp.render(100), "分析员");
+    expect(row).toContain("休眠");
+    expect(row).not.toContain("已停止");
+    // 不显示休眠前的旧百分比
+    expect(row).toContain("—");
+    expect(row).not.toMatch(/\d+%/);
+  });
+
   it("renders the axis first, then member rows, with no headings, emoji, or icon legend", async () => {
     const { comp } = setup();
     await (comp as any).pollStats();

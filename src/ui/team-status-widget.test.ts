@@ -54,6 +54,7 @@ describe("createTeamStatusWidget", () => {
     opsStates: Record<string, MemberOperationalState>;
     teamCtx?: any;
     origin?: "user" | "agent";
+    isReleased?: (name: string) => boolean;
   }) {
     const setWidget = vi.fn();
     let lastLines: string[] | null = null;
@@ -72,6 +73,7 @@ describe("createTeamStatusWidget", () => {
       memberOpsStates,
       activityTracker: tracker,
       origin: opts.origin,
+      ...(opts.isReleased ? { isReleased: opts.isReleased } : {}),
     });
     return {
       widget,
@@ -119,6 +121,55 @@ describe("createTeamStatusWidget", () => {
     expect(lines.length).toBe(1);
     expect(lines[0]).toContain("设计阶段");
     expect(lines[0]).toContain("设计团队中");
+  });
+
+  it("休眠成员显示 💤 且不显示百分比（阶段 2 验收 10）", async () => {
+    const handle = {
+      sendCommand: vi.fn(),
+      sendCommandAndWait: vi.fn(async () => ({
+        type: "response",
+        command: "get_session_stats",
+        success: true,
+        data: { contextUsage: { tokens: 100, contextWindow: 1000, percent: 42 } },
+      })),
+    };
+    const h = build({
+      members: [
+        createTeamMember("asleep", "休眠员"),
+        createTeamMember("stopped", "停止员"),
+      ],
+      opsStates: { asleep: "stopped", stopped: "stopped" },
+      teamCtx: {
+        getHandle: (name: string) => (name === "asleep" ? handle : undefined),
+        memberHandles: new Map(),
+        setHandle: vi.fn(),
+        clearHandles: vi.fn(),
+      },
+      isReleased: (name) => name === "asleep",
+    });
+    h.widget.install(h.ui, h.theme);
+
+    const middle = h.middle();
+    expect(middle).toContain("💤");
+    expect(middle).toContain("休眠员");
+    // 休眠 ≠ 已停止：两种图标必须区分
+    expect(middle).toContain("⏹️");
+    const asleepSegment = middle.split(/\s{2,}/).find((seg) => seg.includes("休眠员"))!;
+    expect(asleepSegment).toContain(" —");
+    expect(asleepSegment).not.toMatch(/\d+%/);
+    // 不查询已死进程
+    expect(handle.sendCommandAndWait).not.toHaveBeenCalled();
+  });
+
+  it("未注入 isReleased → 旧渲染（stopped 仍是 ⏹️），关闭开关零行为变化", async () => {
+    const h = build({
+      members: [createTeamMember("stopped", "停止员")],
+      opsStates: { stopped: "stopped" },
+    });
+    h.widget.install(h.ui, h.theme);
+    const middle = h.middle();
+    expect(middle).toContain("⏹️");
+    expect(middle).not.toContain("💤");
   });
 
   it("should uninstall widget and clear state", async () => {

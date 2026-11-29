@@ -274,6 +274,9 @@ export function createMemberWakeService(deps: MemberWakeDeps): MemberWakeService
     deps.registry.stampIdle(name, currentNow());
     settleUsableState(name, options.settleWorkingToIdle);
     safe(() => deps.syncManifestStarted(name, handle.getState().pid ?? null));
+    // 成员恢复可用 → 清掉失败通知的冷却窗口：下一次真的失败要能立刻通知
+    // （否则会被上一轮的冷却静默合并）。
+    notifyState.delete(name);
   }
 
   /**
@@ -284,6 +287,9 @@ export function createMemberWakeService(deps: MemberWakeDeps): MemberWakeService
    */
   function adoptRunning(name: string, handle: MemberProcessHandle): WakeOutcome {
     finalizeUsable(name, handle, { settleWorkingToIdle: false });
+    // 收养 = 成员已可用：把唤醒期间积压的消息按 FIFO 放出去（早退分支不会
+    // 走到 ensureAwake 的兜底重放，这里必须自己取一次）。
+    replay(takeOutbox(name));
     safe(() => deps.onWoken?.(name));
     return { ok: true, alreadyRunning: true };
   }

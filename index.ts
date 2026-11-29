@@ -1178,11 +1178,21 @@ export default function (pi: ExtensionAPI) {
 
   // ── Register the /team command ────────────────────────────
   registerTeamCommand(pi, teamCtx, () =>
-    (teamCtx.processManager?.listStatus().map((s) => ({
-      name: s.name,
-      status: s.status,
-      pid: s.pid,
-    })) ?? []),
+    (teamCtx.processManager?.listStatus().map((s) => {
+      // 休眠（阶段 2 验收 10）：/team status 显示「💤 休眠（空闲 N 分钟）」，
+      // 不是「已停止」——后者是用户主动停的，不会自动回来。
+      const handle = teamCtx.getHandle(s.name);
+      const asleep = sleepRegistry.isReleased(s.name, handle);
+      return {
+        name: s.name,
+        status: s.status,
+        pid: s.pid,
+        ...(asleep ? { asleep: true } : {}),
+        ...(asleep && sleepRegistry.releasedAt(s.name) !== undefined
+          ? { releasedAt: sleepRegistry.releasedAt(s.name) }
+          : {}),
+      };
+    }) ?? []),
     {
       // /team resume: spawn a member resuming its persisted pi session.
       startResumedMember: async (name: string) => {
@@ -1284,6 +1294,8 @@ export default function (pi: ExtensionAPI) {
       memberOpsStates,
       activityTracker: activityTracker ?? (activityTracker = createActivityTracker()),
       origin: session.origin,
+      // 睡眠词面（阶段 2 验收 10）：💤 + 不查询已死进程、不显示旧百分比。
+      isReleased: (name: string) => sleepRegistry.isReleased(name, teamCtx.getHandle(name)),
     });
     teamStatusWidget.install(ui, ui.theme);
 

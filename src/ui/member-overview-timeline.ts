@@ -447,6 +447,7 @@ function wordOf(row: TimelineRow) {
   const latest = row.actions.at(-1);
   return statusWord({
     state: row.state,
+    ...(row.asleep ? { asleep: true } : {}),
     ...(row.phase !== undefined ? { phase: row.phase } : {}),
     ...(latest !== undefined ? { latest } : {}),
     turnOpen: row.info?.openTurnStart !== undefined,

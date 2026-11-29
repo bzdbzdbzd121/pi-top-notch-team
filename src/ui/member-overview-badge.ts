@@ -7,11 +7,11 @@ import type { OverviewAction } from "./member-overview-store";
 /** The eleven states a member row can describe (§3.5.1). */
 export type StatusWord =
   | "thinking" | "output" | "read" | "modify" | "tool" | "compacting"
-  | "waiting" | "working" | "idle" | "crashed" | "stopped";
+  | "waiting" | "working" | "idle" | "crashed" | "stopped" | "asleep";
 
 export const STATUS_WORDS: readonly StatusWord[] = Object.freeze([
   "thinking", "output", "read", "modify", "tool", "compacting",
-  "waiting", "working", "idle", "crashed", "stopped",
+  "waiting", "working", "idle", "crashed", "stopped", "asleep",
 ]);
 
 /** Word length tiers: 3 Chinese characters (6 columns) or 2 (4 columns). */
@@ -26,12 +26,12 @@ export const BADGE_WORDS: Record<BadgeTier, Record<StatusWord, string>> = Object
   3: Object.freeze({
     thinking: "思考中", output: "输出中", read: "读取中", modify: "写入中", tool: "执行中",
     compacting: "压缩中", waiting: "等待中", working: "工作中", idle: "空闲",
-    crashed: "已崩溃", stopped: "已停止",
+    crashed: "已崩溃", stopped: "已停止", asleep: "休眠中",
   }),
   2: Object.freeze({
     thinking: "思考", output: "输出", read: "读取", modify: "写入", tool: "执行",
     compacting: "压缩", waiting: "等待", working: "工作", idle: "空闲",
-    crashed: "崩溃", stopped: "停止",
+    crashed: "崩溃", stopped: "停止", asleep: "休眠",
   }),
 });
 
@@ -67,6 +67,8 @@ export interface StatusInput {
   turnOpen: boolean;
   /** A record exists at or after the last turn's start. */
   hasActionThisTurn: boolean;
+  /** 休眠（阶段 2 验收 10）：运行状态是 stopped（物理事实），词面必须是「休眠」。 */
+  asleep?: boolean;
 }
 
 /**
@@ -75,6 +77,8 @@ export interface StatusInput {
  * hidden behind a stale phase.
  */
 export function statusWord(input: StatusInput): StatusWord {
+  // 休眠优先于 stopped：进程确实没了，但语义是「可自动唤醒」，不是用户停止。
+  if (input.asleep) return "asleep";
   if (input.state === "compacting") return "compacting";
   if (input.state === "crashed") return "crashed";
   if (input.state === "stopped") return "stopped";
@@ -110,6 +114,8 @@ export const STATUS_CLASS: Record<StatusWord, OpClass> = Object.freeze({
   idle: "idle",
   crashed: "crash",
   stopped: "stop",
+  // 休眠复用 idle 的中性色（不新增色相；§4.11）。
+  asleep: "idle",
 });
 
 export function statusClass(word: StatusWord): OpClass {
