@@ -61,9 +61,10 @@ import { buildWorkflowPrompt, WORKFLOW_ACTIVATION_BANNER } from "./src/prompts/w
 import { createTlReadGuard, createDesignReadGuard } from "./src/session/tl-read-guard";
 import { enforceSessionToolVisibility, SESSION_TOOL_NAMES } from "./src/session/session-tool-visibility";
 import {
-  buildTeamModeSnapshot, createExperimentalTeamGateway, latestTeamModeHash,
+  buildTeamModeSnapshot, createTeamGateway, latestTeamModeHash,
   TEAM_GATEWAY, TEAM_MODE_SNAPSHOT, teamModeMessage,
-} from "./src/tools/experimental-team-gateway";
+} from "./src/tools/team-gateway";
+import { isTeamGatewayEnabled } from "./src/tools/team-gateway-mode";
 import { getSharedContextPath } from "./src/session/shared-context";
 import { openMemberInspector, type MemberInspectorHandle } from "./src/ui/member-inspector";
 import { createMemberOverviewStore, type MemberOverviewStore } from "./src/ui/member-overview-store";
@@ -317,8 +318,12 @@ export default function (pi: ExtensionAPI) {
     ...SESSION_TOOL_NAMES, START_TEAM_SESSION_TOOL_NAME, STOP_TEAM_SESSION_TOOL_NAME,
     "add_dynamic_member", SET_TEAM_NAME_TOOL_NAME, "create_team_definition", "update_team_definition",
   ]);
-  const gateway: ReturnType<typeof createExperimentalTeamGateway> | undefined = process.env.TOP_NOTCH_TEAM_EXPERIMENTAL_PREFIX_CACHE === "1"
-    ? createExperimentalTeamGateway(pi, gatewayActions, isGatewayActionAllowed, buildGatewaySnapshot)
+  // ── 团队工具网关（决策 #54，默认开启）──────────────────────────
+  // 团队工具表面收敛为一个固定的 team({action, args})：模式切换只追加状态
+  // 快照，不改写工具定义与系统提示词，因此前缀缓存不随进出团队失效。
+  // 需要直连工具名时用 TOP_NOTCH_TEAM_TEAM_GATEWAY=0 关闭（见 team-gateway-mode.ts）。
+  const gateway: ReturnType<typeof createTeamGateway> | undefined = isTeamGatewayEnabled()
+    ? createTeamGateway(pi, gatewayActions, isGatewayActionAllowed, buildGatewaySnapshot)
     : undefined;
   if (gateway) pi = gateway.api;
 

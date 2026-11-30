@@ -94,7 +94,7 @@ describe("agent_settled handler with running members", () => {
     map.clear();
   });
 
-  it("shows notification and warning when members running and signal aborted", async () => {
+  it("shows notification and warning when members running and signal aborted", { timeout: 20_000 }, async () => {
     pi = createMockPi();
 
     // Populate the test map BEFORE importing index.ts

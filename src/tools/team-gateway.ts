@@ -3,8 +3,21 @@ import { Type } from "typebox";
 import { Check } from "typebox/value";
 import { createHash } from "node:crypto";
 
+/**
+ * 团队工具网关（决策 #54）。默认开启，`team-gateway-mode.ts` 决定是否接线。
+ *
+ * 只有这一个真实注册的工具。其余团队工具在扩展内部登记为「虚拟工具」：
+ * pi 的注册表、活跃工具集与执行分发都经 Proxy 看到它们，但模型侧的 tools
+ * 数组恒为同一份——模式切换只改变**追加在消息历史尾部的状态快照**，不改写
+ * 工具定义或系统提示词，因此模型服务端的提示词前缀缓存不会被打断。
+ *
+ * 授权不靠「工具在不在」，靠 `allowed(action)` 与 `request`/`execute` 双检：
+ * 固定入口 + 每次调用重新校验当前模式与来源。
+ */
 export const TEAM_GATEWAY = "team";
 export const TEAM_MODE_SNAPSHOT = "team-mode-snapshot";
+// 持久化键名保持不变：会话条目里已写入的旧快照用它做去重，改名会让升级后的
+// 第一轮重复追加一份内容相同的快照（无害但会多一次前缀偏移）。
 const SNAPSHOT_KEY = "experimentalTeamModeHash";
 const inputSchema = Type.Object({
   action: Type.String({ description: "Action name from the latest Team status notice." }),
@@ -56,7 +69,7 @@ interface ExperimentalTeamGateway {
 }
 
 /** Only this extension sees the virtual tool registry. Pi receives one real, stable tool. */
-export function createExperimentalTeamGateway(
+export function createTeamGateway(
   pi: ExtensionAPI,
   owned: ReadonlySet<string>,
   allowed: (name: string) => boolean,

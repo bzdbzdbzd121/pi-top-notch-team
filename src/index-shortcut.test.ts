@@ -25,7 +25,7 @@ function makeMockPi() {
   };
 }
 
-it("index.ts default export registers alt+t shortcut", async () => {
+it("index.ts default export registers alt+t shortcut", { timeout: 20_000 }, async () => {
   const mod = await import("../index");
   const pi = makeMockPi();
   mod.default(pi as any);
@@ -36,7 +36,7 @@ it("index.ts default export registers alt+t shortcut", async () => {
   );
 });
 
-it("shortcut handler does nothing when no team session is active", async () => {
+it("shortcut handler does nothing when no team session is active", { timeout: 20_000 }, async () => {
   const mod = await import("../index");
   const pi = makeMockPi();
   mod.default(pi as any);

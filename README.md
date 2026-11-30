@@ -58,11 +58,15 @@ pi -e ./index.ts
 /team stop
 ```
 
-## 实验功能：跨团队模式复用提示词缓存
+## 提示词前缀缓存：固定的 `team` 工具入口（默认开启）
 
-默认关闭。不需要修改模型服务端。用 `TOP_NOTCH_TEAM_EXPERIMENTAL_PREFIX_CACHE=1 pi` 启动后，普通模式和团队模式使用同一个 `team` 工具定义。普通模式也能看到这个入口，但不能执行当前模式未授权的操作。`/team` 命令的用法不变。
+不需要修改模型服务端。扩展只向 Pi 注册一个固定的 `team` 工具，团队操作通过 `team({"action":"操作名","args":{...}})` 执行（操作名与参数定义随状态快照列出）。进入/退出团队会话、注册成员、改名、阶段切换都只追加状态快照消息，不改写工具定义与系统提示词——模型服务端的提示词前缀缓存因此不会在模式切换时失效。`/team` 命令的用法不变。
 
-建议用新对话试用。依赖独立团队工具名的第三方扩展或工具白名单可能不兼容；实际缓存命中取决于模型服务端。要恢复原行为，去掉环境变量并重启 Pi。
+实测（真实 pi AgentSession，一次完整自主团队会话：进入 → 注册成员 → 改名 → 退出）：默认直连形态断 6 次前缀，固定入口形态 0 次。
+
+局限性：依赖独立团队工具名的第三方扩展或工具白名单可能不兼容（它们只会看到 `team`）；实际缓存命中仍取决于模型服务端。需要退回直连工具名时，用 `TOP_NOTCH_TEAM_TEAM_GATEWAY=0 pi` 启动；团队操作在扩展内部仍按原名登记，行为与提示词一致。
+
+> 旧变量 `TOP_NOTCH_TEAM_EXPERIMENTAL_PREFIX_CACHE` 仍兼容：`1` 强制开启、`0` 关闭；两个变量同时存在时 `TOP_NOTCH_TEAM_TEAM_GATEWAY` 优先。
 
 ## 使用指南
 
@@ -349,6 +353,8 @@ git --git-dir ~/.pi/top-notch-team/teams/.git show <提交>:<名字>.yaml
 
 ### TL 工具
 
+> 默认形态下（决策 #54，`team` 网关）下表就是 **action 名与 args 名**：`team_send_and_wait({tasks})` 实际调用为 `team({"action":"team_send_and_wait","args":{"tasks":[...]}})`。`TOP_NOTCH_TEAM_TEAM_GATEWAY=0` 时这些直接作为工具名出现。
+
 | 工具 | 说明 |
 |------|------|
 | `write_shared_context(content)` | 写入团队共享上下文 `.shared-context.md`。**必须在首次 `start_member` 之前调用**（硬门控）。 |
@@ -365,7 +371,7 @@ git --git-dir ~/.pi/top-notch-team/teams/.git show <提交>:<名字>.yaml
 
 上述 9 个 session-scoped tools 在 fresh pi 进程中尚未注册；首次启动团队会话时按需注册并在会话期间激活。由于 pi 不提供 unregister API，teardown 后仍保留在 registry；会话外仅从 activeTools 移除，因此不可见且不可调用。`add_dynamic_member` 不属于上述 9 个 session-scoped tools，仅在 dynamic mode bootstrap 时按需注册，预定义 `/team start` 不会注册它。`set_team_name` 与 `add_dynamic_member` 同属模式工具：仅在动态/自主会话注册并激活（`/team resume` 会重新注册），不改变上述 9 个会话工具的数量。
 
-此外 `start_team_session(task)` 在扩展加载时即注册（agent 自主开会的入口），`stop_team_session()` 仅在自主会话中激活。
+此外 `start_team_session(task)` 是 agent 自主开会的入口（扩展加载时即可用，不依赖团队会话）；`stop_team_session()` 仅在自主会话中可用。
 
 ## 安装
 

@@ -111,7 +111,9 @@ src/
 │   ├── goal-tools.test.ts  ← Lifecycle, rollover, abort, cooldown, failure, and marker unit tests
 │   ├── goal-tools.agent-session.test.ts  ← Real pi 0.83.0 AgentSession lifecycle/void-wrapper integration tests
 │   ├── agent-session-tools.ts ← start_team_session（加载时注册，ADR-0003 例外）+ stop_team_session（会话作用域，仅自主会话激活）；阶段② L2 execute 门控：getSettings 注入 + 首步策略检查（禁用→拒绝零副作用，决策 #42）
-│   ├── experimental-team-gateway.ts ← 默认关闭的固定 `team` 入口和模式快照；index.ts 在压缩后的可见历史中查重，缺失才补存（DESIGN.md §34.6）
+│   ├── team-gateway.ts ← **默认开启的固定 `team` 入口**（决策 #54）：唯一真实注册的工具；其余团队工具在扩展内部登记为虚拟工具（Proxy），模式切换只追加状态快照消息（`TEAM_MODE_SNAPSHOT`/`team-mode-snapshot`），不改写工具定义与系统提示词；index.ts 在压缩后的可见历史中查重，缺失才补存（DESIGN.md §34.6）
+│   ├── team-gateway-mode.ts ← 网关开关解析（叶子模块，零依赖）：`isTeamGatewayEnabled(env)` 默认开启，`TOP_NOTCH_TEAM_TEAM_GATEWAY=0|false|off` 关闭，旧变量 `TOP_NOTCH_TEAM_EXPERIMENTAL_PREFIX_CACHE` 兼容（1 开 / 0 关，新变量优先）
+│   ├── team-gateway-mode.test.ts ← 开关矩阵（缺省/显式关/显式开/旧变量/优先级/大小写与空白）
 │   ├── agent-session-tool-names.ts ← 工具名常量（叶子模块，防循环依赖）
 │   ├── session-tool-visibility.ts ← 会话工具可见性强制（纯函数）：9 个团队会话工具首次会话按需注册、会话期间激活，teardown 后 registry 保留、会话外从 activeTools 移除；before_agent_start 回合边界强制执行；AGENT_SESSION_TOOL_NAMES 按 origin 条件激活；阶段③ L1 策略门控：startTeamSessionVisible 统一不变式（决策 #42/D3，与会话状态无关），补回/移除只经 setActiveTools
 │   ├── shared-context-tool.ts ← write_shared_context 工具：唯一合法的共享上下文写入入口，成功后标记会话状态（start_member 门控依赖）
@@ -570,6 +572,14 @@ src/
     - **发布口径**：默认值与成员生命周期都变了，**升级后必须重启 `pi` 进程**（`/reload` 重新加载改动的 TS 未验证）；新默认只对重启后新开的团队会话生效。
     - **明确不做**：不回收 TL 进程；不改 `/team resume` 语义（休眠成员会被重启，内存回高位）；不做保热 K、休眠跨 resume 保留、休眠日志读取、统计（阶段 4）；不冻结进程（SIGSTOP 不释放内存）。
 
+54. **团队工具网关默认开启（固定 `team` 入口，前缀缓存不随模式切换失效）** — 上一轮把网关做成可选原型（默认关闭、`TOP_NOTCH_TEAM_EXPERIMENTAL_PREFIX_CACHE=1` 开），实际跑起来从未生效：最近 60 个会话里 22 次自主团队会话全部是直连工具名调用，环境里也没有该变量。用真实 pi 0.83 `AgentSession` 夹具捕退出站请求后确认，直连形态下一次完整自主会话（`start_team_session` → `add_dynamic_member` → `set_team_name` → `stop_team_session`）**断 6 次前缀**；因此把网关改为默认。
+    - **默认值与开关**：`src/tools/team-gateway-mode.ts` 的 `isTeamGatewayEnabled(env)` —— 缺省 = 开启；`TOP_NOTCH_TEAM_TEAM_GATEWAY=0|false|off`（大小写/首尾空白不敏感）退回直连工具名；旧变量 `TOP_NOTCH_TEAM_EXPERIMENTAL_PREFIX_CACHE` 继续兼容（`1` 强制开、`0` 关，新变量优先）；未识别的值不改变默认（关闭必须显式，拼写错误不会静默退化成旧形态）。扩展加载时读取一次（`index.ts` 内 `createTeamGateway(...)` 条件接线）。
+    - **实测（为什么值得改默认）**：同一条序列直连形态断 **6 次前缀**，网关形态 **0 次**。6 次断裂点：进入时 tools 5→17（+12 个团队工具、+7.3k 字符 snippet/guidelines）、下一回合系统提示词 +团队块、注册成员改名册、改名改团队名、退出时工具面缩回、下一回合系统提示词还原（总长 3906→13369→3906 字符）。网关形态同一序列 13 个请求的 tools（5 个，含 `team`，3221 字符）与 systemPrompt（3017 字符）逐字节一致，messages 严格追加。普通模式静态开销也更小（直连要常驻 `start_team_session` 的长描述：4454 字符）。
+    - **不变量**：网关不改变授权——固定入口不是许可，`resolve()` 每次调用重新校验当前模式/会话来源/`allowAgentInitiatedSessions`/原工具 `prepareArguments` 与参数 schema，再经 `tool_call` 守卫把 `team` 解析回原工具名走原有白名单与控制面；不执行模型提供的任意工具名。会话工具可见性（决策 #21）、L1/L2 策略门控（决策 #42）与退场横幅的痕迹判定（决策 #24）均按 `team`/`team-mode-snapshot` 适配（`TEAM_TRACE_TOOL_NAMES`、`historyHasTeamTraces`）。
+    - **测试形态**：`vitest.config.ts` 的 `setupFiles`（`src/test/setup-env.ts`）把 `TOP_NOTCH_TEAM_TEAM_GATEWAY` 固定为 `0`——既有 3100+ 用例继续覆盖受支持的直连路径；网关默认由 `team-gateway-mode.test.ts`（开关矩阵）、`index.test.ts`「team gateway default」（默认只注册 `team`；`=0` 时只注册 `start_team_session`）与 `index-session-entry.agent-session.test.ts`「keeps one prefix across an agent-initiated lifecycle」（请求级：0 断裂 + 严格追加 + 快照单份）覆盖。
+    - **已知代价**：第三方扩展/白名单只能看到 `team`，不能按原工具名单独筛选；模型必须用 `team({"action":...,"args":{...}})` 间接调用（action 与参数定义由最新快照列出）；快照消息占用 token（每次状态变化追加一条，按 hash 去重，不进系统提示词）；不承诺所有提供商的缓存命中。
+    - **明确不做**：不把 team 入口拆成多个固定工具（工具列表大小就等于旧形态的部分开销）；不为手动/自主会话分别配置（工具面必须全进程一致，否则进团队仍会断）；不改 `TEAM_ROLE` 早退（成员进程零影响）。
+
 ## Dependency Injection Pattern
 
 The codebase uses an explicit Dependency Injection (DI) pattern to decouple modules and enable testability. Every subsystem receives its dependencies through a typed interface, rather than importing them directly.
@@ -711,7 +721,8 @@ printf '' | timeout 10 ./node_modules/.bin/pi --mode json --no-tools -e ./index.
 | Variable | Where | Purpose |
 |----------|-------|---------|
 | `TOP_NOTCH_TEAM_ROOT` | Tests / config | Override data directory (~/.pi/top-notch-team) |
-| `TOP_NOTCH_TEAM_EXPERIMENTAL_PREFIX_CACHE` | TL process | `1` 启用固定 `team` 工具入口及追加式状态提示；默认关闭，启动时读取（DESIGN.md §34.6） |
+| `TOP_NOTCH_TEAM_TEAM_GATEWAY` | TL process | 团队工具网关开关（决策 #54）：`0` / `false` / `off`（大小写与首尾空白不敏感）退回直连工具名；**缺省/其它值 = 开启**（固定 `team` 入口，模式切换不改写工具定义与系统提示词，前缀缓存不失效）。启动（扩展加载）时读取（DESIGN.md §34.6） |
+| `TOP_NOTCH_TEAM_EXPERIMENTAL_PREFIX_CACHE` | TL process | 旧网关变量（兼容保留）：`1` / `true` / `on` 强制开启、`0` / `false` / `off` 关闭；与新变量同时存在时新变量优先。新配置请用 `TOP_NOTCH_TEAM_TEAM_GATEWAY` |
 | `TEAM_ROLE` | Member process | Member identifier |
 | `TEAM_ROLE_LABEL` | Member process | Human-readable role name |
 | `TEAM_NAME` | Member process | Team name |
@@ -746,6 +757,8 @@ printf '' | timeout 10 ./node_modules/.bin/pi --mode json --no-tools -e ./index.
 | `/team help` | Display usage help for all subcommands |
 
 ## TL Tools (session-scoped registration + activation; exception below)
+
+> **调用形态（决策 #54，默认开启）**：模型侧只看到一个固定工具，上表的工具名即 `action` 名、参数即 `args`：`team({"action":"team_send_and_wait","args":{...}})`。当前可用的 action 与其参数定义由最新状态快照列出（会话外只剩 `start_team_session` 等已授权的操作）。`TOP_NOTCH_TEAM_TEAM_GATEWAY=0` 退回直连工具名。
 
 > **例外（ADR-0003）**：`start_team_session` 在**扩展加载时注册**、会话外可见（见下表）；`stop_team_session` 会话作用域注册、仅自主会话激活。
 
@@ -797,6 +810,8 @@ These tools are dynamically registered and only available during their respectiv
 ### Team Session Guards (Whitelist-based)
 
 During an active team session (including `/team dynamic`), a `tool_call` event handler enforces tool restrictions using a **whitelist** (not a blocklist). Any tool not on the whitelist is blocked at runtime. **白名单仅约束 `origin: "user"` 会话**——agent 来源会话（start_team_session）早退旁路白名单与扩展名检查（ADR-0003 修订，见决策 #22）。
+
+**网关形态（决策 #54，默认开启）**：模型侧只有 `team` 一个入口，`tool_call` 处理器先用 `gateway.resolve()` 把 `team({action,args})` 解析回原工具名再走下表；解析失败（未知与当前状态未授权的 action、参数不符 schema）在入口处直接 block，不进入白名单判定。授权与拦截语义不因网关改变。
 
 **Design phase whitelist (`DESIGN_PHASE_WHITELIST`):**
 ```
@@ -923,6 +938,7 @@ TL: 监控进展、协调异常、write_shared_context 更新共享上下文（�
 - `docs/adr/0008-team-definition-cloud-sync.md` — 团队定义云同步：git 私有仓库为后端、`teams/` 即工作区、提交树以云端树为基、不自动合并、冲突产物离开 `teams/`、配置独立文件、允许的唯一中间态
 - `docs/adr/0010-idle-member-release.md` — 闲置成员自动释放（决策 #53）：逐成员阈值、复用 stopped + 独立休眠登记、句柄 stop 与退出确认、`--session` 续接、工具层/发送层双层唤醒点、outbox 独立于压缩 pending、失败方向保守与人工恢复明路、默认开启 30 分钟（关闭 = 升级前行为）；含被否决的替代方案与限制
 - `docs/adr/0009-dynamic-team-naming.md` — 动态/自主团队命名：一个名字（可见名=清单名=TEAM_NAME=目录名）、设计期且无成员运行才可改名（冻结点是启动成员）、命名是建议不做硬门控；含被否决的双名与固定父目录方案及切换条件
+- `docs/adr/0011-default-team-gateway.md` — 团队工具网关默认开启（决策 #54）：固定 `team` 入口 + 追加式状态快照，实测直连形态一次自主会话断 6 次前缀、网关 0 次；开关变量与兼容规则、被否决的四种替代方案、未放松的不变量
 
 ## Design Document
 

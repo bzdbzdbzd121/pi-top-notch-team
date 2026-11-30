@@ -130,6 +130,44 @@ describe("index.ts default export (integration)", () => {
     expect(eventNames).toContain("before_agent_start");
   });
 
+  // 决策 #54：团队工具网关默认开启——pi 只拿到一个固定 `team` 入口，
+  // 直连团队工具名不再出现在注册表里（它们在扩展内部登记为虚拟工具）。
+  // 关闭变量仍保留直连形态（整套测试的默认值，见 src/test/setup-env.ts）。
+  describe("team gateway default (决策 #54)", () => {
+    const savedGatewayEnv = process.env.TOP_NOTCH_TEAM_TEAM_GATEWAY;
+
+    afterEach(() => {
+      if (savedGatewayEnv === undefined) delete process.env.TOP_NOTCH_TEAM_TEAM_GATEWAY;
+      else process.env.TOP_NOTCH_TEAM_TEAM_GATEWAY = savedGatewayEnv;
+    });
+
+    it("registers the single fixed team entry by default", async () => {
+      delete process.env.TOP_NOTCH_TEAM_TEAM_GATEWAY;
+      const mod = await import("../index");
+      mod.default(pi);
+
+      const registered = (pi.registerTool as ReturnType<typeof vi.fn>).mock.calls.map(
+        (c: any) => c[0].name
+      );
+      expect(registered).toEqual(["team"]);
+      expect(registered).not.toContain("start_team_session");
+      expect(registered).not.toContain("start_member");
+      expect(registered).not.toContain("write_shared_context");
+    });
+
+    it("keeps the direct tool registration when the gateway is disabled", async () => {
+      process.env.TOP_NOTCH_TEAM_TEAM_GATEWAY = "0";
+      const mod = await import("../index");
+      mod.default(pi);
+
+      const registered = (pi.registerTool as ReturnType<typeof vi.fn>).mock.calls.map(
+        (c: any) => c[0].name
+      );
+      expect(registered).toEqual(["start_team_session"]);
+      expect(registered).not.toContain("team");
+    });
+  });
+
   it("returns early without registering tools when TEAM_ROLE is set", async () => {
     process.env.TEAM_ROLE = "worker";
     try {

@@ -228,6 +228,21 @@ function countNotices(messages: any[]): number {
   ).length;
 }
 
+/**
+ * 默认网关（决策 #54）：vitest 的全局 setup 把 `TOP_NOTCH_TEAM_TEAM_GATEWAY`
+ * 固定为 "0"（既有套件覆盖直连路径），网关用例在这里清除它，走真实默认值。
+ */
+async function withDefaultGateway(fn: () => Promise<void>): Promise<void> {
+  const previous = process.env.TOP_NOTCH_TEAM_TEAM_GATEWAY;
+  delete process.env.TOP_NOTCH_TEAM_TEAM_GATEWAY;
+  try {
+    await fn();
+  } finally {
+    if (previous === undefined) delete process.env.TOP_NOTCH_TEAM_TEAM_GATEWAY;
+    else process.env.TOP_NOTCH_TEAM_TEAM_GATEWAY = previous;
+  }
+}
+
 function messageText(message: any): string {
   if (typeof message?.content === "string") return message.content;
   if (Array.isArray(message?.content)) {
@@ -331,10 +346,8 @@ describe("session entry notice — request-level (real AgentSession)", () => {
     expect(countNotices(resumed.messages)).toBe(countNotices(team.messages));
   });
 
-  it("keeps an identical system prompt and tool schema across modes with the experimental gateway", { timeout: 20_000 }, async () => {
-    const previous = process.env.TOP_NOTCH_TEAM_EXPERIMENTAL_PREFIX_CACHE;
-    process.env.TOP_NOTCH_TEAM_EXPERIMENTAL_PREFIX_CACHE = "1";
-    try {
+  it("keeps an identical system prompt and tool schema across modes with the default team gateway", { timeout: 20_000 }, async () => {
+    await withDefaultGateway(async () => {
       harness.dispose();
       harness = await createHarness();
       await harness.session.prompt("普通模式");
@@ -366,19 +379,14 @@ describe("session entry notice — request-level (real AgentSession)", () => {
       expect(messageText(exited.messages.at(-1))).toContain("回到**普通模式**");
       expect(messageText(resumed.messages.at(-1))).toContain("团队会话已从中断中恢复");
       expect(messageText(resumed.messages.at(-1))).toContain("当前任务：Team Lead");
-    } finally {
-      if (previous === undefined) delete process.env.TOP_NOTCH_TEAM_EXPERIMENTAL_PREFIX_CACHE;
-      else process.env.TOP_NOTCH_TEAM_EXPERIMENTAL_PREFIX_CACHE = previous;
-    }
+    });
   });
 
   it.each(["manual", "threshold", "retained", "restored"] as const)("keeps one visible persisted gateway snapshot after %s compaction", { timeout: 20_000 }, async (reason) => {
-    const previous = process.env.TOP_NOTCH_TEAM_EXPERIMENTAL_PREFIX_CACHE;
-    process.env.TOP_NOTCH_TEAM_EXPERIMENTAL_PREFIX_CACHE = "1";
-    const initial = "first team turn";
-    const keep = "retained user turn";
-    const keepPrompt = reason === "retained" ? initial : keep;
-    try {
+    await withDefaultGateway(async () => {
+      const initial = "first team turn";
+      const keep = "retained user turn";
+      const keepPrompt = reason === "retained" ? initial : keep;
       harness.dispose();
       harness = await createHarness({ keepPrompt, autoCompact: reason === "threshold" });
       await harness.runTeamCommand(`start ${TEAM_NAME}`);
@@ -412,16 +420,11 @@ describe("session entry notice — request-level (real AgentSession)", () => {
       expect(second.messages.slice(0, first.messages.length)).toEqual(first.messages);
       expect(first.systemPrompt).toBe(second.systemPrompt);
       expect(first.tools).toEqual(second.tools);
-    } finally {
-      if (previous === undefined) delete process.env.TOP_NOTCH_TEAM_EXPERIMENTAL_PREFIX_CACHE;
-      else process.env.TOP_NOTCH_TEAM_EXPERIMENTAL_PREFIX_CACHE = previous;
-    }
+    });
   });
 
   it("checks gateway permissions and argument schemas before delegating to the original tools", { timeout: 20_000 }, async () => {
-    const previous = process.env.TOP_NOTCH_TEAM_EXPERIMENTAL_PREFIX_CACHE;
-    process.env.TOP_NOTCH_TEAM_EXPERIMENTAL_PREFIX_CACHE = "1";
-    try {
+    await withDefaultGateway(async () => {
       harness.dispose();
       harness = await createHarness();
       const call = async (action: string, args: Record<string, unknown> = {}) => {
@@ -438,7 +441,17 @@ describe("session entry notice — request-level (real AgentSession)", () => {
       };
       await unavailable("list_members");
       await unavailable("__proto__");
+      // L1 策略门控在网关形态下的可见面：普通模式首轮快照列出 start_team_session；
+      // 关闭自主开团后的新快照只说明「当前没有可执行的 team 操作」（与 execute
+      // 拒绝用同一个 allowed() 判定，不靠工具是否在 activeTools 里）。
+      const initialSnapshot = messageText(harness.state.requests[0].messages.at(-1));
+      expect(initialSnapshot).toContain("当前可用的 team 操作");
+      expect(initialSnapshot).toContain('"action":"start_team_session"');
       writeFileSync(join(rootDir, "settings.yaml"), "allowAgentInitiatedSessions: false\n");
+      await harness.session.prompt("自主开团权限已关闭");
+      const flippedSnapshot = messageText(harness.state.requests.at(-1)?.messages.at(-1));
+      expect(flippedSnapshot).toContain("当前没有可执行的 team 操作");
+      expect(flippedSnapshot).not.toContain('"action":"start_team_session"');
       await unavailable("start_team_session", { task: "Should never start" });
       expect(getSessionState().active).toBe(false);
 
@@ -470,10 +483,7 @@ describe("session entry notice — request-level (real AgentSession)", () => {
       expect(stopped.isError).toBe(false);
       expect(messageText(stopped)).toContain("当前是普通模式");
       expect(getSessionState().active).toBe(false);
-    } finally {
-      if (previous === undefined) delete process.env.TOP_NOTCH_TEAM_EXPERIMENTAL_PREFIX_CACHE;
-      else process.env.TOP_NOTCH_TEAM_EXPERIMENTAL_PREFIX_CACHE = previous;
-    }
+    });
   });
 
   // Explicit timeout: this case drives THREE real prompts through the installed
@@ -542,5 +552,86 @@ describe("session entry notice — request-level (real AgentSession)", () => {
     await harness.session.prompt("第三轮用户消息");
     expect(harness.state.requests).toHaveLength(3);
     expect(countNotices(harness.state.requests[2].messages)).toBe(2);
+  });
+
+  // 决策 #54 的验收：自主团队会话的完整生命周期里，出站请求的 tools 与
+  // systemPrompt 必须逐字节不变，messages 必须严格追加。这是提示词前缀缓存
+  // 能被服务端命中的充要条件。默认直连形态在同样序列上断 6 次（进入时工具+
+  // 提示词、自主模式提示词落地、名册变化、改名、退出时工具、回普通模式）。
+  it("keeps one prefix across an agent-initiated lifecycle (entry → roster → rename → exit)", { timeout: 30_000 }, async () => {
+    await withDefaultGateway(async () => {
+      harness.dispose();
+      harness = await createHarness();
+
+      await harness.session.prompt("普通模式基线");
+      const callAction = async (action: string, args: Record<string, unknown>, userPrompt: string) => {
+        harness.state.nextTool = { name: "team", arguments: { action, args } };
+        await harness.session.prompt(userPrompt);
+        return harness.state.requests.at(-1)?.messages.filter((m) => m.role === "toolResult").at(-1);
+      };
+
+      // 进入（agent 自主发起）
+      const started = await callAction(
+        "start_team_session",
+        { task: "lifecycle fixture", teamName: "lifecycle-team" },
+        "用团队做这件事",
+      );
+      expect(started?.isError).toBe(false);
+      expect(messageText(started)).toContain("当前任务：Team Lead");
+      await harness.session.prompt("团队第二轮");
+
+      // 名册变化
+      await callAction(
+        "add_dynamic_member",
+        { name: "coder", label: "编码员", systemPrompt: "写代码" },
+        "注册成员",
+      );
+      await harness.session.prompt("成员注册后的回合");
+
+      // 团队名变化（设计阶段、无成员运行 → 允许）
+      await callAction("set_team_name", { name: "renamed-lifecycle-team" }, "给团队改名");
+      await harness.session.prompt("改名后的回合");
+
+      // 退出
+      const stopped = await callAction("stop_team_session", {}, "结束团队会话");
+      expect(stopped?.isError).toBe(false);
+      expect(messageText(stopped)).toContain("当前是普通模式");
+      await harness.session.prompt("回到普通模式");
+
+      const requests = harness.state.requests;
+      // 5 个普通回合 + 4 个带工具调用的回合（每次工具调用额外产生一个「工具结果后」
+      // 的请求）= 13 个出站请求。
+      expect(requests.length).toBe(13);
+      const base = requests[0];
+
+      // 工具面固定：只有 team 一个团队入口，任何时刻都不出现直连团队工具名。
+      expect(base.tools.map((t) => t.name)).toContain("team");
+      expect(base.tools.map((t) => t.name)).not.toContain("start_member");
+      expect(base.tools.map((t) => t.name)).not.toContain("stop_team_session");
+
+      for (const [index, request] of requests.entries()) {
+        // 0 次前缀断裂：tools 与 systemPrompt 全程逐字节相同。
+        expect(request.tools).toEqual(base.tools);
+        expect(request.systemPrompt).toBe(base.systemPrompt);
+        // 团队提示词不进系统提示词（否则模式切换就改写了前缀）。
+        expect(request.systemPrompt).not.toContain("当前任务：Team Lead");
+        if (index > 0) {
+          const previous = requests[index - 1];
+          // 严格追加：上一请求的全部消息原样保留在这一请求的前缀里。
+          expect(request.messages.slice(0, previous.messages.length)).toEqual(previous.messages);
+        }
+      }
+
+      // 状态确实变了（快照是追加的消息/工具结果，不是前缀改写）：进入后的
+      // 「工具结果后」请求 #2 携带 Team Lead 快照，退出后的 #11 携带普通模式快照。
+      expect(messageText(requests[2].messages.at(-1))).toContain("当前任务：Team Lead");
+      expect(messageText(requests[requests.length - 2].messages.at(-1))).toContain("当前是普通模式");
+
+      // 每个状态快照在保留上下文里只存一份（hash 去重）。
+      const snapshotEntries = harness.sessionManager
+        .buildContextEntries()
+        .filter((entry: any) => entry.type === "custom_message" && entry.customType === "team-mode-snapshot");
+      expect(snapshotEntries.length).toBe(1);
+    });
   });
 });
