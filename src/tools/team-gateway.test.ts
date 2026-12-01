@@ -1,0 +1,131 @@
+import { describe, it, expect, vi } from "vitest";
+import {
+  buildTeamModeSnapshot,
+  createTeamGateway,
+  latestTeamModeHash,
+  latestTeamModeStateHash,
+  TEAM_GATEWAY,
+} from "./team-gateway";
+
+/**
+ * 网关把「状态变化」追加进工具结果，但工具结果有字节预算（宿主的上下文压缩
+ * 会把超阈值的工具结果整段换成指针，完整快照动辄几十 KB）。因此：
+ * - 放得下 → 带完整快照，记完整哈希（本回合后续请求不再补快照，下一回合也不补）；
+ * - 放不下 → 只带紧凑状态行，记紧凑哈希（本回合不再补；下一回合由
+ *   before_agent_start 把完整快照作为**消息**补上）。
+ */
+
+function createMockPi() {
+  const tools: any[] = [];
+  return {
+    registerTool: vi.fn((def: any) => {
+      tools.push(def);
+    }),
+    getAllTools: vi.fn().mockReturnValue(tools),
+    getActiveTools: vi.fn().mockReturnValue(tools.map((t: any) => t.name)),
+    setActiveTools: vi.fn(),
+  } as any;
+}
+
+describe("team gateway snapshot budget", () => {
+  it("renders a compact action table with parameter names only", () => {
+    const pi = createMockPi();
+    const owned = new Set(["start_member", "list_members"]);
+    const gateway = createTeamGateway(pi, owned, () => true, () => buildTeamModeSnapshot(null, "full"));
+    // Register the virtual definitions through the gateway proxy.
+    gateway.api.registerTool({
+      name: "start_member",
+      label: "Start",
+      description: "Start a member",
+      parameters: { type: "object", properties: { name: { type: "string" }, fresh: { type: "boolean" } }, required: ["name"] },
+      execute: async () => ({ content: [{ type: "text", text: "ok" }], details: {} }),
+    } as any);
+    gateway.api.registerTool({
+      name: "list_members",
+      label: "List",
+      description: "List members",
+      parameters: { type: "object", properties: {} },
+      execute: async () => ({ content: [{ type: "text", text: "ok" }], details: {} }),
+    } as any);
+    const compact = gateway.describeActionsCompact();
+    expect(compact).toContain("- start_member(name, fresh?)");
+    expect(compact).toContain("- list_members()");
+    expect(compact).not.toContain("参数定义");
+  });
+
+  it("appends the full snapshot when it fits the tool-result budget", async () => {
+    const pi = createMockPi();
+    const owned = new Set(["list_members"]);
+    let current = buildTeamModeSnapshot("sess-1", "状态 A");
+    const gateway = createTeamGateway(pi, owned, () => true, () => current);
+    gateway.api.registerTool({
+      name: "list_members",
+      label: "List",
+      description: "List members",
+      parameters: { type: "object", properties: {} },
+      execute: async () => ({ content: [{ type: "text", text: "短结果" }], details: { keep: 1 } }),
+    } as any);
+    const teamTool = (pi.registerTool as any).mock.calls.find((c: any[]) => c[0].name === TEAM_GATEWAY)![0];
+
+    // Resolve once with the current state (no change), then change it during the call.
+    current = buildTeamModeSnapshot("sess-1", "状态 A");
+    const same = await teamTool.execute("id-1", { action: "list_members", args: {} });
+    expect(same.details.experimentalTeamModeHash).toBeUndefined();
+
+    // State change during the call → full snapshot appended and hash recorded.
+    const before = buildTeamModeSnapshot("sess-1", "状态 A");
+    let phase = 0;
+    const gateway2 = createTeamGateway(pi, owned, () => true, () => (phase === 0 ? before : buildTeamModeSnapshot("sess-1", "状态 B")));
+    gateway2.api.registerTool({
+      name: "list_members",
+      label: "List",
+      description: "List members",
+      parameters: { type: "object", properties: {} },
+      execute: async () => {
+        phase = 1;
+        return { content: [{ type: "text", text: "短结果" }], details: { keep: 1 } };
+      },
+    } as any);
+    const teamTool2 = (pi.registerTool as any).mock.calls.filter((c: any[]) => c[0].name === TEAM_GATEWAY).at(-1)![0];
+    const result = await teamTool2.execute("id-2", { action: "list_members", args: {} });
+    expect(result.details.keep).toBe(1);
+    expect(result.details.experimentalTeamModeHash).toBeTruthy();
+    expect(result.content.at(-1).text).toBe("状态 B");
+  });
+
+  it("switches to a compact state line when the full snapshot does not fit", async () => {
+    const pi = createMockPi();
+    const owned = new Set(["list_members"]);
+    const big = "团".repeat(3000); // ~9 KB
+    let phase = 0;
+    const gateway = createTeamGateway(pi, owned, () => true, () =>
+      phase === 0
+        ? buildTeamModeSnapshot("sess-1", "状态 A", "紧凑 A")
+        : buildTeamModeSnapshot("sess-1", big, "【团队状态】紧凑 B：- list_members()")
+    );
+    gateway.api.registerTool({
+      name: "list_members",
+      label: "List",
+      description: "List members",
+      parameters: { type: "object", properties: {} },
+      execute: async () => {
+        phase = 1;
+        return { content: [{ type: "text", text: "结果" }], details: {} };
+      },
+    } as any);
+    const teamTool = (pi.registerTool as any).mock.calls.find((c: any[]) => c[0].name === TEAM_GATEWAY)![0];
+    const result = await teamTool.execute("id-3", { action: "list_members", args: {} });
+
+    const text = result.content.at(-1).text as string;
+    expect(text).toContain("紧凑 B");
+    expect(Buffer.byteLength(text, "utf8")).toBeLessThan(4096);
+    // 只记紧凑哈希：本回合不再临时补快照，下一回合仍会补完整快照消息。
+    expect(result.details.experimentalTeamModeHash).toBeUndefined();
+    expect(result.details.teamModeCompactHash).toBeTruthy();
+
+    const toolResultEntry = { role: "toolResult", toolName: TEAM_GATEWAY, details: result.details };
+    const currentHash = buildTeamModeSnapshot("sess-1", big, "").hash;
+    expect(latestTeamModeHash([toolResultEntry])).toBeUndefined();
+    expect(latestTeamModeStateHash([toolResultEntry])).toBe(currentHash);
+  });
+});

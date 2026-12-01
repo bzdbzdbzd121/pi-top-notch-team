@@ -2,9 +2,11 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { PeerMessagingMode } from "./src/settings/resolve-peer-messaging";
 import {
   buildMemberCollabRules,
+  buildReplyTooLongText,
   buildSendToolDescription,
   buildToParamDescription,
   buildInvalidTargetText,
+  MEMBER_REPLY_MAX_CHARS,
 } from "./src/prompts/member-collab-rules";
 
 export default function (pi: ExtensionAPI) {
@@ -83,6 +85,21 @@ export default function (pi: ExtensionAPI) {
             },
           ],
           details: {},
+        };
+      }
+
+      // 长度硬上限：回复会被内联进 TL 的 team_send_and_wait 工具结果，超过
+      // 宿主上下文压缩的阈值（本机 4096 B）就会被整体换成指针、TL 看不到正文。
+      // 超限不发送 + 一次性告知「落盘 + 回摘要」的重写方式（防原样重发）。
+      if (content.length > MEMBER_REPLY_MAX_CHARS) {
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: buildReplyTooLongText(content.length),
+            },
+          ],
+          details: { replyTooLong: true, length: content.length, max: MEMBER_REPLY_MAX_CHARS },
         };
       }
 

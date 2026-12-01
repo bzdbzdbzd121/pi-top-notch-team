@@ -18,6 +18,26 @@ const TASK_BOUNDARY_RULES = [
 const REPORT_OUTPUT_RULE = "- **输出报告、方案、设计文档时**，仅在 TL 明确允许的报告路径写入文件，然后向 TL 告知路径；只读任务未授权报告路径时，直接回复摘要，不自行写文件。不要将大量内容直接嵌入消息通道。";
 
 /**
+ * 成员→TL 单条消息的字符上限（硬上限，`member.ts` 超限直接拒绝发送）。
+ *
+ * 为什么需要上限：`team_send_and_wait` 把成员回复内联进 TL 的工具结果，而宿主的
+ * 上下文压缩（本机 context-mode 的 REPLACE_TRIGGER_BYTES）在 4096 B 就把整个
+ * 结果换成「片段 + ctx_search 指针」——TL 就看不到回复正文了。历史会话里成员
+ * 动辄回 2 KB+，3 个成员就必然超预算。600 字符 × 常见 2-4 个成员仍落在预算内。
+ */
+export const MEMBER_REPLY_MAX_CHARS = 600;
+
+/** 超过上限时的拒绝文案（一次性给足重写指引，抑制原样重发）。 */
+export function buildReplyTooLongText(length: number): string {
+  return (
+    `消息太长（${length} 字符，上限 ${MEMBER_REPLY_MAX_CHARS}）。本次未发送。\n` +
+    `请把详细内容写入文件，然后重新调用 team_send_message，只回：产出文件绝对路径 + ` +
+    `≤${MEMBER_REPLY_MAX_CHARS} 字摘要（结论、未决项、需要 TL 决策的问题）。\n` +
+    `不要重发原文；内容确实压不进摘要时，先写文件再回路径。`
+  );
+}
+
+/**
  * 协作规则段的规则行数组（不含「### 协作规则」标题与名册行——标题两态不变、
  * 名册行由 member.ts 模板按 peerMessaging 三元控制）。
  *
@@ -34,6 +54,7 @@ export function buildMemberCollabRules(peerMessaging: PeerMessagingMode): string
       '- **‼️ 强制规则：每次任务完成后必须且只能使用 `team_send_message(to="tl", content="...")` 向 TL 报告处理结果。** 在最终回复之前，可以通过 `team_send_message` 发送中间进展、问题或请求帮助。但任务最终完成后，**必须发送一条最终回复给 TL**，包含任务结果、产出文件路径或遇到的问题。',
       "- ⚠️ **不要忽略这条规则**——如果任务完成而不回复 TL，TL 将无法知晓你的工作进展，整个流程会阻塞。",
       REPORT_OUTPUT_RULE,
+      `- **回复长度上限 ${MEMBER_REPLY_MAX_CHARS} 字符**（硬上限，超限的 \`team_send_message\` 会被拒绝）：只回结论、产出文件路径、未决项；详细内容先写入文件再回路径。中间进展也同样简短。`,
       "- 如果收到的消息中包含 `<corr:...>` 标签，在回复 Team Lead 时请将完整的标签一并附上",
       "- 如果 Team Lead 通知 Shared Context 已更新，请仔细阅读",
       "- 重大变更需先向 Team Lead 汇报",
@@ -46,6 +67,7 @@ export function buildMemberCollabRules(peerMessaging: PeerMessagingMode): string
     '- **‼️ 强制规则：每次任务完成后必须且只能使用 `team_send_message(to="tl", content="...")` 向 TL 报告处理结果。** 在最终回复之前，可以通过 `team_send_message` 发送中间进展、问题或请求帮助。但任务最终完成后，**必须发送一条最终回复给 TL**，包含任务结果、产出文件路径或遇到的问题。',
     "- ⚠️ **不要忽略这条规则**——如果任务完成而不回复 TL，TL 将无法知晓你的工作进展，整个流程会阻塞。",
     REPORT_OUTPUT_RULE,
+    `- **回复长度上限 ${MEMBER_REPLY_MAX_CHARS} 字符**（硬上限，超限的 \`team_send_message\` 会被拒绝）：只回结论、产出文件路径、未决项；详细内容先写入文件再回路径。中间进展也同样简短。`,
     "- 如果收到的消息中包含 `<corr:...>` 标签，在回复 Team Lead 时请将完整的标签一并附上",
     "- 如果 Team Lead 通知 Shared Context 已更新，请仔细阅读",
     "- 发现问题可以先通过消息通道与相关成员讨论",

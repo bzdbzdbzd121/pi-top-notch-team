@@ -32,6 +32,7 @@ import {
 } from "../process/member-session";
 import { getRootDir } from "../config";
 import { join } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { createMemberProcess } from "../process/member-process";
 import { spawn } from "node:child_process";
 import { TASK_DISPATCH_GUIDELINES } from "../prompts/task-dispatch-protocol";
@@ -1390,6 +1391,98 @@ function generateCorrId(): string {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 }
 
+import { RESULT_INLINE_BYTE_BUDGET, utf8Bytes } from "./result-budget";
+
+/**
+ * `team_send_and_wait` 结果的内联预算（UTF-8 字节）。
+ *
+ * 见 `result-budget.ts`：宿主会把过大的工具结果整段换成指针，TL 就看不到回复
+ * 正文了。实测 3 个成员的回复就能超。因此结果恒控制在预算内：超了就把完整内容
+ * 归档到文件，内联只保留头尾。
+ */
+export { RESULT_INLINE_BYTE_BUDGET };
+
+/** 预算极小时每个回复段至少保留的字节数（否则只剩省略号）。 */
+const MIN_REPLY_PART_BYTES = 120;
+
+/** 按 UTF-8 字节保留开头（不切断码点/代理对）。 */
+export function clipTextToBytes(
+  text: string,
+  maxBytes: number
+): { text: string; omittedChars: number } {
+  if (utf8Bytes(text) <= maxBytes) return { text, omittedChars: 0 };
+  const chars = [...text];
+  let out = "";
+  let bytes = 0;
+  let index = 0;
+  for (; index < chars.length; index++) {
+    const size = utf8Bytes(chars[index]);
+    if (bytes + size > maxBytes) break;
+    out += chars[index];
+    bytes += size;
+  }
+  return { text: out, omittedChars: chars.length - index };
+}
+
+/** 按 UTF-8 字节保留结尾。 */
+function clipTailToBytes(text: string, maxBytes: number): { text: string; omittedChars: number } {
+  if (utf8Bytes(text) <= maxBytes) return { text, omittedChars: 0 };
+  const chars = [...text];
+  let out = "";
+  let bytes = 0;
+  let index = chars.length - 1;
+  for (; index >= 0; index--) {
+    const size = utf8Bytes(chars[index]);
+    if (bytes + size > maxBytes) break;
+    out = chars[index] + out;
+    bytes += size;
+  }
+  return { text: out, omittedChars: index + 1 };
+}
+
+/**
+ * 把一段回复压进字节预算：保留开头（结论/产出路径）与结尾（结论/清单），
+ * 中间省略并标注字符数。超预算时头占 60%、尾占 40%。
+ */
+export function truncateReplyPart(part: string, budgetBytes: number): string {
+  const total = utf8Bytes(part);
+  if (total <= budgetBytes) return part;
+  // 标记本身也占字节，且省略字符数会变长：用 8 位数字的上界预留给足余量。
+  const reserve = utf8Bytes("\n…（省略 99999999 字符，完整内容见归档文件）…\n");
+  const usable = Math.max(0, budgetBytes - reserve);
+  const head = clipTextToBytes(part, Math.floor(usable * 0.6));
+  const tail = clipTailToBytes(part, usable - Math.floor(usable * 0.6));
+  const omitted = head.omittedChars + tail.omittedChars;
+  return `${head.text}\n…（省略 ${omitted} 字符，完整内容见归档文件）…\n${tail.text}`;
+}
+
+/**
+ * 把完整回复文本归档到会话目录的 `replies/` 下（与成员会话同级；`/team clean`
+ * 只处理 `.member-resets`，不会动它）。返回绝对路径；任何失败返回 undefined
+ * ——调用方此时退回不截断，绝不静默丢内容。
+ */
+function archiveReplyText(fullText: string): string | undefined {
+  try {
+    const session = getSessionState();
+    const teamName = session.teamDefinition?.name;
+    if (!teamName) return undefined;
+    const dir = join(
+      getRootDir(),
+      "sessions",
+      teamName,
+      ...(session.sessionId ? [session.sessionId] : []),
+      "replies"
+    );
+    mkdirSync(dir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const file = join(dir, `replies-${stamp}-${Math.random().toString(36).slice(2, 6)}.md`);
+    writeFileSync(file, fullText, "utf8");
+    return file;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Wait until ALL members are idle, collecting task replies as they arrive.
  *
@@ -1466,10 +1559,31 @@ async function waitWithAllIdleCheck(
 
   const parts: string[] = [];
   let allReplied = true;
+  // 同一 corrId 的后续消息归入回复段：`response-waiter` 是「第一条匹配即消费」，
+  // 成员先发一句「确认收到」就会占掉 corr 槽位，真正的结果随后到达只能当旁路
+  // 消息——TL 会以为成员没回（实测 hccl_review 会话里 TL 的下一步思考就是
+  // “The reply is truncated/empty”）。按 corr 归类才是成员本意：同一次派发的多次
+  // 回报都是对这次任务的回答。
+  const corrToTask = new Map(tasks.map((t) => [t.corrId, t]));
+  const replyContinuations = new Map<string, string[]>();
+  const sideMessages: TeamMessage[] = [];
+  for (const m of buffered) {
+    const task = m.correlationId ? corrToTask.get(m.correlationId) : undefined;
+    if (task && results.get(task.to)?.status === "response") {
+      const list = replyContinuations.get(task.to) ?? [];
+      list.push(m.content);
+      replyContinuations.set(task.to, list);
+    } else {
+      sideMessages.push(m);
+    }
+  }
   for (const t of tasks) {
     const r = results.get(t.to);
     if (r && r.status === "response") {
       parts.push(`[${r.from} reply] ${r.content}`);
+      for (const continuation of replyContinuations.get(t.to) ?? []) {
+        parts.push(`[${r.from} reply] ${continuation}`);
+      }
     } else if (r && r.status === "cancelled") {
       allReplied = false;
       parts.push(`[${t.to}] ⚠️ 等待被取消`);
@@ -1480,7 +1594,7 @@ async function waitWithAllIdleCheck(
   }
   // 等待期到达的非回复消息：追加在回复之后、下一步计划之前，与
   // `[from reply]` 同风格（`[from message]`），无任何元信息包头。
-  for (const m of buffered) {
+  for (const m of sideMessages) {
     parts.push(`[${m.from} message] ${m.subject ? `主题：${m.subject}\n` : ""}${m.content}`);
   }
 
@@ -1488,17 +1602,41 @@ async function waitWithAllIdleCheck(
   // Deadline-expiry diagnostic — the gate resolved because the deadline
   // fired with members still active (stuck, not busy). The TL gets the
   // suspect list + actionable advice instead of a bare partial result.
-  if (idleResult.timedOut) {
-    text +=
-      `\n\n⚠️ 等待超时：以下成员在超时后仍处于活跃状态：${idleResult.stuckMembers.join("、")}。\n` +
-      `建议：对该成员执行 stop_member，或 /team stop 后 /team resume 恢复会话。`;
+  const timeoutNote = idleResult.timedOut
+    ? `\n\n⚠️ 等待超时：以下成员在超时后仍处于活跃状态：${idleResult.stuckMembers.join("、")}。\n` +
+      `建议：对该成员执行 stop_member，或 /team stop 后 /team resume 恢复会话。`
+    : "";
+  text += timeoutNote;
+  let replyArchive: string | undefined;
+  let replyTruncated = false;
+  // 预算：回复正文内联，完整内容归档。超过预算就被宿主的上下文压缩整体替换掉，
+  // 所以这里主动压到预算内（多段按段均分，每段头 60% / 尾 40%）。诊断行不可裁，
+  // 计入固定开销。
+  if (utf8Bytes(text) > RESULT_INLINE_BYTE_BUDGET) {
+    const archived = archiveReplyText(text);
+    if (archived) {
+      replyArchive = archived;
+      replyTruncated = true;
+      const note =
+        `\n\nℹ️ 回复较长，内联内容已省略；完整回复（含全部字段）已写入 ${archived}` +
+        `（用 read 读取，可配合 offset/limit）。`;
+      const fixed = utf8Bytes(preambleBlock) + utf8Bytes(nextStepsFooter) + utf8Bytes(note) +
+        utf8Bytes(timeoutNote) + (parts.length - 1) * utf8Bytes("\n\n---\n");
+      const partsBudget = Math.max(parts.length * MIN_REPLY_PART_BYTES, RESULT_INLINE_BYTE_BUDGET - fixed);
+      const share = Math.max(MIN_REPLY_PART_BYTES, Math.floor(partsBudget / Math.max(1, parts.length)));
+      text = preambleBlock + parts.map((part) => truncateReplyPart(part, share)).join("\n\n---\n") + note + nextStepsFooter + timeoutNote;
+    }
   }
 
   const details: Record<string, unknown> = allReplied
     ? { nextSteps }
     : { allIdle: true, partial: true, nextSteps };
-  if (buffered.length > 0) {
-    details.bufferedMessages = buffered.length;
+  if (sideMessages.length > 0) {
+    details.bufferedMessages = sideMessages.length;
+  }
+  if (replyArchive) {
+    details.replyArchive = replyArchive;
+    details.replyTruncated = replyTruncated;
   }
 
   return {

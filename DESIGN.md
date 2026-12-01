@@ -637,6 +637,8 @@ team_send_and_wait({
   - **Sequential** (one call per task) when task B's instructions **depend** on task A's result. Each task waits for the previous one. Wall-clock time = sum of all task durations.
   - **Mixed strategy**: batch independent discovery tasks (A+B), then use combined outputs to craft a dependent task (C). This is often the most efficient pattern.
 - **Correlation matching**: each task gets its own `<corr:...>` tag for independent matching. Supports chain workflows: Member A can forward the tag to Member B
+- **同一 corrId 的后续消息归入回复（用户现场问题修复）**：`response-waiter` 是「第一条匹配即消费」，成员先发一句「确认收到」就会占掉 corrId 槽位，真正的结果随后到达只能当旁路消息——TL 会误判「成员没回」。现在等待期缓冲里**同类 corrId 的消息**（`TeamMessage.correlationId` 命中本次任务的 corr）在门控打开后按到达顺序渲染为 `[<from> reply]` 段；只有真正无关的消息才是 `[<from> message]`，`details.bufferedMessages` 也只数后者（多段回答不丢：A 段 + B 段场景靠顺序拼接而非「后者覆盖」）
+- **结果内联预算与归档（本轮修复）**：工具结果会被宿主的上下文压缩整段替换——本机 context-mode 的 `REPLACE_TRIGGER_BYTES = 4096`：超过就把结果索引，只回「最相关片段 + 一条 ctx_search 指针」，TL 看不到回复正文（实测约一半调用的结果被替换）。现在结果恒控制在 `RESULT_INLINE_BYTE_BUDGET = 3600` UTF-8 字节内：超出时把**完整结果原文**（含全部字段）写入 `<会话目录>/replies/replies-<时间戳>-<随机>.md`，内联部分每段按字节裁剪为「头 60% + 尾 40%」（不切断码点/代理对），并附归档路径与 `read` 指引；`details.replyArchive` / `details.replyTruncated` 给结构化事实。归档失败（无会话目录、写入异常）→ **不裁剪**，返回全文（绝不静默丢内容）；结果未超预算 → 零文件、逐字节不变。归档目录与成员会话同级，`/team clean` 只处理 `.member-resets`，不会动它
 - **Auto-injection**: if a member's reply is directed to `"tl"` but lacks a `<corr:...>` tag, the TL extension automatically appends the most recent pending correlation ID for that member. This ensures responses are matched even if the member AI forgets to include the tag
 - **Wait budget**: by default the all-idle gate has a 15-minute diagnostic deadline (`waitTimeoutMinutes`; `0` restores unlimited waiting). On expiry it returns partial results plus suspected stuck members and recovery guidance instead of hanging forever. `/team stop` also cancels all pending waits
 - **派发前目标校验（阶段 5）**：每个显式目标先查进程句柄——**明确未在运行**（`stopped` / `error`）→ 立即返回「无法派发：目标成员 "x" 当前未在运行（已停止或崩溃）。请先 `start_member("x")` 后再派发；本次没有发送任何任务」，**零副作用**（不入队、不注册 corrId、不写状态）。句柄不存在（从未启动）保持既有「不存在或未启动」语义；查询依赖未接线/查询抛错 → fail-open
@@ -673,6 +675,7 @@ team_send_message({
 ```
 
 - The `execute` function returns the message data as the tool result
+- **长度硬上限（`MEMBER_REPLY_MAX_CHARS = 600`）**：回复会被内联进 TL 的 `team_send_and_wait` 工具结果，而宿主的上下文压缩在结果超阈值时会把整个结果换成指针（见 §6 `team_send_and_wait` 的内联预算）。因此 `content` 超 600 字符**直接拒绝发送**并给出「写入文件 + 回路径与摘要」的重写指引（`details.replyTooLong`）；提示词侧同一常量插值，成员提前知道上限。上限只约束成员→外发的一条消息，不影响成员内部工作与文件产出
 - The TL detects this via `tool_execution_end` event where `toolName === "team_send_message"`
 - TL extracts `{ from: "<sender>", to, subject, content }` from the event's result
 - TL enqueues the message into the message queue for routing
@@ -2661,6 +2664,8 @@ Pi 侧只注册一个固定的 `team({action, args})`；原团队操作在扩展
 同一序列在网关形态下 13 个请求的 tools（5 个，含 `team`，3221 字符）与 systemPrompt（3017 字符）**逐字节相同**，messages 严格追加。普通模式的静态开销也更小（直连形态要常驻 `start_team_session` 的长描述：4454 字符）；团队模式省掉 ~9k 字符的工具定义与 ~7k 字符的 snippet。验收：`src/index-session-entry.agent-session.test.ts`「keeps one prefix across an agent-initiated lifecycle」。
 
 - 用户发起的模式变化在下一轮追加 `custom_message`；同一回合内，工具引发的状态变化随工具结果保存（`createTeamGateway` 的 execute 包装：状态哈希变了就把新快照拼到结果 `content` 末尾）。扩展按会话标识和状态内容计算摘要，只在压缩后保留的上下文中查重，不用完整历史。快照被压缩掉时，手动压缩完成即补存一条；自动压缩等当前回合结算再补存，不额外启动模型回合。结算前若 Pi 已重试，`context` 只给当前请求临时补足状态。恢复已压缩的对话时，首轮也按同一规则查漏补存。已有相同快照时不追加，不改写旧消息。
+
+**工具结果的字节预算（重要）**：完整快照动辄几十 KB（实测入口快照 51 679 B：团队提示词 37.7 KB + 操作表 14 KB），而宿主的上下文压缩会把超过阈值的**工具结果**整段换成指针（本机 context-mode `REPLACE_TRIGGER_BYTES = 4096`）——直接塞进去等于什么都看不到。因此 execute 包装先算字节数：`结果文本 + 完整快照 ≤ RESULT_INLINE_BYTE_BUDGET(3600)` → 拼完整快照并记 `experimentalTeamModeHash`；否则只拼**紧凑状态行**（当前模式 + `action(参数名)` 操作表 + 「完整状态与规则：下一回合的状态通知」）并记 `teamModeCompactHash`。两个键分工：`context` 处理器用 `latestTeamModeStateHash`（含紧凑）判断「本请求已知状态」以免临时补快照（那会直接丢前缀缓存）；`before_agent_start` 只用 `latestTeamModeHash`（仅完整快照），所以下一回合仍会把完整快照作为**消息**补上（消息不受工具结果预算限制）。
 - 固定入口不是授权。调用先校验当前模式、会话来源、全局/临时自主开团设置和原工具参数，再经过原有 TL 守卫（`tool_call` 把 `team` 解析回原工具名）并调用原实现；不执行模型提供的任意工具名。常规工具不经此入口。
 - **限制**：其他扩展在外部只看到 `team`，不能按原工具名单独筛选（`getAllTools` 只对本扩展的 Proxy 暴露虚拟工具）；工具定义、模型、压缩或其他扩展主动改写前缀均可能使缓存失效；模式状态块仍占用 token，尤其是多次进出团队时。
 - **测试形态**：整套测试经 `vitest.config.ts` 的 `setupFiles`（`src/test/setup-env.ts`）固定 `TOP_NOTCH_TEAM_TEAM_GATEWAY=0`，继续覆盖受支持的直连路径；网关路径由 `team-gateway-mode.test.ts`（开关解析）、`index.test.ts`「team gateway default」（接线：默认只注册 `team`）与 `index-session-entry.agent-session.test.ts`（请求级：跨模式与自主会话生命周期 0 断裂）覆盖。

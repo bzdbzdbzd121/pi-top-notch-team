@@ -89,7 +89,9 @@ describe("index.ts default export (integration)", () => {
     pi = createMockPi();
   });
 
-  it("registers the /team command on load", async () => {
+  // Explicit timeout: the first case pays the cold import of the whole
+  // extension (~2-5s under a loaded parallel suite; the 5s default flakes).
+  it("registers the /team command on load", { timeout: 20_000 }, async () => {
     const mod = await import("../index");
     mod.default(pi);
     expect(pi.registerCommand).toHaveBeenCalledWith(
@@ -100,7 +102,7 @@ describe("index.ts default export (integration)", () => {
     );
   });
 
-  it("registers ONLY start_team_session at load (ADR-0003 exception to session-scoped registration)", async () => {
+  it("registers ONLY start_team_session at load (ADR-0003 exception to session-scoped registration)", { timeout: 20_000 }, async () => {
     const mod = await import("../index");
     mod.default(pi);
 

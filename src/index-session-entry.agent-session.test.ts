@@ -477,7 +477,7 @@ describe("session entry notice — request-level (real AgentSession)", () => {
       expect(started.isError).toBe(false);
       expect(getSessionState().origin).toBe("agent");
       expect(messageText(started)).toContain("【团队状态｜以最新通知为准】");
-      expect(messageText(started)).toContain('"action":"stop_team_session"');
+      expect(messageText(started)).toContain("- stop_team_session()");
       await unavailable("start_team_session", { task: "Must not create a nested session" });
       const stopped = await call("stop_team_session");
       expect(stopped.isError).toBe(false);
@@ -577,7 +577,11 @@ describe("session entry notice — request-level (real AgentSession)", () => {
         "用团队做这件事",
       );
       expect(started?.isError).toBe(false);
-      expect(messageText(started)).toContain("当前任务：Team Lead");
+      // 完整快照（含整段团队提示词）远超工具结果预算，工具结果只带紧凑状态行；
+      // 完整快照在下一回合以状态通知送达。
+      expect(messageText(started)).toContain("【团队状态｜以最新通知为准】");
+      expect(messageText(started)).toContain("你是 Team Lead");
+      expect(messageText(started)).toContain("- add_dynamic_member(name, label, systemPrompt, model?)");
       await harness.session.prompt("团队第二轮");
 
       // 名册变化
@@ -589,7 +593,7 @@ describe("session entry notice — request-level (real AgentSession)", () => {
       await harness.session.prompt("成员注册后的回合");
 
       // 团队名变化（设计阶段、无成员运行 → 允许）
-      await callAction("set_team_name", { name: "renamed-lifecycle-team" }, "给团队改名");
+      await callAction("set_team_name", { name: "renamed-team" }, "给团队改名");
       await harness.session.prompt("改名后的回合");
 
       // 退出
@@ -623,15 +627,21 @@ describe("session entry notice — request-level (real AgentSession)", () => {
       }
 
       // 状态确实变了（快照是追加的消息/工具结果，不是前缀改写）：进入后的
-      // 「工具结果后」请求 #2 携带 Team Lead 快照，退出后的 #11 携带普通模式快照。
-      expect(messageText(requests[2].messages.at(-1))).toContain("当前任务：Team Lead");
+      // 「工具结果后」请求 #2 携带紧凑状态行（完整快照在下一回合以消息送达），
+      // 退出后的 #11 携带普通模式状态行。
+      expect(messageText(requests[2].messages.at(-1))).toContain("你是 Team Lead");
+      expect(messageText(requests[3].messages.at(-1))).toContain("当前任务：Team Lead");
       expect(messageText(requests[requests.length - 2].messages.at(-1))).toContain("当前是普通模式");
 
-      // 每个状态快照在保留上下文里只存一份（hash 去重）。
+      // 每个状态变化各存一份完整快照消息（hash 去重：同一状态不重复追加）。
+      // 最后一份对应改名后的团队（名册与团队名都是状态的一部分）。
       const snapshotEntries = harness.sessionManager
         .buildContextEntries()
         .filter((entry: any) => entry.type === "custom_message" && entry.customType === "team-mode-snapshot");
-      expect(snapshotEntries.length).toBe(1);
+      expect(snapshotEntries.length).toBeGreaterThanOrEqual(2);
+      expect(String((snapshotEntries.at(-1) as any)?.content)).toContain("当前团队：renamed-team");
+      // 退出后回到开局那份普通模式状态（哈希一致，不重复追加），只发退场横幅。
+      expect(messageText(requests[requests.length - 1].messages.at(-1))).toContain("团队会话已结束");
     });
   });
 });

@@ -113,11 +113,14 @@ src/
 │   ├── agent-session-tools.ts ← start_team_session（加载时注册，ADR-0003 例外）+ stop_team_session（会话作用域，仅自主会话激活）；阶段② L2 execute 门控：getSettings 注入 + 首步策略检查（禁用→拒绝零副作用，决策 #42）
 │   ├── team-gateway.ts ← **默认开启的固定 `team` 入口**（决策 #54）：唯一真实注册的工具；其余团队工具在扩展内部登记为虚拟工具（Proxy），模式切换只追加状态快照消息（`TEAM_MODE_SNAPSHOT`/`team-mode-snapshot`），不改写工具定义与系统提示词；index.ts 在压缩后的可见历史中查重，缺失才补存（DESIGN.md §34.6）
 │   ├── team-gateway-mode.ts ← 网关开关解析（叶子模块，零依赖）：`isTeamGatewayEnabled(env)` 默认开启，`TOP_NOTCH_TEAM_TEAM_GATEWAY=0|false|off` 关闭，旧变量 `TOP_NOTCH_TEAM_EXPERIMENTAL_PREFIX_CACHE` 兼容（1 开 / 0 关，新变量优先）
+│   ├── team-gateway.test.ts ← 网关自身的状态快照预算契约：紧凑操作表（只给参数名）/ 放得下拼完整快照并记完整哈希 / 放不下只拼紧凑状态行并记 teamModeCompactHash（决策 #55）
+│   ├── result-budget.ts ← 工具结果内联预算叶子模块（决策 #55）：RESULT_INLINE_BYTE_BUDGET = 3600 + utf8Bytes；只约束工具结果（消息不受限），成员回复与网关快照共用
 │   ├── team-gateway-mode.test.ts ← 开关矩阵（缺省/显式关/显式开/旧变量/优先级/大小写与空白）
 │   ├── agent-session-tool-names.ts ← 工具名常量（叶子模块，防循环依赖）
 │   ├── session-tool-visibility.ts ← 会话工具可见性强制（纯函数）：9 个团队会话工具首次会话按需注册、会话期间激活，teardown 后 registry 保留、会话外从 activeTools 移除；before_agent_start 回合边界强制执行；AGENT_SESSION_TOOL_NAMES 按 origin 条件激活；阶段③ L1 策略门控：startTeamSessionVisible 统一不变式（决策 #42/D3，与会话状态无关），补回/移除只经 setActiveTools
 │   ├── shared-context-tool.ts ← write_shared_context 工具：唯一合法的共享上下文写入入口，成功后标记会话状态（start_member 门控依赖）
 │   ├── team-name-tool.ts ← set_team_name 模式工具（动态/自主会话；薄封装，事务在 rename-team.ts）；team-name-tool-names.ts ← 工具名常量（叶子模块）
+│   ├── tl-tools-reply.test.ts  ← team_send_and_wait 回复投递契约（决策 #55）：同 corrId 后续消息归入 reply 段 / 超预算裁剪 + 完整原文归档 / 归档失败不裁剪 / 多成员批量均分预算 / UTF-8 字节裁剪原语（含代理对）
 │   └── tl-tools-add-dynamic.test.ts  ← add_dynamic_member tool tests
 ├── team/
 │   ├── definition.ts ← TeamDefinition / TeamMember types
@@ -152,8 +155,8 @@ src/
 │   ├── task-dispatch-protocol.test.ts ← 协议语义与 dynamic/agent 两阶段注入测试
 │   ├── workflow-prompt.ts ← 预定义团队的工作流提示词构建（纯函数）：激活横幅 + 操作型执行协议，替代旧内联描述性注入
 │   ├── workflow-prompt.test.ts ← 工作流提示词测试
-│   ├── member-collab-rules.ts ← 成员协作规则/工具面两态（决策 #41）：buildMemberCollabRules 规则行 + 工具描述/to 描述/拒绝文案四纯函数，单一事实来源防漂移；两态共用任务边界与报告路径约束（决策 #43，golden 锁）
-│   ├── member-collab-rules.test.ts ← 两态矩阵 + 协作规则逐行对照 + 任务边界/扩围/停止语义
+│   ├── member-collab-rules.ts ← 成员协作规则/工具面两态（决策 #41）：buildMemberCollabRules 规则行 + 工具描述/to 描述/拒绝文案四纯函数，单一事实来源防漂移；两态共用任务边界与报告路径约束（决策 #43，golden 锁）；**MEMBER_REPLY_MAX_CHARS = 600 回复长度硬上限 + buildReplyTooLongText（决策 #55，TL 工具结果预算）**
+│   ├── member-collab-rules.test.ts ← 两态矩阵 + 协作规则逐行对照 + 任务边界/扩围/停止语义 + 长度上限行（同一常量插值）
 │   ├── orchestration-playbook.md  ← TL 编排方法论：需求对齐(grilling)/任务拆分/质量加固模式库/确认门，注入设计阶段提示词
 │   ├── agent-initiated-mode.test.ts ← agent 自主会话提示词测试；含回归锁「旁路来源不含运行时检测/持续拦截/超过 N 次」（防止误注入第一动作协议）
 │   └── dynamic-mode.test.ts  ← 动态模式提示词测试（含两阶段 × 开关两态的节奏/威慑断言）
@@ -577,8 +580,17 @@ src/
     - **实测（为什么值得改默认）**：同一条序列直连形态断 **6 次前缀**，网关形态 **0 次**。6 次断裂点：进入时 tools 5→17（+12 个团队工具、+7.3k 字符 snippet/guidelines）、下一回合系统提示词 +团队块、注册成员改名册、改名改团队名、退出时工具面缩回、下一回合系统提示词还原（总长 3906→13369→3906 字符）。网关形态同一序列 13 个请求的 tools（5 个，含 `team`，3221 字符）与 systemPrompt（3017 字符）逐字节一致，messages 严格追加。普通模式静态开销也更小（直连要常驻 `start_team_session` 的长描述：4454 字符）。
     - **不变量**：网关不改变授权——固定入口不是许可，`resolve()` 每次调用重新校验当前模式/会话来源/`allowAgentInitiatedSessions`/原工具 `prepareArguments` 与参数 schema，再经 `tool_call` 守卫把 `team` 解析回原工具名走原有白名单与控制面；不执行模型提供的任意工具名。会话工具可见性（决策 #21）、L1/L2 策略门控（决策 #42）与退场横幅的痕迹判定（决策 #24）均按 `team`/`team-mode-snapshot` 适配（`TEAM_TRACE_TOOL_NAMES`、`historyHasTeamTraces`）。
     - **测试形态**：`vitest.config.ts` 的 `setupFiles`（`src/test/setup-env.ts`）把 `TOP_NOTCH_TEAM_TEAM_GATEWAY` 固定为 `0`——既有 3100+ 用例继续覆盖受支持的直连路径；网关默认由 `team-gateway-mode.test.ts`（开关矩阵）、`index.test.ts`「team gateway default」（默认只注册 `team`；`=0` 时只注册 `start_team_session`）与 `index-session-entry.agent-session.test.ts`「keeps one prefix across an agent-initiated lifecycle」（请求级：0 断裂 + 严格追加 + 快照单份）覆盖。
+    - **工具结果预算（决策 #55 补）：快照追加的降级**：完整快照动辄几十 KB（实测入口快照 51 679 B：团队提示词 37.7 KB + 操作表 14 KB），而宿主的上下文压缩会把超过阈值的**工具结果**整段换成指针（本机 context-mode `REPLACE_TRIGGER_BYTES = 4096`）。因此 execute 包装先算字节：放得下 → 拼完整快照 + 记 `experimentalTeamModeHash`；放不下 → 只拼**紧凑状态行**（当前模式 + `action(参数名)` 表 + "完整状态与规则：下一回合的状态通知"）+ 记 `teamModeCompactHash`。`context` 处理器用 `latestTeamModeStateHash`（含紧凑）避免本回合内临时补快照（那会直接丢前缀缓存）；`before_agent_start` 只用 `latestTeamModeHash`（仅完整快照），所以下一回合仍会补上完整快照消息。代价：超大快照下当前回合只拿得到操作名与参数名，完整规则延后一回合。
     - **已知代价**：第三方扩展/白名单只能看到 `team`，不能按原工具名单独筛选；模型必须用 `team({"action":...,"args":{...}})` 间接调用（action 与参数定义由最新快照列出）；快照消息占用 token（每次状态变化追加一条，按 hash 去重，不进系统提示词）；不承诺所有提供商的缓存命中。
     - **明确不做**：不把 team 入口拆成多个固定工具（工具列表大小就等于旧形态的部分开销）；不为手动/自主会话分别配置（工具面必须全进程一致，否则进团队仍会断）；不改 `TEAM_ROLE` 早退（成员进程零影响）。
+
+55. **成员回复能被 TL 直接看到（corrId 后继消息 + 结果字节预算 + 成员回复硬上限）** — 用户现场：“成员回复 tl 消息调用 team_send_message，但 TL 的 team_send_and_wait 好像没收到回复”。用真实会话日志核对后确认，回复**确实进了**工具结果，被两件事挡住：（a）宿主的上下文压缩把过大的工具结果整段替换——本机 context-mode 的 `REPLACE_TRIGGER_BYTES = 4096`（扫描最近 80 个会话：直连 295/629、网关 26/51 的结果被替换成「片段 + ctx_search 指针」，TL 看不到正文，多的需再调 ctx_search）；（b）`response-waiter` 「第一条匹配即消费」，成员先发的 151 字「确认收到」抢走了 corrId 槽位，真正的 2206 字结果成了 `[from message]`（该会话 TL 的下一步思考就是「The reply is truncated/empty」）。与网关无关（直连形态同样存在）。
+    - **corrId 后继消息归入回复**：门控打开后，等待期缓冲里 `correlationId` 命中本次任一任务 corr 的消息按到达顺序渲染为 `[<from> reply]` 段（同一次派发的多次回报都是对这次任务的回答，不丢 A/B 段）；其余才是 `[<from> message]`，`details.bufferedMessages` 也只数后者。
+    - **内联预算 + 归档**：`RESULT_INLINE_BYTE_BUDGET = 3600`（UTF-8 字节，留 ~500 B 余量）；超出时把**完整结果原文**写入 `<会话目录>/replies/replies-<时间戳>-<随机>.md`，内联每段按字节裁剪为「头 60% + 尾 40%」（`clipTextToBytes`/`truncateReplyPart`，不切码点/代理对，标记预留按 8 位数字上界），并附路径 + `read` 指引；`details.replyArchive`/`details.replyTruncated` 给结构化事实。**归档失败 → 不裁剪**（绝不静默丢内容）；未超预算 → 零文件、逐字节不变。归档目录与成员会话同级（`hasSessionFiles` 只扫 `.jsonl`、`/team clean` 只扫 `.member-resets`，均不受影响）。
+    - **成员回复硬上限 `MEMBER_REPLY_MAX_CHARS = 600`**（提示词与拒绝同源插值）：`team_send_message` 超限**直接拒绝发送**并给出「写文件 + 回路径/摘要」的重写指引（`details.replyTooLong`，文案含「不要重发原文」抑制死循环）；TL 派发协议同步要求成员回复克制。依据：成员动辄回 2 KB+，3 个成员必然超 4 KB，从源头降维。
+    - **同一条预算也约束网关的状态快照追加（决策 #54 补）**：完整快照实测 51 679 B，塞进工具结果必被宿主整段替换。放得下就拼完整快照（记完整哈希），放不下只拼紧凑状态行（当前模式 + `action(参数名)` 表）并记 `teamModeCompactHash`——`context` 处理器认它（本回合不再临时补快照，否则丢前缀缓存），`before_agent_start` 不认它（下一回合仍补完整快照消息）。
+    - **已知限制**：预算按字节计，不感知具体宿主的压缩阈值（换宿主可能偏保守）；裁剪后的信息量取决于模型怎么写（头尾策略对「结论在中间」的长文有损）；成员被拒后需一轮重写（拒绝文案已给足重写方式）；归档文件随会话目录保留，目前无自动清理（与成员会话同生命周期）。
+    - **测试**：`tl-tools-reply.test.ts`（corr 归类 + 多段不丢 + 预算/归档/失败不裁剪/小结果零变化 + 裁剪原语）、`member.test.ts`（超限拒绝/恰在上限放行）、`member-collab-rules.test.ts`（长度规则行逐字 + 同一常量）；既有 S3 旁路消息用例继续锁 `[from message]` 语义（无 corr 的缓冲不受影响）。
 
 ## Dependency Injection Pattern
 

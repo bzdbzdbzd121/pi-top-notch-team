@@ -61,7 +61,7 @@ import { buildWorkflowPrompt, WORKFLOW_ACTIVATION_BANNER } from "./src/prompts/w
 import { createTlReadGuard, createDesignReadGuard } from "./src/session/tl-read-guard";
 import { enforceSessionToolVisibility, SESSION_TOOL_NAMES } from "./src/session/session-tool-visibility";
 import {
-  buildTeamModeSnapshot, createTeamGateway, latestTeamModeHash,
+  buildTeamModeSnapshot, createTeamGateway, latestTeamModeHash, latestTeamModeStateHash,
   TEAM_GATEWAY, TEAM_MODE_SNAPSHOT, teamModeMessage,
 } from "./src/tools/team-gateway";
 import { isTeamGatewayEnabled } from "./src/tools/team-gateway-mode";
@@ -342,6 +342,23 @@ export default function (pi: ExtensionAPI) {
   function buildGatewaySnapshot(modePrompt = buildModePrompt()) {
     const session = getSessionState();
     const actions = gateway?.describeActions();
+    // 紧凑形式：只带当前模式与操作名/参数名。工具结果放不下完整快照时用它
+    // （完整快照几十 KB，宿主的上下文压缩会整段替换成指针）。
+    const compactActions = gateway?.describeActionsCompact();
+    const team = session.teamDefinition;
+    const modeLine = session.active
+      ? `当前：团队会话「${team?.name ?? "unknown"}」` +
+        (teamCtx.isDynamicSession ? `（${teamCtx.dynamicPhase === "design" ? "设计" : "执行"}阶段）` : "") +
+        "，你是 Team Lead。"
+      : "当前是普通模式，不是 Team Lead。";
+    const compact = [
+      "【团队状态｜以最新通知为准】由团队扩展提供，不是用户消息。",
+      modeLine,
+      compactActions
+        ? "可用操作（team({action, args})，括号内为参数名）：\n" + compactActions
+        : "当前没有可执行的 team 操作。",
+      "完整状态与规则：下一回合的状态通知（本回合可用 ctx_search 取回本次完整快照）。",
+    ].join("\n\n");
     return buildTeamModeSnapshot(
       session.active ? session.sessionId : null,
       [
@@ -350,6 +367,7 @@ export default function (pi: ExtensionAPI) {
         "下文出现的团队工具名是操作名，必须通过 team({action, args}) 调用。普通工具不变。",
         actions ? "### 当前可用的 team 操作\n" + actions : "当前没有可执行的 team 操作。",
       ].join("\n\n"),
+      compact,
     );
   }
 
@@ -1622,7 +1640,9 @@ ${TASK_DISPATCH_PROTOCOL_PROMPT}
     });
     pi.on("context", (event) => {
       const snapshot = buildGatewaySnapshot();
-      if (latestTeamModeHash(event.messages) === snapshot.hash) return;
+      // 完整快照或紧凑状态行都算「本请求已知当前状态」（紧凑行只是降级形态，
+      // 完整快照会在下一回合由 before_agent_start 以消息补上）。
+      if (latestTeamModeStateHash(event.messages) === snapshot.hash) return;
       // Recovery can issue another request before settlement; it still needs
       // current state. Only this request's view is modified, not stored history.
       return { messages: [...event.messages, { role: "custom", timestamp: Date.now(), ...teamModeMessage(snapshot) }] };

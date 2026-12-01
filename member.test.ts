@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { MEMBER_REPLY_MAX_CHARS, buildReplyTooLongText } from "./src/prompts/member-collab-rules";
 
 const ORIGINAL_ENV = { ...process.env };
 
@@ -201,6 +202,45 @@ describe("member.ts — team member extension", () => {
       expect(result.content[0].text).toContain("消息已发送");
     });
 
+    // 长度硬上限（用户裁决）：回复会被内联进 TL 的 team_send_and_wait 工具结果，
+    // 超过宿主上下文压缩的阈值就会被整体换成指针、TL 看不到正文。
+    it("rejects a reply over the hard cap with a rewrite instruction", async () => {
+      process.env.TEAM_ROLE = "worker";
+      process.env.TEAM_NAME = "test-team";
+      process.env.TEAM_MEMBERS = JSON.stringify(["analyzer", "worker"]);
+
+      const api = createMockApi();
+      const mod = await import("./member");
+      mod.default(api);
+
+      const toolDef = (api.registerTool as ReturnType<typeof vi.fn>).mock.calls[0][0];
+      const tooLong = "报".repeat(MEMBER_REPLY_MAX_CHARS + 1);
+      const result = await toolDef.execute("call-cap-1", { to: "tl", content: tooLong });
+
+      expect(result.details.replyTooLong).toBe(true);
+      expect(result.details.teamMessage).toBeUndefined();
+      expect(result.content[0].text).toBe(buildReplyTooLongText(tooLong.length));
+      expect(result.content[0].text).toContain("写入文件");
+      expect(result.content[0].text).toContain("不要重发原文");
+    });
+
+    it("accepts a reply exactly at the cap", async () => {
+      process.env.TEAM_ROLE = "worker";
+      process.env.TEAM_NAME = "test-team";
+      process.env.TEAM_MEMBERS = JSON.stringify(["analyzer", "worker"]);
+
+      const api = createMockApi();
+      const mod = await import("./member");
+      mod.default(api);
+
+      const toolDef = (api.registerTool as ReturnType<typeof vi.fn>).mock.calls[0][0];
+      const atCap = "报".repeat(MEMBER_REPLY_MAX_CHARS);
+      const result = await toolDef.execute("call-cap-2", { to: "tl", content: atCap });
+
+      expect(result.details.teamMessage).toBeDefined();
+      expect(result.details.teamMessage.content).toBe(atCap);
+    });
+
     it("should return error for invalid target", async () => {
       process.env.TEAM_ROLE = "worker";
       process.env.TEAM_NAME = "test-team";
@@ -367,6 +407,11 @@ describe("member.ts — team member extension", () => {
    * allowed 态 golden：保留原互发模板，显式纳入决策 #43 的报告路径约束与任务边界。
    * 缺省、显式 allowed、无职责/名单的拼装必须与此独立 fixture 逐字一致。
    */
+  // 长度规则行（与 member-collab-rules 同源：只插值常量，文案逐字复制）
+  function lengthRuleLine(): string {
+    return `- **回复长度上限 ${MEMBER_REPLY_MAX_CHARS} 字符**（硬上限，超限的 \`team_send_message\` 会被拒绝）：只回结论、产出文件路径、未决项；详细内容先写入文件再回路径。中间进展也同样简短。`;
+  }
+
   function legacyExtraPrompt(
     teamName: string,
     roleLabel: string,
@@ -388,6 +433,7 @@ ${memberList ? `团队其他成员：${memberList}\n` : ""}
 - **‼️ 强制规则：每次任务完成后必须且只能使用 \`team_send_message(to="tl", content="...")\` 向 TL 报告处理结果。** 在最终回复之前，可以通过 \`team_send_message\` 发送中间进展、问题或请求帮助。但任务最终完成后，**必须发送一条最终回复给 TL**，包含任务结果、产出文件路径或遇到的问题。
 - ⚠️ **不要忽略这条规则**——如果任务完成而不回复 TL，TL 将无法知晓你的工作进展，整个流程会阻塞。
 - **输出报告、方案、设计文档时**，仅在 TL 明确允许的报告路径写入文件，然后向 TL 告知路径；只读任务未授权报告路径时，直接回复摘要，不自行写文件。不要将大量内容直接嵌入消息通道。
+${lengthRuleLine()}
 - 如果收到的消息中包含 \`<corr:...>\` 标签，在回复 Team Lead 时请将完整的标签一并附上
 - 如果 Team Lead 通知 Shared Context 已更新，请仔细阅读
 - 发现问题可以先通过消息通道与相关成员讨论
