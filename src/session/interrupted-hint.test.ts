@@ -167,6 +167,27 @@ describe("resolvePointerManifest", () => {
     }
   });
 
+  it("skipping the already-read directory does not consume the 32-directory quota", () => {
+    // 指针团队名排在最前：它被直读读过，跳过它**不能**缩小回退窗口
+    const others = Array.from({ length: MAX_FALLBACK_DIRS + 5 }, (_, i) => `dir-${String(i).padStart(3, "0")}`);
+    const readManifest = vi.fn((_path: string) => null);
+
+    expect(
+      resolvePointerManifest({
+        rootDir,
+        pointer: { teamName: "old-name", sessionId: "sid", source: "link" },
+        readManifest,
+        listTeamDirs: () => ["old-name", ...others],
+      })
+    ).toBeNull();
+
+    // 1 次直读 + 恰好 32 次回退读（跳过 old-name 不占配额）
+    expect(readManifest.mock.calls.length).toBe(1 + MAX_FALLBACK_DIRS);
+    const readPaths = readManifest.mock.calls.map(([path]) => path as string);
+    expect(readPaths.some((path) => path.includes(`/${others[MAX_FALLBACK_DIRS - 1]}/`))).toBe(true);
+    expect(readPaths.some((path) => path.includes(`/${others[MAX_FALLBACK_DIRS]}/`))).toBe(false);
+  });
+
   it("the fallback stops at the first hit inside the window", () => {
     const hit = manifest();
     const listTeamDirs = vi.fn(() => ["a-dir", "b-dir", "c-dir"]);
@@ -301,6 +322,15 @@ describe("buildHintEntry / buildFooterText", () => {
     );
     // 非法时间排在最后，不让 NaN 参进比较
     expect(data.sessions.map((x) => x.sessionId)).toEqual(["s-new", "s-old", "s-nan"]);
+    // 两个都非法时比较器显式返回 0（顺序稳定，不随机化）
+    const bothBad = buildHintEntry(
+      [
+        candidate({ sessionId: "s-bad-1", lastActiveAt: Number.NaN }),
+        candidate({ sessionId: "s-bad-2", lastActiveAt: Number.POSITIVE_INFINITY }),
+      ],
+      NOW
+    );
+    expect(bothBad.data.sessions.map((x) => x.sessionId)).toEqual(["s-bad-1", "s-bad-2"]);
     expect(text).not.toContain("NaN");
     expect(text).toContain("最后活跃：未知");
   });

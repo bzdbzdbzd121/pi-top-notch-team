@@ -182,8 +182,12 @@ export function formatTimestamp(ms: number): string {
 
 /** 最近的在前；非有限时间当「无活跃时间」排到最后（不进比较，避免 NaN 传染顺序）。 */
 function byRecencyDesc(a: HintCandidate, b: HintCandidate): number {
-  const left = Number.isFinite(a.lastActiveAt) ? a.lastActiveAt : Number.NEGATIVE_INFINITY;
-  const right = Number.isFinite(b.lastActiveAt) ? b.lastActiveAt : Number.NEGATIVE_INFINITY;
+  const leftFinite = Number.isFinite(a.lastActiveAt);
+  const rightFinite = Number.isFinite(b.lastActiveAt);
+  // 两个都非法：显式 0。-Inf − (-Inf) = NaN 会让 sort 的比较结果不可用（顺序随机化）。
+  if (!leftFinite && !rightFinite) return 0;
+  const left = leftFinite ? a.lastActiveAt : Number.NEGATIVE_INFINITY;
+  const right = rightFinite ? b.lastActiveAt : Number.NEGATIVE_INFINITY;
   return right - left;
 }
 
@@ -416,6 +420,11 @@ export interface ShowHintDeps extends DetectHintDeps {
   contextEntries: readonly unknown[];
   setFooter: (text: string | undefined) => void;
   appendEntry: (customType: string, data: unknown) => void;
+  /**
+   * 检测结果的旁路消费者（阶段 4 用它置一次性模型提示标记）。**每次检测都会调用**
+   * （含空数组），这样调用方只需在一处同步「有没有候选」这一事实。
+   */
+  onDetected?: (candidates: readonly HintCandidate[], detectedAt: number) => void;
 }
 
 export interface ShowHintResult {
@@ -436,6 +445,7 @@ export function maybeShowInterruptedHint(deps: ShowHintDeps): ShowHintResult {
   if (deps.sessionActive) return nothing;
 
   const detection = detectInterruptedHints(deps);
+  deps.onDetected?.(detection.candidates, deps.now);
   if (detection.candidates.length === 0) {
     deps.setFooter(undefined); // 清掉上一会话残留的底栏
     return nothing;

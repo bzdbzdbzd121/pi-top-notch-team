@@ -69,8 +69,10 @@ import {
   maybeShowInterruptedHint,
   listTeamDirsUnderSessions,
   isPidAlive,
+  type HintCandidate,
 } from "./src/session/interrupted-hint";
 import { renderInterruptedHint } from "./src/ui/interrupted-hint-entry";
+import { buildInterruptedNotice, TEAM_INTERRUPTED_NOTICE_CUSTOM_TYPE } from "./src/prompts/interrupted-notice";
 import {
   buildTeamModeSnapshot, createTeamGateway, latestTeamModeHash, latestTeamModeStateHash,
   TEAM_GATEWAY, TEAM_MODE_SNAPSHOT, teamModeMessage,
@@ -647,6 +649,17 @@ export default function (pi: ExtensionAPI) {
   // ── TL current model tracking (for /team setting "follow" mode) ──────
   // Updated on session_start and model_select so buildMemberConfig can pass
   // the TL's current model to members spawned in "follow" mode.
+  // 中断团队会话提示（阶段 4）的展示数据：检测结果由 session_start 写入，供下一次
+  // before_agent_start 生成一次性模型提示。与 teamCtx.interruptedNoticePending 同步
+  // 置位/清除（标记是状态，这里是文案素材）。
+  let interruptedHintCandidates: readonly HintCandidate[] = [];
+  let interruptedHintDetectedAt = 0;
+  const clearInterruptedNotice = () => {
+    teamCtx.interruptedNoticePending = false;
+    interruptedHintCandidates = [];
+    interruptedHintDetectedAt = 0;
+  };
+
   let tlCurrentModel: string | undefined;
 
   // ── TL thinking level tracking (for /team setting "follow" mode) ──────
@@ -1086,6 +1099,8 @@ export default function (pi: ExtensionAPI) {
     // 中断团队会话提示：无团队会话时底栏也可能存在（正是「未恢复」场景），
     // 所以清理必须无条件执行、不得包进下方 if (_session.active) 团队会话条件内。
     sessionUiRef?.setStatus(TEAM_RESUME_HINT_STATUS_KEY, undefined);
+    // 模型侧一次性提示同样失效（进程退出后由下次启动重新检测）
+    clearInterruptedNotice();
 
     // Per-session settings (临时设置) 补充失效通道：无条件清内存（不清快照，快照
     // 保留供 /team resume）。必须无条件执行——不得包进下方 if (_session.active)
@@ -1203,6 +1218,12 @@ export default function (pi: ExtensionAPI) {
         now: Date.now(),
         setFooter: (text) => ctx.ui.setStatus(TEAM_RESUME_HINT_STATUS_KEY, text),
         appendEntry: (customType, data) => pi.appendEntry(customType, data),
+        // 阶段 4：同一份检测结果顺带武装/清除模型侧一次性提示
+        onDetected: (candidates, detectedAt) => {
+          teamCtx.interruptedNoticePending = candidates.length > 0;
+          interruptedHintCandidates = candidates;
+          interruptedHintDetectedAt = detectedAt;
+        },
       });
     } catch {
       // fail-open：提示是辅助信息，绝不能阻断启动
@@ -1322,6 +1343,7 @@ export default function (pi: ExtensionAPI) {
     // 中断团队会话提示底栏清掉：团队会话已开会/恢复，提示自然失效。
     // 必须在钩子开头（任何早退分支之前）：resume 路径也要清。
     ui.setStatus(TEAM_RESUME_HINT_STATUS_KEY, undefined);
+    clearInterruptedNotice();
 
     // Per-session settings (临时设置) 写盘钩子（阶段 3）：团队会话活跃期间 overlay 变更
     // 即时写快照到当前会话目录（resume 恢复通道）。覆盖 /team start、/team dynamic、
@@ -1424,6 +1446,7 @@ export default function (pi: ExtensionAPI) {
     sessionUiRef?.setStatus("team-inspector-hint", undefined);
     // Clear the interrupted-team-session hint (team session is no longer pending)
     sessionUiRef?.setStatus(TEAM_RESUME_HINT_STATUS_KEY, undefined);
+    clearInterruptedNotice();
 
     // Restore default editor border
     if (teamModeEditorInstance) {
@@ -1825,6 +1848,52 @@ ${TASK_DISPATCH_PROTOCOL_PROMPT}
       teamCtx.sessionEndedNotice = false;
     }
 
+    if (sessionEndedBanner) {
+      // 前一条命中就清掉后一条的标记：退出横幅与「团队会话未恢复」在语义上互斥，
+      // 两句状态声明同时进上下文只会让模型自相矛盾。resumeBanner / entryNotice 都
+      // 要求 session.active，此处一并清掉以防后续回合翻身。
+      clearInterruptedNotice();
+      teamCtx.resumedFrom = null;
+      teamCtx.entryNoticeTurnsRemaining = 0;
+    }
+
+    // ── One-shot "interrupted team session" notice (resume-hint stage 4) ──
+    // Armed by session_start detection (src/session/interrupted-hint.ts). Without
+    // it the TL keeps acting as Team Lead in a session whose team session is NOT
+    // running: the team prompt block is not injected (session inactive), and the
+    // exit banner only fires for a teardown in THIS process (a restart loses it).
+    //
+    // Three conditions, all required: the flag is still armed, the team session is
+    // really inactive right now, and the conversation actually contains team
+    // traces (so /resume into a plain conversation stays silent). Injected at most
+    // once, at a user turn boundary — never a turn of its own.
+    let interruptedBanner = "";
+    if (!session.active && teamCtx.interruptedNoticePending) {
+      teamCtx.interruptedNoticePending = false;
+      if (interruptedHintCandidates.length > 0 && historyHasTeamTraces(_ctx)) {
+        try {
+          interruptedBanner = buildInterruptedNotice({
+            sessions: interruptedHintCandidates,
+            detectedAt: interruptedHintDetectedAt,
+          }).content;
+        } catch (err) {
+          // 构建失败 = 本次不注入；绝不能拖垮这一回合的提示词组装
+          console.warn("[top-notch-team] failed to build interrupted-session notice", err);
+        }
+      }
+      interruptedHintCandidates = [];
+      interruptedHintDetectedAt = 0;
+    } else if (session.active) {
+      // 团队会话已开会/恢复 → 标记与素材一起清掉（用户先 /team resume 的场景）
+      clearInterruptedNotice();
+    }
+
+    if (interruptedBanner) {
+      // 与 resumeBanner / entryNotice 互斥（两者都要求 session.active）
+      teamCtx.resumedFrom = null;
+      teamCtx.entryNoticeTurnsRemaining = 0;
+    }
+
     // ── One-shot /team resume banner ──
     // Set by the resume handler right after rehydration; consumed exactly once
     // so the TL knows the session was restored from disk and in-flight work
@@ -1905,9 +1974,11 @@ ${TASK_DISPATCH_PROTOCOL_PROMPT}
     // system prefix. Preserve the per-mode prompt and the previous messages.
     const transitionNotice = sessionEndedBanner
       ? { customType: SESSION_EXIT_NOTICE_CUSTOM_TYPE, content: sessionEndedBanner, display: false }
-      : resumeBanner
-        ? { customType: SESSION_RESUME_NOTICE_CUSTOM_TYPE, content: resumeBanner, display: false }
-        : entryNotice;
+      : interruptedBanner
+        ? { customType: TEAM_INTERRUPTED_NOTICE_CUSTOM_TYPE, content: interruptedBanner, display: false }
+        : resumeBanner
+          ? { customType: SESSION_RESUME_NOTICE_CUSTOM_TYPE, content: resumeBanner, display: false }
+          : entryNotice;
     if (gateway) {
       const snapshot = buildGatewaySnapshot(extraPrompt);
       // The full branch retains compacted-away messages. Deduplicate against

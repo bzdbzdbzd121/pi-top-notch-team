@@ -14,6 +14,8 @@ import { createMockContext } from "./test/fixtures/mock-extension-api";
 import { endSession } from "./session/state";
 import { TEAM_RESUME_HINT_CUSTOM_TYPE, TEAM_RESUME_HINT_STATUS_KEY } from "./session/interrupted-hint";
 import { TEAM_SESSION_LINK_CUSTOM_TYPE } from "./session/team-link";
+import { INTERRUPTED_NOTICE_ANCHOR } from "./prompts/interrupted-notice";
+import { SESSION_ENTRY_NOTICE_CUSTOM_TYPE } from "./prompts/session-transition-notice";
 
 /**
  * 恢复提示的请求级断言（阶段 3 验收 11）。
@@ -81,7 +83,7 @@ interface Harness {
   dispose: () => void;
 }
 
-async function createHarness(options: { withPointer: boolean }): Promise<Harness> {
+async function createHarness(options: { withPointer: boolean; withTrace?: boolean }): Promise<Harness> {
   const rootDir = process.env.TOP_NOTCH_TEAM_ROOT!;
   const agentDir = mkdtempSync(join(tmpdir(), "pi-hint-request-"));
   const sessionManager = SessionManager.inMemory(process.cwd());
@@ -96,6 +98,17 @@ async function createHarness(options: { withPointer: boolean }): Promise<Harness
       sessionId: TEAM_SESSION_ID,
       at: Date.now(),
     });
+  }
+
+  // 团队痕迹：这个 pi 会话里进过团队（进场通知就是 custom_message trace）。
+  // 阶段 4 的模型侧提示只在「确有团队痕迹」时注入。
+  if (options.withTrace) {
+    sessionManager.appendCustomMessageEntry(
+      SESSION_ENTRY_NOTICE_CUSTOM_TYPE,
+      "【系统通知｜团队会话状态】…",
+      false,
+      { kind: "session-entry", teamName: TEAM, sessionId: TEAM_SESSION_ID, variant: "dispatch" }
+    );
   }
 
   // 清单：active + 所有权 = 当前 pi 会话（可恢复）
@@ -194,6 +207,28 @@ async function createHarness(options: { withPointer: boolean }): Promise<Harness
   };
 }
 
+/** 出站请求里带中断提示锚点的 user-role 段数。 */
+function countInterruptedNotices(messages: any[]): number {
+  return messages.filter((m: any) => {
+    const text = typeof m?.content === "string"
+      ? m.content
+      : Array.isArray(m?.content)
+        ? m.content.map((p: any) => (p?.type === "text" ? String(p.text ?? "") : "")).join("")
+        : "";
+    return m?.role === "user" && text.startsWith(INTERRUPTED_NOTICE_ANCHOR) && text.includes("没有在运行");
+  }).length;
+}
+
+function textOf(messages: any[]): string {
+  return messages
+    .map((m: any) => (typeof m?.content === "string"
+      ? m.content
+      : Array.isArray(m?.content)
+        ? m.content.map((p: any) => (p?.type === "text" ? String(p.text ?? "") : "")).join("")
+        : ""))
+    .join("\n");
+}
+
 describe("中断团队会话提示 — 请求级（真实 AgentSession）", () => {
   let rootDir: string;
   let harness: Harness;
@@ -242,6 +277,26 @@ describe("中断团队会话提示 — 请求级（真实 AgentSession）", () =
     expect(outbound).not.toContain(`/team resume ${TEAM_SESSION_ID} --all`);
     expect(outbound).not.toContain(TEAM_RESUME_HINT_CUSTOM_TYPE);
     expect(outbound).toContain("接着干");
+  });
+
+  it("阶段 4：第一回合恰好注入一次模型侧提示，第二回合不再出现（注入前 0 次模型请求）", { timeout: 20_000 }, async () => {
+    harness = await createHarness({ withPointer: true, withTrace: true });
+
+    // ⑤ 启动到注入之间零模型请求：提示只在用户回合边界搭车
+    expect(harness.streamCalls()).toBe(0);
+
+    await harness.session.prompt("这个会话的团队还在跑吗？");
+    const first = harness.requests[0];
+    expect(countInterruptedNotices(first)).toBe(1);
+    expect(textOf(first)).toContain(`/team resume ${TEAM_SESSION_ID} --all`);
+    expect(textOf(first)).toContain("没有在运行");
+    expect(textOf(first)).toContain("不可用");
+
+    await harness.session.prompt("那先说说明天做什么");
+    // 第二回合的请求里仍带着第一回合那条历史（它是 user 角色），但**没有新增**：
+    // 计数保持 1，而不是 2。
+    expect(countInterruptedNotices(harness.requests[1])).toBe(1);
+    expect(harness.streamCalls()).toBe(2);
   });
 
   it("a session without a pointer neither prompts nor reads manifests", { timeout: 20_000 }, async () => {
