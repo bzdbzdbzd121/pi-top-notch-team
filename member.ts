@@ -88,10 +88,12 @@ export default function (pi: ExtensionAPI) {
         };
       }
 
-      // 长度硬上限：回复会被内联进 TL 的 team_send_and_wait 工具结果，超过
-      // 宿主上下文压缩的阈值（本机 4096 B）就会被整体换成指针、TL 看不到正文。
+      // 长度硬上限（只约束回复 TL）：回复会被内联进 TL 的 team_send_and_wait
+      // 工具结果，超过宿主上下文压缩的阈值（本机 4096 B）就会被整体换成指针、
+      // TL 看不到正文。限制只作用于 TL 方向：成员互发不影响 TL 工具结果大小，
+      // 不应为本次目标改变互发行为。
       // 超限不发送 + 一次性告知「落盘 + 回摘要」的重写方式（防原样重发）。
-      if (content.length > MEMBER_REPLY_MAX_CHARS) {
+      if (to === "tl" && content.length > MEMBER_REPLY_MAX_CHARS) {
         return {
           content: [
             {

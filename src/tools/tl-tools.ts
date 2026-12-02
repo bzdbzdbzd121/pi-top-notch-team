@@ -2,6 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { ProcessManager } from "../process/manager";
 import type { MemberProcessHandle, MemberProcessConfig } from "../process/member-process";
 import type { ResponseWaiter, WaitResult } from "../channel/response-waiter";
+import { extractCorrelationId } from "../channel/response-waiter";
 import type { MessageQueue } from "../channel/message-queue";
 import type { TeamMessage } from "../channel/types";
 import type { AutoCompactRuntime } from "../channel/auto-compact";
@@ -1442,7 +1443,8 @@ function clipTailToBytes(text: string, maxBytes: number): { text: string; omitte
 
 /**
  * 把一段回复压进字节预算：保留开头（结论/产出路径）与结尾（结论/清单），
- * 中间省略并标注字符数。超预算时头占 60%、尾占 40%。
+ * 中间省略并标注字符数。超预算时头占 60%、尾占 40%。预算小到连标记都
+ * 放不下时直接硬切——**本函数保证输出不超预算**（多段均分依赖这一点）。
  */
 export function truncateReplyPart(part: string, budgetBytes: number): string {
   const total = utf8Bytes(part);
@@ -1453,7 +1455,10 @@ export function truncateReplyPart(part: string, budgetBytes: number): string {
   const head = clipTextToBytes(part, Math.floor(usable * 0.6));
   const tail = clipTailToBytes(part, usable - Math.floor(usable * 0.6));
   const omitted = head.omittedChars + tail.omittedChars;
-  return `${head.text}\n…（省略 ${omitted} 字符，完整内容见归档文件）…\n${tail.text}`;
+  const composed = `${head.text}\n…（省略 ${omitted} 字符，完整内容见归档文件）…\n${tail.text}`;
+  if (utf8Bytes(composed) <= budgetBytes) return composed;
+  // 预算比标记还小：硬切保住不越界（总长上限优先于可读性）。
+  return clipTextToBytes(composed, Math.max(0, budgetBytes)).text;
 }
 
 /**
@@ -1568,7 +1573,10 @@ async function waitWithAllIdleCheck(
   const replyContinuations = new Map<string, string[]>();
   const sideMessages: TeamMessage[] = [];
   for (const m of buffered) {
-    const task = m.correlationId ? corrToTask.get(m.correlationId) : undefined;
+    // 字段缺失时从正文标签兑底：网关/早期路径可能只把 <corr:…> 留在 content
+    // 里（sendToTl 现在会写回字段，这里是防御层）。
+    const corr = m.correlationId ?? extractCorrelationId(m.content) ?? undefined;
+    const task = corr ? corrToTask.get(corr) : undefined;
     if (task && results.get(task.to)?.status === "response") {
       const list = replyContinuations.get(task.to) ?? [];
       list.push(m.content);
@@ -1609,22 +1617,46 @@ async function waitWithAllIdleCheck(
   text += timeoutNote;
   let replyArchive: string | undefined;
   let replyTruncated = false;
-  // 预算：回复正文内联，完整内容归档。超过预算就被宿主的上下文压缩整体替换掉，
-  // 所以这里主动压到预算内（多段按段均分，每段头 60% / 尾 40%）。诊断行不可裁，
-  // 计入固定开销。
+  let nextStepsTruncated = false;
+  let replyArchiveFailed = false;
+  // 预算：回复正文内联，完整内容归档。超过预算就会被宿主的上下文压缩整体替换掉，
+  // 所以这里主动压到预算内。**nextSteps 也参与分配**：它是 TL 自己写的，长度不受
+  // 限；只保证回复段的 120 B 下限而不算 footer，就会出现「段数多/nextSteps 长 → 总算
+  // 越预算」的反例（复核发现）。诊断行不可裁，只算固定开销。
   if (utf8Bytes(text) > RESULT_INLINE_BYTE_BUDGET) {
     const archived = archiveReplyText(text);
-    if (archived) {
+    if (!archived) {
+      // 归档失败时不裁剪（绝不静默丢内容），但要把事实告诉 TL：他看到可能是
+      // 被宿主换掉的片段，需自行取舍。
+      replyArchiveFailed = true;
+    } else {
       replyArchive = archived;
       replyTruncated = true;
       const note =
         `\n\nℹ️ 回复较长，内联内容已省略；完整回复（含全部字段）已写入 ${archived}` +
         `（用 read 读取，可配合 offset/limit）。`;
-      const fixed = utf8Bytes(preambleBlock) + utf8Bytes(nextStepsFooter) + utf8Bytes(note) +
-        utf8Bytes(timeoutNote) + (parts.length - 1) * utf8Bytes("\n\n---\n");
-      const partsBudget = Math.max(parts.length * MIN_REPLY_PART_BYTES, RESULT_INLINE_BYTE_BUDGET - fixed);
-      const share = Math.max(MIN_REPLY_PART_BYTES, Math.floor(partsBudget / Math.max(1, parts.length)));
-      text = preambleBlock + parts.map((part) => truncateReplyPart(part, share)).join("\n\n---\n") + note + nextStepsFooter + timeoutNote;
+      const separator = "\n\n---\n";
+      const overhead =
+        utf8Bytes(preambleBlock) + utf8Bytes(note) + utf8Bytes(timeoutNote) +
+        (parts.length - 1) * utf8Bytes(separator);
+      // 先给回复段留下限，剩余再分给 footer；footer 不够就裁 footer（保留头尾）。
+      const partsFloor = parts.length * MIN_REPLY_PART_BYTES;
+      const footerBudget = Math.max(0, RESULT_INLINE_BYTE_BUDGET - overhead - partsFloor);
+      let footer = nextStepsFooter;
+      if (utf8Bytes(footer) > footerBudget) {
+        footer = truncateReplyPart(footer, footerBudget);
+        nextStepsTruncated = true;
+      }
+      const available = Math.max(0, RESULT_INLINE_BYTE_BUDGET - overhead - utf8Bytes(footer));
+      const share = Math.max(1, Math.floor(available / Math.max(1, parts.length)));
+      text =
+        preambleBlock +
+        parts.map((part) => truncateReplyPart(part, share)).join(separator) +
+        note + footer + timeoutNote;
+      // 硬不变量：无论如何不越预算（多段均分向下取整的余量 + 极端段数的兵底）。
+      if (utf8Bytes(text) > RESULT_INLINE_BYTE_BUDGET) {
+        text = clipTextToBytes(text, RESULT_INLINE_BYTE_BUDGET).text;
+      }
     }
   }
 
@@ -1638,6 +1670,8 @@ async function waitWithAllIdleCheck(
     details.replyArchive = replyArchive;
     details.replyTruncated = replyTruncated;
   }
+  if (replyArchiveFailed) details.replyArchiveFailed = true;
+  if (nextStepsTruncated) details.nextStepsTruncated = true;
 
   return {
     details,

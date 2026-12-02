@@ -234,6 +234,40 @@ describe("createMessageChannel", () => {
     expect(pi.sendMessage).not.toHaveBeenCalled();
   });
 
+  it("S3: gate active → corr 后继消息缓冲时写回 correlationId（消费后 lpc 已删）", async () => {
+    // 现场形态：成员先发「确认收到」（带 corr 字段，被 waiter 消费 → lpc 删除），
+    // 真正的结果随后到达时只有正文里的 <corr:…> 标签、没有 correlationId 字段。
+    // 不写回字段的话，下游（tl-tools 的回复归类）会把真结果当旁路消息。
+    const mockResponseWaiter = {
+      waitForResponse: vi.fn(),
+      resolveIfWaiting: vi.fn().mockReturnValue(false), // 已被前一条消费
+      cancelAll: vi.fn(),
+    };
+    mockCreateResponseWaiter.mockReturnValue(mockResponseWaiter);
+
+    const { createMessageChannel } = await loadModule();
+    const result = createMessageChannel({
+      pi: pi as any,
+      memberOpsStates,
+      lastPendingCorrId,
+      memberHandles,
+    } as any);
+    const routerConfig = mockCreateRouter.mock.calls[0][0];
+
+    result.tlWaitGate.beginWait();
+    routerConfig.sendToTl({
+      id: "msg-chain-1",
+      from: "worker",
+      to: "tl",
+      content: "stage-A 已完成\n\n<corr:corr-chain>",
+      timestamp: Date.now(),
+    });
+
+    const buffered = result.tlWaitGate.drain();
+    expect(buffered).toHaveLength(1);
+    expect(buffered[0].correlationId).toBe("corr-chain");
+  });
+
   it("sendToTl should send pi.sendMessage when no correlationId matches", async () => {
     const mockResponseWaiter = {
       waitForResponse: vi.fn(),

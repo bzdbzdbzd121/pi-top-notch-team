@@ -357,7 +357,7 @@ export default function (pi: ExtensionAPI) {
       compactActions
         ? "可用操作（team({action, args})，括号内为参数名）：\n" + compactActions
         : "当前没有可执行的 team 操作。",
-      "完整状态与规则：下一回合的状态通知（本回合可用 ctx_search 取回本次完整快照）。",
+      "完整状态与规则：下一回合的状态通知。",
     ].join("\n\n");
     return buildTeamModeSnapshot(
       session.active ? session.sessionId : null,

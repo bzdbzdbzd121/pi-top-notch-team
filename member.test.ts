@@ -224,6 +224,25 @@ describe("member.ts — team member extension", () => {
       expect(result.content[0].text).toContain("不要重发原文");
     });
 
+    it("does not apply the cap to member-to-member messages", async () => {
+      // 上限只解决「回复 TL 会内联进工具结果」这一个问题；成员互发不影响
+      // TL 结果大小，不应被本次目标改变行为（复核 P7）。
+      process.env.TEAM_ROLE = "worker";
+      process.env.TEAM_NAME = "test-team";
+      process.env.TEAM_MEMBERS = JSON.stringify(["analyzer", "worker"]);
+
+      const api = createMockApi();
+      const mod = await import("./member");
+      mod.default(api);
+
+      const toolDef = (api.registerTool as ReturnType<typeof vi.fn>).mock.calls[0][0];
+      const longContent = "分".repeat(MEMBER_REPLY_MAX_CHARS + 200);
+      const result = await toolDef.execute("call-cap-3", { to: "analyzer", content: longContent });
+      expect(result.details.teamMessage).toBeDefined();
+      expect(result.details.teamMessage.to).toBe("analyzer");
+      expect(result.details.replyTooLong).toBeUndefined();
+    });
+
     it("accepts a reply exactly at the cap", async () => {
       process.env.TEAM_ROLE = "worker";
       process.env.TEAM_NAME = "test-team";
@@ -409,7 +428,7 @@ describe("member.ts — team member extension", () => {
    */
   // 长度规则行（与 member-collab-rules 同源：只插值常量，文案逐字复制）
   function lengthRuleLine(): string {
-    return `- **回复长度上限 ${MEMBER_REPLY_MAX_CHARS} 字符**（硬上限，超限的 \`team_send_message\` 会被拒绝）：只回结论、产出文件路径、未决项；详细内容先写入文件再回路径。中间进展也同样简短。`;
+    return `- **回复 TL 长度上限 ${MEMBER_REPLY_MAX_CHARS} 字符**（硬上限，超限的 \`team_send_message(to="tl")\` 会被拒绝）：只回结论、产出文件路径、未决项；详细内容先写入文件再回路径。中间进展也同样简短。`;
   }
 
   function legacyExtraPrompt(

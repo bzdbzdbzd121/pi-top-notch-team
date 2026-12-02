@@ -335,7 +335,7 @@ git --git-dir ~/.pi/top-notch-team/teams/.git show <提交>:<名字>.yaml
 
 3. **TL 与你协作** — TL 澄清需求、撰写共享上下文文档，并通过 `start_member` 拉起 Member。
 
-4. **Member 并行工作** — 每个 Member 以 `pi --mode rpc` 运行，保持自己的会话；Member 之间、Member 与 TL 之间通过 `team_send_message` 通信（成员→外发单条消息上限 600 字符：超长内容写入文件后只回路径与摘要，这样 TL 的 `team_send_and_wait` 能直接看到回复）。
+4. **Member 并行工作** — 每个 Member 以 `pi --mode rpc` 运行，保持自己的会话；Member 之间、Member 与 TL 之间通过 `team_send_message` 通信（成员回复 TL 的单条消息上限 600 字符：超长内容写入文件后只回路径与摘要——600 汉字约 1.8 KB，单人回复可直接看到全文，多人批量超预算时内联头尾 + 完整内容归档）。
 
 5. **监控与收尾** — TL 通过 `list_members` 和 `get_member_log` 跟踪进度；完成后运行 `/team stop`。
 
@@ -365,7 +365,7 @@ git --git-dir ~/.pi/top-notch-team/teams/.git show <提交>:<名字>.yaml
 | `wait_and_get_member_status()` | 等待所有 Member 空闲后查看运行状态：idle/working/crashed/stopped。有 Member 在工作则阻塞。无参数。 |
 | `add_dynamic_member(name, label, systemPrompt, model?)` | 在 /team dynamic 模式下注册成员（name=标识符，label=中文显示名） |
 | `set_team_name(name)` | 给动态/自主团队起一个可读名字（设计阶段、启动成员前；改名会迁移会话目录并同步清单/状态栏/临时设置绑定）。模式工具，不属于上述 9 个 session-scoped tools；启动成员后名称冻结 |
-| `team_send_and_wait({tasks: [{to, content}], nextSteps})` | 向一个或多个成员发送消息并等待全部响应。tasks 数组支持向不同成员并发派发以并行执行；部分成员失败时返回部分结果。nextSteps 在 wait 结束后随结果返回。**目标已停止/崩溃 → 立即返回「当前未在运行，请先 start_member」**（不入队、不注册等待，不会再等到 15 分钟预算耗尽）。**同一 corrId 的多次回报都算回复**；结果过大时（宿主会把超阈值的工具结果换成指针）内联只保留头尾，完整回复写入 `<会话目录>/replies/` 并在结果里给路径（归档失败则不裁剪、保留全文） |
+| `team_send_and_wait({tasks: [{to, content}], nextSteps})` | 向一个或多个成员发送消息并等待全部响应。tasks 数组支持向不同成员并发派发以并行执行；部分成员失败时返回部分结果。nextSteps 在 wait 结束后随结果返回。**目标已停止/崩溃 → 立即返回「当前未在运行，请先 start_member」**（不入队、不注册等待，不会再等到 15 分钟预算耗尽）。**同一 corrId 的多次回报都算回复**（先发确认、后发结果也算回复）；结果过大时（宿主会把超阈值的工具结果换成指针）内联只保留头尾、`nextSteps` 也参与裁剪，完整回复写入 `<会话目录>/replies/` 并在结果里给路径（归档失败则不裁剪、保留全文并标 `replyArchiveFailed`） |
 | `set_goal(text, criteria)` | 设定带可验证完成标准的会话目标；仅在 TL 一次运行完全结算（不会再自动重试、自动压缩或处理排队续跑）且目标未完成时提醒继续，`agent_end` 不会单独触发提醒。 |
 | `finish_goal()` | 标记当前目标完成，停止提醒系统。 |
 

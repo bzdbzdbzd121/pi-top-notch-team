@@ -148,6 +148,11 @@ export function createMessageChannel(deps: MessageChannelDeps): MessageChannel {
       // waitWithAllIdleCheck drain 并**并入工具结果**一并返回（[from message]
       // 段落，位于回复之后）。pi 的 nextTurn 队列无公开 drain API，故缓冲
       // 决策必须在消息到达时做出。无等待在飞时保持 S2 nextTurn 语义不变。
+      // 写回 corrId（关键）：第一条回复被 waiter 消费时会删掉
+      // lastPendingCorrId，成员后续的“真结果”到这里已没有 correlationId
+      // 字段（只剩正文里的 <corr:…> 标签）。不写回的话，缓冲消息在下游
+      // 无法被认作同一次派发的回复，会被当成旁路消息。
+      if (corrId && !msg.correlationId) msg.correlationId = corrId;
       if (tlWaitGate.isWaitActive()) {
         tlWaitGate.buffer(msg);
         return;

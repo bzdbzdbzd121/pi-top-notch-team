@@ -640,6 +640,10 @@ describe("session entry notice — request-level (real AgentSession)", () => {
         .filter((entry: any) => entry.type === "custom_message" && entry.customType === "team-mode-snapshot");
       expect(snapshotEntries.length).toBeGreaterThanOrEqual(2);
       expect(String((snapshotEntries.at(-1) as any)?.content)).toContain("当前团队：renamed-team");
+      // 同一状态只存一份：各快照的 hash 必须互不相同（复核 P8：旧断言被放宽后
+      // 丢了这条守卫）。
+      const hashes = snapshotEntries.map((entry: any) => entry.details?.experimentalTeamModeHash);
+      expect(new Set(hashes).size).toBe(hashes.length);
       // 退出后回到开局那份普通模式状态（哈希一致，不重复追加），只发退场横幅。
       expect(messageText(requests[requests.length - 1].messages.at(-1))).toContain("团队会话已结束");
     });

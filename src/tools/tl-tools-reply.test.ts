@@ -150,8 +150,10 @@ describe("team_send_and_wait reply delivery", () => {
       // corrId is registered synchronously before the wait starts.
       const corrId = lastPendingCorrId.get("worker")!;
       expect(corrId).toBeTruthy();
-      // The member's real deliverable arrives after its acknowledgement: same corr.
-      gate.buffer({ id: "m1", from: "worker", to: "tl", content: "真正的结果：/tmp/report.md", correlationId: corrId, timestamp: Date.now() } as any);
+      // The member's real deliverable arrives after its acknowledgement. 真实链路里
+      // 这条消息**没有** correlationId 字段（lpc 在首条回复被消费时删掉了），
+      // 只剩正文里的 <corr:…> 标签 —— 这里按现场形态构造。
+      gate.buffer({ id: "m1", from: "worker", to: "tl", content: "真正的结果：/tmp/report.md\n\n<corr:" + corrId + ">", timestamp: Date.now() } as any);
       // A genuinely unrelated message stays a side message.
       gate.buffer({ id: "m2", from: "analyst", to: "tl", content: "顺手发现的问题", timestamp: Date.now() } as any);
       return pending;
@@ -232,6 +234,64 @@ describe("team_send_and_wait reply delivery", () => {
     expect(text).toContain(longReply);
     expect(text).not.toContain("已省略");
     expect(result.details.replyArchive).toBeUndefined();
+  });
+
+
+  it("keeps the result within budget even with a very long nextSteps (footer is clipped)", async () => {
+    openSession();
+    memberOpsStates.set("worker", "idle");
+
+    const longReply = "结论：长回复。".repeat(300);
+    const longNextSteps = "下一步：按顺序核对产出的每一份文件并确认验收项。".repeat(120); // ~3.6 KB
+    const responseWaiter = {
+      waitForResponse: vi.fn().mockResolvedValue({ status: "response", from: "worker", content: longReply }),
+      resolveIfWaiting: vi.fn().mockReturnValue(false),
+      cancelAll: vi.fn(),
+      cancelByCorrId: vi.fn(),
+      clearCorrelation: vi.fn(),
+    } as ResponseWaiter;
+    register(responseWaiter);
+
+    const result = await runWithGateOpen(() =>
+      executeFn("call-long-footer", {
+        tasks: [{ to: "worker", content: "Do it" }],
+        nextSteps: longNextSteps,
+      })
+    );
+
+    const text = result.content[0].text as string;
+    expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(RESULT_INLINE_BYTE_BUDGET);
+    expect(result.details.nextStepsTruncated).toBe(true);
+    // 归档里保留未被裁剪的 nextSteps（TL 仍可取回完整计划）。
+    const archived = readFileSync(result.details.replyArchive as string, "utf8");
+    expect(archived).toContain(longNextSteps);
+  });
+
+  it("reports replyArchiveFailed when archiving is impossible for an oversized result", async () => {
+    // No active session → no session dir → archive fails. 结果必然超预算，但不裁剪。
+    endSession();
+    memberOpsStates.set("worker", "idle");
+
+    const longReply = "结论：超长。".repeat(400);
+    const responseWaiter = {
+      waitForResponse: vi.fn().mockResolvedValue({ status: "response", from: "worker", content: longReply }),
+      resolveIfWaiting: vi.fn().mockReturnValue(false),
+      cancelAll: vi.fn(),
+      cancelByCorrId: vi.fn(),
+      clearCorrelation: vi.fn(),
+    } as ResponseWaiter;
+    register(responseWaiter);
+
+    const result = await runWithGateOpen(() =>
+      executeFn("call-archive-fail", {
+        tasks: [{ to: "worker", content: "Do it" }],
+        nextSteps: "next",
+      })
+    );
+
+    expect(result.details.replyArchiveFailed).toBe(true);
+    expect(result.details.replyArchive).toBeUndefined();
+    expect(result.content[0].text).toContain(longReply); // 不静默丢内容
   });
 
   it("budgets a multi-member batch: every reply is clipped, one archive holds all", async () => {
@@ -331,6 +391,13 @@ describe("reply clipping primitives", () => {
   it("returns the part unchanged when it fits the budget", () => {
     const part = "[worker reply] ok";
     expect(truncateReplyPart(part, 400)).toBe(part);
+  });
+
+  it("never exceeds the budget even when it is smaller than the marker", () => {
+    const part = "[worker reply] " + "填充".repeat(200);
+    for (const budget of [1, 10, 40, 66, 67, 100]) {
+      expect(Buffer.byteLength(truncateReplyPart(part, budget), "utf8")).toBeLessThanOrEqual(budget);
+    }
   });
 
   it("does not split surrogate pairs", () => {

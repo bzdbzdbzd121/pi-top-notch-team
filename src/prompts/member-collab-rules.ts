@@ -23,7 +23,12 @@ const REPORT_OUTPUT_RULE = "- **输出报告、方案、设计文档时**，仅�
  * 为什么需要上限：`team_send_and_wait` 把成员回复内联进 TL 的工具结果，而宿主的
  * 上下文压缩（本机 context-mode 的 REPLACE_TRIGGER_BYTES）在 4096 B 就把整个
  * 结果换成「片段 + ctx_search 指针」——TL 就看不到回复正文了。历史会话里成员
- * 动辄回 2 KB+，3 个成员就必然超预算。600 字符 × 常见 2-4 个成员仍落在预算内。
+ * 动辄回 2 KB+。
+ *
+ * 数字的口径（不要写成“多成员也不超预算”）：600 个汉字约 1.8 KB。一人回复可
+ * 内联全文；2 人以上就可能超过 3600 B 的内联预算，走「头尾裁剪 + 归档文件」
+ * （正文仍在，只是需要一次 `read`）。这个上限是“从源头把 2 KB+ 降到 ~1 KB
+ * 量级”，不是“多成员也能完整内联”。
  */
 export const MEMBER_REPLY_MAX_CHARS = 600;
 
@@ -54,7 +59,7 @@ export function buildMemberCollabRules(peerMessaging: PeerMessagingMode): string
       '- **‼️ 强制规则：每次任务完成后必须且只能使用 `team_send_message(to="tl", content="...")` 向 TL 报告处理结果。** 在最终回复之前，可以通过 `team_send_message` 发送中间进展、问题或请求帮助。但任务最终完成后，**必须发送一条最终回复给 TL**，包含任务结果、产出文件路径或遇到的问题。',
       "- ⚠️ **不要忽略这条规则**——如果任务完成而不回复 TL，TL 将无法知晓你的工作进展，整个流程会阻塞。",
       REPORT_OUTPUT_RULE,
-      `- **回复长度上限 ${MEMBER_REPLY_MAX_CHARS} 字符**（硬上限，超限的 \`team_send_message\` 会被拒绝）：只回结论、产出文件路径、未决项；详细内容先写入文件再回路径。中间进展也同样简短。`,
+      `- **回复 TL 长度上限 ${MEMBER_REPLY_MAX_CHARS} 字符**（硬上限，超限的 \`team_send_message(to="tl")\` 会被拒绝）：只回结论、产出文件路径、未决项；详细内容先写入文件再回路径。中间进展也同样简短。`,
       "- 如果收到的消息中包含 `<corr:...>` 标签，在回复 Team Lead 时请将完整的标签一并附上",
       "- 如果 Team Lead 通知 Shared Context 已更新，请仔细阅读",
       "- 重大变更需先向 Team Lead 汇报",
@@ -67,7 +72,7 @@ export function buildMemberCollabRules(peerMessaging: PeerMessagingMode): string
     '- **‼️ 强制规则：每次任务完成后必须且只能使用 `team_send_message(to="tl", content="...")` 向 TL 报告处理结果。** 在最终回复之前，可以通过 `team_send_message` 发送中间进展、问题或请求帮助。但任务最终完成后，**必须发送一条最终回复给 TL**，包含任务结果、产出文件路径或遇到的问题。',
     "- ⚠️ **不要忽略这条规则**——如果任务完成而不回复 TL，TL 将无法知晓你的工作进展，整个流程会阻塞。",
     REPORT_OUTPUT_RULE,
-    `- **回复长度上限 ${MEMBER_REPLY_MAX_CHARS} 字符**（硬上限，超限的 \`team_send_message\` 会被拒绝）：只回结论、产出文件路径、未决项；详细内容先写入文件再回路径。中间进展也同样简短。`,
+    `- **回复 TL 长度上限 ${MEMBER_REPLY_MAX_CHARS} 字符**（硬上限，超限的 \`team_send_message(to="tl")\` 会被拒绝）：只回结论、产出文件路径、未决项；详细内容先写入文件再回路径。中间进展也同样简短。`,
     "- 如果收到的消息中包含 `<corr:...>` 标签，在回复 Team Lead 时请将完整的标签一并附上",
     "- 如果 Team Lead 通知 Shared Context 已更新，请仔细阅读",
     "- 发现问题可以先通过消息通道与相关成员讨论",

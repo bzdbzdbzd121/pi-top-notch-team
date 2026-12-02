@@ -93,6 +93,37 @@ describe("team gateway snapshot budget", () => {
     expect(result.content.at(-1).text).toBe("状态 B");
   });
 
+
+  it("skips the compact append when the action result is already near the budget", async () => {
+    const pi = createMockPi();
+    const owned = new Set(["list_members"]);
+    const big = "团".repeat(3000);
+    let phase = 0;
+    const gateway = createTeamGateway(pi, owned, () => true, () =>
+      phase === 0
+        ? buildTeamModeSnapshot("sess-1", "状态 A", "紧凑 A")
+        : buildTeamModeSnapshot("sess-1", big, "【团队状态】紧凑 B")
+    );
+    gateway.api.registerTool({
+      name: "list_members",
+      label: "List",
+      description: "List members",
+      parameters: { type: "object", properties: {} },
+      // 动作自身结果已 ~3.58 KB：再拼状态行（~26 B）必然越预算。
+      execute: async () => {
+        phase = 1;
+        return { content: [{ type: "text", text: "日".repeat(1195) }], details: {} };
+      },
+    } as any);
+    const teamTool = (pi.registerTool as any).mock.calls.find((c: any[]) => c[0].name === TEAM_GATEWAY)![0];
+    const result = await teamTool.execute("id-4", { action: "list_members", args: {} });
+
+    expect(result.content).toHaveLength(1);
+    expect(Buffer.byteLength(result.content[0].text, "utf8")).toBeLessThan(3600);
+    // 状态仍被记为「已知」（本回合不再临时补快照），完整快照下一回合补。
+    expect(result.details.teamModeCompactHash).toBeTruthy();
+  });
+
   it("switches to a compact state line when the full snapshot does not fit", async () => {
     const pi = createMockPi();
     const owned = new Set(["list_members"]);

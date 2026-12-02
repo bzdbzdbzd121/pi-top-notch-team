@@ -181,9 +181,13 @@ export function createTeamGateway(
       const fits = utf8Bytes(resultText) + utf8Bytes(after.content) <= RESULT_INLINE_BYTE_BUDGET;
       if (!fits) {
         const compact = after.compact ?? "团队状态已更新；完整状态与规则将在下一回合的状态通知中送出。";
+        // 二次校验：动作自身结果已接近预算时，再拼状态行会把整个结果推过宿主阈值
+        // （复核发现）。此时不拼正文——状态仍会在下一回合以消息补上，而且这里只记
+        // 紧凑哈希（本回合不再临时补快照）。
+        const compactFits = utf8Bytes(resultText) + utf8Bytes(compact) <= RESULT_INLINE_BYTE_BUDGET;
         return {
           ...result,
-          content: [...result.content, { type: "text" as const, text: compact }],
+          ...(compactFits ? { content: [...result.content, { type: "text" as const, text: compact }] } : {}),
           // 记紧凑哈希（不是完整哈希）：本回合后续请求不再临时补快照，
           // 但下一回合 before_agent_start 仍会补上完整快照消息。
           details: { ...(result.details && typeof result.details === "object" ? result.details : {}), [SNAPSHOT_COMPACT_KEY]: after.hash },

@@ -11,7 +11,7 @@ import {
 // 长度规则行（同一常量插值；成员回复会被内联进 TL 的工具结果，超长的会被
 // 宿主的上下文压缩整体替换掉）。
 const LENGTH_RULE =
-  `- **回复长度上限 ${MEMBER_REPLY_MAX_CHARS} 字符**（硬上限，超限的 \`team_send_message\` 会被拒绝）：只回结论、产出文件路径、未决项；详细内容先写入文件再回路径。中间进展也同样简短。`;
+  `- **回复 TL 长度上限 ${MEMBER_REPLY_MAX_CHARS} 字符**（硬上限，超限的 \`team_send_message(to="tl")\` 会被拒绝）：只回结论、产出文件路径、未决项；详细内容先写入文件再回路径。中间进展也同样简短。`;
 
 // allowed 态逐字对照源：原互发规则 + 决策 #43 的报告路径约束与任务边界。
 const ALLOWED_RULES = [
