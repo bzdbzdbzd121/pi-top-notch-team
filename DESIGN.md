@@ -3216,3 +3216,151 @@ date +%s.%N          # 首次看到成员回复 / 状态变「工作中」后
 ```bash
 TOP_NOTCH_TEAM_IDLE_RELEASE_DEBUG=1 pi -e ./index.ts   # stderr 每次决策一行 [idle-release] …
 ```
+
+---
+
+## 39. 中断团队会话的恢复提示（决策 #56，阶段 1–4 交付）
+
+### 39.1 要解决什么
+
+团队会话有一个「沉默的可恢复态」：进程被 kill、机器重启、`/new`、`/fork`、`/resume` 切走，都不会改清单的 `status`（只有 `/team stop` 才写 `stopped`）。因此磁盘上的 `active` 恰好等于「没有干净结束，可以恢复」。恢复能力本身早就齐备（`/team resume` 支持团队名 / 目录名 / 会话号前缀，`--continue` 重启成员，`/proc` 校验清理孤儿），**缺的只是发现路径**：`/team status` 在没有活跃会话时只回「当前无活跃团队会话」，全仓没有一处提示「你还有一条可恢复的团队会话」。
+
+本机制补三件事：**会话内指针**（这条 pi 会话属于哪个团队会话）、**清单所有权**（防止旧会话误报）、**双通道呈现**（人看的底栏 + 记录条目，模型看的一次性通知）。
+
+### 39.2 定位：为什么不在启动时扫清单
+
+| 做法 | 成本 / 问题 |
+|---|---|
+| 全量枚举 + 解析全部清单 | 本机实测 **143 ms**（枚举 31 + 解析 112，热缓存），**每次启动都付**；`piSessionId` 不是路径字段，不读文件就无法匹配，「扫到命中为止」不成立 |
+| 按 cwd 找「最近一个 active」 | 猜错：本机单 cwd 最多 **1638** 个 active；跨目录打开会话时 cwd 也对不上。错误命令比不提示更糟 |
+| 从历史文本正则抓 `.shared-context.md` 路径 | 依赖网关快照或工具调用文本，改名即失效，且要扫大量工具结果 |
+| **采纳**：会话内结构化指针 | 按指针读 1–3 个清单，单次约 **0.014 ms**；只认结构化字段 |
+
+### 39.3 数据落点
+
+**清单所有权（阶段 1）**：`TeamSessionManifest.piSessionId?: string`（`version` 保持 1，旧清单读出来是 `undefined` =「无法判断所有权」）。两条实现纪律，不遵守会静默失效：
+
+1. **不能**放进 `ManifestRuntimeContext`。
+   `resetManifestRuntimeContext()` 把那个对象整体重建为三个固定字段；`/team stop` → `/team start` 的第二个团队会话会丢身份。用**独立模块级变量**（与 `tlCurrentModel` 同模式），`index.ts` 的 `session_start` 每次注入当前 pi 会话 id。
+2. **写入用当前值覆盖**，绝不 `existing?.piSessionId ?? 当前值`。
+   回退语义是「保留旧所有者」，会让「A 中断 → B `/team resume` → 之后恢复 A」重新误报——而那条命令的恢复流程会先清理成员进程，等于 `SIGTERM` 掉 B 正在跑的工作。
+
+**会话内指针（阶段 2）**：`pi.appendEntry("team-session-link", { v: 1, teamName, sessionId })`。
+
+- `type:"custom"` 条目：不进模型上下文（`sessionEntryToContextMessages` 对 custom 返回空）、不渲染、随会话文件持久化。
+- 四个写点：`/team start`、动态 bootstrap（`/team dynamic` 与 `start_team_session`）、`/team resume`（重启成员之前）、改名成功后的 `onTeamRenamed`。
+- 读取器 `findTeamSessionPointers(entries, limit=5)`：认 `type:"custom"` + `data.v === 1`，以及 `type:"custom_message"` + `customType:"team-session-notice"` + `details.kind === "session-entry"`（**旧会话兜底**：进场通知的 `details` 早已带 teamName/sessionId）。**不认 `role:"custom"`**——那是 `convertToLlm` 之后的形状，读不回来。按 `sessionId` 去重取最新 `teamName`（改名后旧名指针仍在），最近 5 条、**最新在前**。
+- `getEntries()` 返回的是**含已 rewind/分支的完整条目流**：指针本身不带状态，是否提示必须由消费者按清单另行过滤（`decideInterrupted` 就是那个过滤器）。
+- 空 `sessionId` no-op；写入失败 fail-open（指针只是「怎么回去」的线索）。
+
+### 39.4 判定表
+
+| # | 场景 | 清单 status | 所有权 | 呈现 |
+|---|---|---|---|---|
+| 1 | 团队会话中 `kill -9` pi → `pi --session <会话>` | active | 匹配/缺失 | 提示（底栏 + 记录 + 模型通知） |
+| 2 | 正常退出（Ctrl+D / `/quit`）→ 同上 | active | 匹配/缺失 | 同上 |
+| 3 | 进程内 `/resume` 切回该 pi 会话 | active | 匹配/缺失 | 同上 |
+| 4 | `/team stop` 后退出 → 再打开 | stopped | — | 不提示 |
+| 5 | 已在别的 pi 会话里 `/team resume` → 再打开旧会话 | active | 不匹配 | 不提示 |
+| 6 | `/new` | active（旧会话的） | — | 不提示（显式跳过 + 新会话无指针） |
+| 7 | `/fork` | active（父会话的） | 不匹配 | 不提示（显式跳过 + 所有权双保险） |
+| 8 | `/reload` | active | 匹配 | 不提示（开发动作；下次真实启动仍会提示） |
+| 9 | 会话里没有指针（升级前且无进场通知） | active | — | 不提示（**零读取**；不做兜底扫描） |
+| 10 | 有指针但清单被删/损坏 | — | — | 不提示 |
+| 11 | 同一 pi 会话在两处打开，另一处团队会话在跑 | active | 匹配 | 提示，措辞升级（存活探测命中时加「另一个窗口」警告） |
+| 12 | `-p` / `--mode json` / rpc 启动 | active | 匹配 | 不提示（只有 TUI 有底栏与聊天区） |
+| 13 | 团队成员进程内部 | — | — | 不可能（成员进程早退，不注册这些处理） |
+
+纯函数拆分（全部可穷举测试）：
+
+- `decideInterrupted(manifest, currentPiSessionId)` → `candidate` / `skip:{stopped|owned-elsewhere|missing}`
+- `resolvePointerManifest({rootDir, pointer, readManifest, listTeamDirs})` → `{manifest, displayName} | null`，`displayName` 恒为**目录名**（与 `/team resume`「目录名权威」一致）
+- `countLiveMemberPids({memberPids, isAlive})`、`formatTimestamp`（非有限值 → 「未知」）、`byRecencyDesc`（非有限时间排末尾，导出给文案层复用——候选顺序是**指针出现顺序**，任何「最近的是 X」都必须先排序）
+- `buildHintEntry` / `buildFooterText` / `hintSignature` / `findHintEntryWithSignature`
+- `maybeShowInterruptedHint(deps)`：守卫 + 去重 + 写条目 + 写底栏
+
+### 39.5 成本上界
+
+| 路径 | 最坏成本 |
+|---|---|
+| 主路径（指针团队名未改名） | **1 次** `readManifest`（单个小 json，约 0.014 ms），不列目录 |
+| 改名回退 | 1 次直读 + 1 次 `readdirSync(sessions)` + **≤32 次** `readManifest`（`MAX_FALLBACK_DIRS = 32`，命中即停），实测 < 1 ms |
+| 读上限 | `MAX_HINT_POINTERS_READ = 5` 个指针；每个指针走上面两条路径之一 |
+| 写上限 | ≤1 条 `appendEntry`（同签名不重写） |
+
+本机 696 个团队目录若全扫约 **9.5 ms/指针**，与「启动不扫目录」的口径矛盾，故设 32 目录硬上界；超出窗口当「找不到」（改名成功时会补写新指针，正常路径进不了回退）。**读上限与展示上限刻意是两个数**：`MAX_LISTED_SESSIONS = 3` 只影响条目列出几条，候选 4–5 个时出现「另有 N 个更早的会话」（N = 候选 − 3 ≤ 2，只覆盖读取窗口，不声称看到过更早历史）；合并成一个数会让该分支变成死代码。
+
+### 39.6 通道选择与证据
+
+**为什么不用 `ctx.ui.notify`（启动期聊天区行）**（0.83.0 发行包实测）：
+
+1. `session_start` 在历史渲染**之前**（`interactive-mode.js`：`rebindCurrentSession()` 之后才 `renderInitialMessages()`），此刻写进聊天区的行会落在整段历史**上方**——长会话里等于看不见。
+2. `notify(info)` → `showStatus`，最后两个子节点正好是上一条状态行时会**就地替换文本**，`/resume` 成功后 pi 自己打的那行 `Resumed session` 正好可能顶掉。
+3. 压缩会 `chatContainer.clear()`，通知行随之消失。
+
+**为什么用自定义条目**：`pi.appendEntry` + `pi.registerEntryRenderer` 的组合同时满足四个要求——不进模型上下文、持久化在会话文件、启动时经 `renderInitialMessages()` 渲染、`/resume` 时经 `entry_appended` 立即渲染；文本可被选中复制（命令要能直接粘）。**渲染器必须在扩展工厂加载期注册**：放在 `session_start` 里就错过启动历史回放，提示会静默消失。
+
+**为什么底栏只放最短命令**：`/team resume --all` 永远可执行且会弹可筛选列表；精确到会话号的命令只出现在条目里——窄终端截断后用户会复制到一个坏命令。
+
+**模型侧一次性通知（阶段 4）**：用户先聊两句而不是立刻恢复时，TL 的历史里有团队工具调用与进场通知，而团队提示词不注入（会话不活跃）、退场横幅也不会出现（那个标记只由本进程 teardown 置位）。没有这条通知，TL 会继续以 Team Lead 自居、调用已停用的团队工具或声称成员在跑——与用户刚看到的状态矛盾。
+
+- `customType = "team-session-interrupt-notice"`，`display: false`；**不加入** `TEAM_TRACE_CUSTOM_TYPES`（那会给退场横幅多开一个触发源）。
+- `before_agent_start` 优先级链：**退场横幅 → 中断提示 → 恢复横幅 → 进场通知**，前一条命中即清掉后一条的标记（两句互相矛盾的状态声明同时进上下文，价格比缺一句更高）。
+- 注入三条件同时满足：标记仍在 ∧ 此刻真不活跃 ∧ 历史确有团队痕迹。只搭用户回合边界，不触发回合、不改写系统提示词（否则断缓存前缀）。
+- 文案纪律：首行声明来源 + 「不要回复本条」；说明事实（团队会话没在运行、团队工具不可用、现在是普通模式）；给出可执行命令；不写死任何错误字符串（网关与直连报错形态不同）；不做绝对化历史断言（静态守卫按四特征同句扫 `src/prompts/*`）。
+
+### 39.7 生命周期与清点
+
+| 时机 | 动作 |
+|---|---|
+| `session_start`（reason ∈ {startup, resume}） | 检测 → 写底栏 + 记录条目（同签名去重）；武装/清除 `interruptedNoticePending` |
+| `before_agent_start` | 消费一次性标记（一次即清） |
+| `/team start`、`/team dynamic`、`start_team_session`、`/team resume`（`onSessionStart`） | 清底栏 + 清标记（团队会话已开会/恢复） |
+| teardown（`/team stop`、`stop_team_session`，`onSessionEnd`） | 同上 |
+| `session_shutdown`（含 `/reload`） | 同上（无团队会话时底栏也可能存在，所以必须无条件清） |
+| 检测为空 | 清底栏 + 清标记（顺手清掉上一会话的残留） |
+
+**去重基准是 `buildContextEntries()` 而不是 `getEntries()`**：被压缩挤掉的条目应该允许补写，否则用户在一次压缩之后就再也看不到提示；底栏每次重新判断（它是「现在仍有效」的实时信号，记录条目是历史留痕）。
+
+**不设进程级一次性开关**：同一进程内先 `/resume` 到会话 X（提示）、再 `/resume` 到会话 Y（也中断了），一次性开关会让 Y 静默。
+
+### 39.8 失败方向
+
+所有失败都只等于「这次不提示」，绝不阻断启动（`session_start` 抛错会打断 pi 的会话初始化链，因此检测整体包在 `try/catch` 里）：
+
+- 拿不到 pi 会话 id（`--no-session`）→ 整个检测跳过；
+- 指针读不到 → 不提示、不扫描；
+- 清单读不到/损坏 → 不提示；
+- 单个指针解析抛错 → 跳过该指针，其余继续；
+- `appendEntry` 抛错 → 会话照常就绪（指针/条目都只是线索）；
+- 渲染器拿到不合规数据 → 返回 `undefined`，pi 跳过该条目。
+
+### 39.9 并发与双窗口残余风险
+
+- **同一 pi 会话在两个终端打开**：所有权字段区分不了（会话 id 相同）。已做的是存活探测（`process.kill(pid, 0)` 读清单里的 `memberPids`）→ 只**降级措辞**（加一句「若你还在另一个 pi 窗口中使用，请先确认再恢复」），不做抑制。**误报方向安全（多一句提醒），漏报方向已知**：成员全部休眠时 pid 已从清单删除（决策 #53），探不到就不加那行，但不会因此漏掉提示。
+- **不做进程所有权协议**（`ownerPid` + 释放时间戳）：2 个新字段 + 一条 `session_shutdown` 写路径 + 三处清理点；pid 会被复用，要严格还得读进程启动时间（Linux 之外无稳定做法），否则「pid 复用 → 判定仍活着 → 静默漏报」。收益只有一句措辞。
+- **`/fork` 出来的会话不提示**：fork 复制了指针但换了 pi 会话 id，两边都提示会诱发双恢复；所有权字段本身也会挡住，显式跳过是双保险。
+
+### 39.10 明确不做
+
+不自动恢复（不替用户启动成员、不弹阻塞确认框）；不新增 `/team setting` 菜单项（会撞决策 #48 的顶层菜单容量阈值，文案已给「忽略即可」）；不为旧会话做启动扫描；不追加「已恢复」的记录条目（底栏已表达实时状态）；不改 `/team resume` 的匹配与恢复语义。
+
+### 39.11 测试矩阵（摘要）
+
+| 层 | 覆盖 |
+|---|---|
+| 清单（阶段 1） | 写入 / `/team stop` 后保留 / 跨会话覆盖 / `resetManifestRuntimeContext` 不清 / 无 id 时缺省且不回退 / 旧清单读取；接线级：`session_start` → 清单带 id、shutdown 后再开会话仍带 |
+| 指针（阶段 2） | 真实 `SessionManager.appendCustomEntry` 往返（`type:"custom"` + `data`）/ 抛错 fail-open / 空 id no-op / 两形状 / 最新在前去重 / 上限 5 / `v!==1` 丢弃 / `role:"custom"` 与纯文本不误认；四写点各「恰好一条且 sessionId 与会话目录一致」 |
+| 判定与文案（阶段 3） | 判定表 5 行 / 指针解析 5 形态（含 32 目录上界、跳过不占配额、命中即停）/ 存活探测 / 文案（命令、未命名团队、3 条上限 + 另有 N 个、存活告警、禁词）/ 签名顺序无关 / NaN 时间 |
+| 接线（阶段 3） | startup/resume 提示；`new`/`fork`/`reload`/`-p`/已开会/`stopped`/所有权不匹配 → 零提示；无指针时 `readManifestFile`+`listSessionManifests` **0 次调用**；同签名只写一条 / 压缩挤掉后补写；`appendEntry`/`buildContextEntries` 抛错不影响启动；四处清底栏；性能护栏（不调全量列表、中位数 < 20 ms） |
+| 模型通知（阶段 4） | 首回合注入一次 / 次回合不新增；先 `/team resume` 不注入且清标记；两标记并存只注入退场横幅；无痕迹不注入；痕迹集合未扩项；请求级（真实 AgentSession）注入前 **0 次模型请求** |
+| 请求级（阶段 3） | 恢复带指针 + active 清单的会话：**0 次模型请求**、条目落盘、不进下一次出站 `messages` |
+
+### 39.12 发布口径
+
+**发布说明必须包含两句**：
+
+1. 行为变化：再次打开「没执行 `/team stop` 就中断」的 pi 会话时，底部状态栏会出现 `⚠️ 团队会话未恢复 — /team resume --all`，会话记录里追加一条带精确命令的提示块；TL 下一回合会被告知「团队会话没有恢复、团队工具当前不可用」。
+2. **升级后请重启 `pi` 进程**——扩展是 TypeScript 源码，`/reload` 能否重新加载改动的 TS 未经本版本验证。
+
+**真机验收（发布前逐项过）**：① `pi --session <中断会话>`（reason `startup`）→ 底栏 + 记录条目可见、命令可直接执行；② 进程内 `/resume` → 同上，条目在历史末尾；③ `/new`、`/fork`、`/reload`、`-p` → 零底栏、零条目、零异常；④ `stopped`、清单缺失、所有权不匹配 → 不提示；⑤ 跨会话迁移：A 中断 → B `/team resume` → 打开 A 不提示；⑥ 无指针旧会话 → 零提示且不读盘；⑦ 同组会话重复启动只有一条记录（压缩掉后会补一条）；⑧ 有存活成员时多一行警告，成员全部休眠时不加该行、也不声称「已停止」；⑨ `-p` 模式下不出现任何提示文本；⑩ TL 第一回合的回复改为「团队会话没有恢复」而不是继续扮演 Team Lead。

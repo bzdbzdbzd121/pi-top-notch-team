@@ -53,6 +53,27 @@ describe("buildInterruptedNotice", () => {
     expect(content).toContain("2 个");
   });
 
+  it("names the actually-most-recent session regardless of input order", () => {
+    const older = { ...one[0], displayName: "older-team", lastActiveAt: T };
+    const newer = { ...one[0], sessionId: "s-2", displayName: "newer-team", lastActiveAt: T + 60_000 };
+
+    // 指针按出现顺序传入（最早进入在前），最新的一条在后面
+    expect(buildInterruptedNotice({ sessions: [older, newer], detectedAt: T }).content)
+      .toContain("最近的是「newer-team」");
+    // 反过来也一样：取的是时间，不是下标
+    expect(buildInterruptedNotice({ sessions: [newer, older], detectedAt: T }).content)
+      .toContain("最近的是「newer-team」");
+  });
+
+  it("a non-finite lastActiveAt never wins the 最近 slot", () => {
+    const broken = { ...one[0], sessionId: "s-bad", displayName: "broken-team", lastActiveAt: Number.NaN };
+    const real = { ...one[0], displayName: "real-team", lastActiveAt: T };
+
+    const { content } = buildInterruptedNotice({ sessions: [real, broken], detectedAt: T });
+    expect(content).toContain("最近的是「real-team」");
+    expect(content).not.toContain("NaN");
+  });
+
   it("keeps the wording discipline (no absolute history assertion, no hardcoded error string)", () => {
     const { content } = buildInterruptedNotice({ sessions: one, detectedAt: T });
 

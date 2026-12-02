@@ -1,4 +1,4 @@
-import { formatTimestamp, type HintCandidate } from "../session/interrupted-hint";
+import { byRecencyDesc, formatTimestamp, type HintCandidate } from "../session/interrupted-hint";
 
 /**
  * 模型侧一次性提示（恢复提示方案阶段 4）。
@@ -41,7 +41,9 @@ export interface InterruptedNotice {
  * - 不做绝对化的历史断言（静态守卫按四特征同句扫 src/prompts/*，命中即改文案）。
  */
 export function buildInterruptedNotice(input: InterruptedNoticeInput): InterruptedNotice {
-  const sessions = input.sessions;
+  // 候选来自指针出现顺序（最早进入在前）——「最近的是 X」必须先按活跃时间排序，
+  // 直接取 sessions[0] 会把最早的那条说成最近（文案说反）。
+  const sessions = [...input.sessions].sort(byRecencyDesc);
   const count = sessions.length;
   const single = count === 1 ? sessions[0] : null;
   const command = single ? `/team resume ${single.sessionId} --all` : "/team resume --all";

@@ -180,8 +180,12 @@ export function formatTimestamp(ms: number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-/** 最近的在前；非有限时间当「无活跃时间」排到最后（不进比较，避免 NaN 传染顺序）。 */
-function byRecencyDesc(a: HintCandidate, b: HintCandidate): number {
+/**
+ * 最近的在前；非有限时间当「无活跃时间」排到最后（不进比较，避免 NaN 传染顺序）。
+ * 导出供文案层复用：候选是**指针出现顺序**（最早进入在前），任何「最近的是 X」的
+ * 断言都必须先按这个比较器排序，不能直接取 sessions[0]。
+ */
+export function byRecencyDesc(a: HintCandidate, b: HintCandidate): number {
   const leftFinite = Number.isFinite(a.lastActiveAt);
   const rightFinite = Number.isFinite(b.lastActiveAt);
   // 两个都非法：显式 0。-Inf − (-Inf) = NaN 会让 sort 的比较结果不可用（顺序随机化）。
