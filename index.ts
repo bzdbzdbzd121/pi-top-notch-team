@@ -5,6 +5,7 @@ import { TeamModeEditor } from "./src/ui/team-mode-editor";
 import { getSessionState, endSession } from "./src/session/state";
 import {
   setManifestRuntimeContext,
+  setManifestPiSessionId,
   syncActiveManifest,
   resetManifestRuntimeContext,
 } from "./src/session/manifest";
@@ -1103,6 +1104,11 @@ export default function (pi: ExtensionAPI) {
     // （派生信号，事件丢失免疫；session_shutdown 为补充通道）。空串（sessionManager
     // 不可用）→ fail-open no-op。仅清内存、不清快照。
     reconcileSessionSettings(ctx.sessionManager?.getSessionId?.() ?? "");
+
+    // 清单所有权：记下当前 pi 会话 id（供后续判断「团队会话是否已被别的 pi
+    // 会话恢复走」）。模块级状态，teardown 的 resetManifestRuntimeContext 不碰它；
+    // 拿不到 id（--no-session / 无 sessionManager）则字段缺省、不抛错。
+    setManifestPiSessionId(ctx.sessionManager?.getSessionId?.());
 
     // Track TL current model for /team setting "follow" mode
     tlCurrentModel = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;

@@ -55,6 +55,10 @@ export interface TeamSessionManifest {
    *  from the current cwd are listed by default (--all shows everything).
    *  Absent in manifests written before this field existed. */
   cwd?: string;
+  /** 最后一次拥有该团队会话的 pi 会话 id（pi 会话文件里的 session id）。
+   *  用于避免旧 pi 会话在团队会话已被别的 pi 会话恢复走后误报。
+   *  可选：升级前的清单没有该字段（按「无法判断」处理）。 */
+  piSessionId?: string;
   sharedContextWritten: boolean;
   goal: ManifestGoal | null;
   agentInitiatedTask: string | null;
@@ -88,6 +92,17 @@ export function setManifestRuntimeContext(patch: Partial<ManifestRuntimeContext>
 /** Reset runtime context to defaults (called on session teardown). */
 export function resetManifestRuntimeContext(): void {
   runtimeCtx = { isDynamic: false, dynamicPhase: "design", agentInitiatedTask: null };
+}
+
+// ── pi 会话所有权（模块级，刻意独立于 runtimeCtx）──
+// 只有当前 pi 会话知道自己的 session id（index.ts 的 session_start 注入）。
+// 为什么不能放进 ManifestRuntimeContext：resetManifestRuntimeContext() 会把那个
+// 对象整体重建为三个固定字段，`/team stop` → `/team start` 的第二个团队会话就会
+// 丢身份。它属于 pi 会话生命周期，不属于团队会话生命周期。
+let manifestPiSessionId: string | undefined;
+
+export function setManifestPiSessionId(id: string | undefined): void {
+  manifestPiSessionId = id;
 }
 
 // ── Paths ──────────────────────────────────────────────────
@@ -232,6 +247,9 @@ export function syncActiveManifest(patch: ManifestSyncPatch = {}, rootDir: strin
       teamName: team.name,
       sessionId: session.sessionId,
       origin: existing?.origin ?? session.origin,
+      // 覆盖语义：始终写当前值，绝不回退旧值。回退的语义是「保留旧所有者」，
+      // 会让「A 中断 → B 恢复 → 之后恢复 A」重新出现误报。
+      ...(manifestPiSessionId ? { piSessionId: manifestPiSessionId } : {}),
       isDynamic: runtimeCtx.isDynamic,
       dynamicPhase: runtimeCtx.dynamicPhase,
       status: patch.status ?? existing?.status ?? "active",
