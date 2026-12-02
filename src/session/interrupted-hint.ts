@@ -13,7 +13,7 @@ import type { TeamSessionManifest } from "./manifest";
  * 「团队会话未恢复 + 可执行命令」。
  *
  * 三条纪律：
- * 1. **不扫目录**。定位只靠会话内的指针（阶段 2）+ 按会话号读 1–3 个清单；
+ * 1. **不扫目录**。定位只靠会话内的指针（阶段 2）+ 按会话号直读 1 个清单；
  *    全量扫描本机 8720 个清单约 143 ms，且每次启动都要付。
  * 2. **不误报**。`stopped`（用户主动结束）、所有权属于别的 pi 会话（已被
  *    /team resume 走了）都不提示——后者若提示会给出一条会破坏他人工作的命令。
@@ -30,14 +30,30 @@ export const TEAM_RESUME_HINT_CUSTOM_TYPE = "team-resume-hint";
 export const TEAM_RESUME_HINT_STATUS_KEY = "team-resume-hint";
 
 /**
- * 一次检测最多读几个会话的清单。
- * = 条目里最多列出的条数，也是「启动路径 ≤3 次清单读取」的硬上限；更早的指针
- * 不读（不猜它是否还 active），因此文案也不编造「另有 N 个」。
+ * 一次检测最多读几个会话的清单（= 传给 `findTeamSessionPointers` 的上限）。
+ *
+ * 读取上限与展示上限是**两个数**（方案 §3.4 的「条目最多列 3 条 + 另有 N 个」要能
+ * 出现，就必须读得比展示的多）。5 是启动路径的读盘预算：每个指针 1 次小 json 读取，
+ * 更早的指针不读（不猜它是否还 active）。
  */
-export const MAX_HINT_CANDIDATES = 3;
+export const MAX_HINT_POINTERS_READ = 5;
 
-/** 条目里最多列出几条会话（超出用「另有 N 个更早的会话」收尾）。 */
+/**
+ * 条目里最多列出几条会话（超出用「另有 N 个更早的会话」收尾）。
+ * 与读取上限**解耦**：只影响展示，不限制检测。N = 命中候选数 − 3，因此 N ≤ 2
+ * （只覆盖上面那个读取窗口，不会声称看到过更早的历史）。
+ */
 export const MAX_LISTED_SESSIONS = 3;
+
+/**
+ * 改名回退查找的硬上界：最多列这么多团队目录，且命中即停。
+ *
+ * 主路径是 1 次直读（`团队名/会话号`）。只有改名把目录搬走后才走回退，那时需要
+ * 逐个目录读清单——本机 696 个团队目录实测约 9.5 ms/指针，与「不扫目录」的启动
+ * 口径矛盾。因此回退只看前 32 个目录（最坏 1 + 32 次小 json 读取，实测 < 1 ms），
+ * 超出窗口的目录一律当「找不到」（改名当下会补写新指针，正常路径进不了这里）。
+ */
+export const MAX_FALLBACK_DIRS = 32;
 
 /** 触发检测的 session_start reason。CLI 恢复（`pi --session`）的 reason 是
  *  `startup`，进程内 `/resume` 才是 `resume`——只判 resume 会漏掉主场景。 */
@@ -89,9 +105,16 @@ export interface ResolvePointerDeps {
 /**
  * 指针 → 清单。
  *
- * 先按「团队名/会话号」直接读（1 次）。读不到、或读到的清单不是这个会话号
- * （改名后目录已搬走），再按会话号在团队目录里做一次有界查找。改名路径上才
- * 会走回退，正常路径零额外读取。
+ * 先按「团队名/会话号」直接读（主路径，1 次）。读不到、或读到的清单不是这个
+ * 会话号（改名后目录已搬走），再按会话号在团队目录里做一次**有界**查找：
+ * 最多看 `MAX_FALLBACK_DIRS = 32` 个团队目录，且命中即停。
+ *
+ * 成本口径（实际最坏值，可据此判断该不该改数）：
+ * - 主路径：1 次 `readManifest`（单个小 json，约 0.014 ms），不列目录。
+ * - 回退路径：1 次直读 + 1 次 `readdirSync(sessions)` + ≤32 次 `readManifest`，
+ *   实测 < 1 ms；本机 696 个目录若全扫则约 9.5 ms/指针，与「启动不扫目录」的
+ *   口径矛盾，故设硬上界。超出窗口 = 当找不到（改名成功时会补写新指针，
+ *   正常路径不会落到这里）。
  *
  * 返回的 `displayName` 永远是**目录名**——与 `/team resume`「目录名权威」一致。
  */
@@ -105,14 +128,18 @@ export function resolvePointerManifest(
     return { manifest: direct, displayName: pointer.teamName };
   }
 
+  // 回退路径（改名搬目录后）：有界窗口 + 命中即停。见 MAX_FALLBACK_DIRS 的成本口径。
   let dirs: string[];
   try {
     dirs = deps.listTeamDirs();
   } catch {
     return null;
   }
+  let scanned = 0;
   for (const dir of dirs) {
+    if (scanned >= MAX_FALLBACK_DIRS) break; // 硬上界：窗口外的目录不读
     if (dir === pointer.teamName) continue; // 已读过
+    scanned++;
     const found = deps.readManifest(join(rootDir, "sessions", dir, pointer.sessionId, "session.json"));
     if (found && found.sessionId === pointer.sessionId) {
       return { manifest: found, displayName: dir };
@@ -141,11 +168,23 @@ export function countLiveMemberPids(deps: CountLivePidsDeps): number {
   return alive;
 }
 
-/** `2026-12-02 03:10`（本地时间，分钟粒度——秒对用户无意义）。 */
+/**
+ * `2026-12-02 03:10`（本地时间，分钟粒度——秒对用户无意义）。
+ * 非有限值（NaN / ±Infinity，损坏的清单字段）→「未知」：宁可不给时间，也不把
+ * `NaN-NaN-NaN NaN:NaN` 印到用户面前。
+ */
 export function formatTimestamp(ms: number): string {
+  if (!Number.isFinite(ms)) return "未知";
   const d = new Date(ms);
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/** 最近的在前；非有限时间当「无活跃时间」排到最后（不进比较，避免 NaN 传染顺序）。 */
+function byRecencyDesc(a: HintCandidate, b: HintCandidate): number {
+  const left = Number.isFinite(a.lastActiveAt) ? a.lastActiveAt : Number.NEGATIVE_INFINITY;
+  const right = Number.isFinite(b.lastActiveAt) ? b.lastActiveAt : Number.NEGATIVE_INFINITY;
+  return right - left;
 }
 
 function membersPhrase(startedMembers: number): string {
@@ -167,7 +206,7 @@ export function formatHintEntryText(
   detectedAt: number
 ): string {
   if (candidates.length === 0) return "";
-  const sorted = [...candidates].sort((a, b) => b.lastActiveAt - a.lastActiveAt);
+  const sorted = [...candidates].sort(byRecencyDesc);
   const lines: string[] = ["⚠️ 团队会话没有正常结束", ""];
 
   if (sorted.length === 1) {
@@ -230,7 +269,7 @@ export function buildHintEntry(
   candidates: readonly HintCandidate[],
   detectedAt: number
 ): { data: TeamResumeHintData; text: string } {
-  const sorted = [...candidates].sort((a, b) => b.lastActiveAt - a.lastActiveAt);
+  const sorted = [...candidates].sort(byRecencyDesc);
   return {
     data: {
       v: 1,
@@ -317,12 +356,16 @@ export interface HintDetection {
  *
  * 无指针（升级前的旧会话且没有进场通知）→ 立刻返回，**不读任何清单**：
  * 不做兜底扫描，因为扫描无法判断哪一条属于这个 pi 会话，猜错就是错误命令。
+ *
+ * 读盘上界：最近 `MAX_HINT_POINTERS_READ = 5` 个指针 ×（主路径 1 次直读 | 改名回退
+ * ≤1+32 次）。展示上限是另一个数（`MAX_LISTED_SESSIONS = 3`），所以候选 4–5 个时
+ * 条目里会出现「另有 N 个更早的会话」——N 只覆盖这个读取窗口，不声称看到过更早历史。
  */
 export function detectInterruptedHints(deps: DetectHintDeps): HintDetection {
   const empty: HintDetection = { candidates: [], signature: "" };
   if (!deps.currentPiSessionId) return empty;
 
-  const pointers = findTeamSessionPointers(deps.entries, MAX_HINT_CANDIDATES);
+  const pointers = findTeamSessionPointers(deps.entries, MAX_HINT_POINTERS_READ);
   if (pointers.length === 0) return empty;
 
   const candidates: HintCandidate[] = [];

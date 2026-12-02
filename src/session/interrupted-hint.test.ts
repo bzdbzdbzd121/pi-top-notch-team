@@ -6,13 +6,16 @@ import {
   decideInterrupted,
   detectInterruptedHints,
   findHintEntryWithSignature,
+  formatHintEntryText,
   formatTimestamp,
   hintSignature,
   listTeamDirsUnderSessions,
   maybeShowInterruptedHint,
   resolvePointerManifest,
   TEAM_RESUME_HINT_CUSTOM_TYPE,
-  MAX_HINT_CANDIDATES,
+  MAX_HINT_POINTERS_READ,
+  MAX_LISTED_SESSIONS,
+  MAX_FALLBACK_DIRS,
   type HintCandidate,
 } from "./interrupted-hint";
 import { TEAM_SESSION_LINK_CUSTOM_TYPE } from "./team-link";
@@ -144,6 +147,45 @@ describe("resolvePointerManifest", () => {
     ).toEqual({ manifest: wanted, displayName: "real-dir" });
   });
 
+  it("bounds the rename fallback to MAX_FALLBACK_DIRS directories (stops reading past the window)", () => {
+    const dirs = Array.from({ length: MAX_FALLBACK_DIRS + 8 }, (_, i) => `dir-${String(i).padStart(3, "0")}`);
+    const readManifest = vi.fn((_path: string) => null);
+
+    const result = resolvePointerManifest({
+      rootDir,
+      pointer: { teamName: "old-name", sessionId: "sid", source: "link" },
+      readManifest,
+      listTeamDirs: () => dirs,
+    });
+
+    expect(result).toBeNull();
+    // 1 次直读 + 恰好 MAX_FALLBACK_DIRS 次回退读；窗口外的目录一律不读
+    expect(readManifest.mock.calls.length).toBe(1 + MAX_FALLBACK_DIRS);
+    const readPaths = readManifest.mock.calls.map(([path]) => path as string);
+    for (const skipped of dirs.slice(MAX_FALLBACK_DIRS)) {
+      expect(readPaths.some((path) => path.includes(`/${skipped}/`))).toBe(false);
+    }
+  });
+
+  it("the fallback stops at the first hit inside the window", () => {
+    const hit = manifest();
+    const listTeamDirs = vi.fn(() => ["a-dir", "b-dir", "c-dir"]);
+    const readManifest = vi.fn((path: string) =>
+      path.includes("/b-dir/") ? hit : null
+    );
+
+    expect(
+      resolvePointerManifest({
+        rootDir,
+        pointer: { teamName: "gone", sessionId: "mx4zzc6x-z5rn", source: "link" },
+        readManifest,
+        listTeamDirs,
+      })
+    ).toEqual({ manifest: hit, displayName: "b-dir" });
+    // 直读 1 次 + a-dir + b-dir（命中即停，c-dir 不再读）
+    expect(readManifest.mock.calls.length).toBe(3);
+  });
+
   it("returns null when nothing matches, or when the directory listing throws", () => {
     expect(
       resolvePointerManifest({
@@ -244,6 +286,39 @@ describe("buildHintEntry / buildFooterText", () => {
     );
   });
 
+  it("treats a non-finite lastActiveAt as unknown (no NaN in the copy, sorted last)", () => {
+    expect(formatTimestamp(Number.NaN)).toBe("未知");
+    expect(formatTimestamp(Number.POSITIVE_INFINITY)).toBe("未知");
+    expect(formatTimestamp(Number.NEGATIVE_INFINITY)).toBe("未知");
+
+    const { data, text } = buildHintEntry(
+      [
+        candidate({ sessionId: "s-nan", displayName: "broken", lastActiveAt: Number.NaN }),
+        candidate({ sessionId: "s-old", displayName: "old", lastActiveAt: T1 }),
+        candidate({ sessionId: "s-new", displayName: "new", lastActiveAt: T2 }),
+      ],
+      NOW
+    );
+    // 非法时间排在最后，不让 NaN 参进比较
+    expect(data.sessions.map((x) => x.sessionId)).toEqual(["s-new", "s-old", "s-nan"]);
+    expect(text).not.toContain("NaN");
+    expect(text).toContain("最后活跃：未知");
+  });
+
+  it("lists only MAX_LISTED_SESSIONS and the rest line is reachable from the production window", () => {
+    // 读取上限 5 → 候选 5 → 列 3 + 「另有 2 个」（仅覆盖读取窗口）
+    const five = Array.from({ length: MAX_HINT_POINTERS_READ }, (_, i) =>
+      candidate({ sessionId: `s-${i}`, displayName: `t-${i}`, lastActiveAt: T1 + i })
+    );
+    const { text } = buildHintEntry(five, NOW);
+    expect(text).toContain("另有 2 个更早的会话");
+    expect(text).toContain("/team resume --all");
+    // 最新的 3 条入选；更早的两条只在「另有 2 个」里计数
+    expect(text).toContain("「t-4」");
+    expect(text).not.toContain("「t-1」");
+    expect(text).not.toContain("「t-0」");
+  });
+
   it("hintSignature is order independent", () => {
     const a = candidate({ sessionId: "s-1" });
     const b = candidate({ sessionId: "s-2" });
@@ -340,10 +415,12 @@ describe("detectInterruptedHints", () => {
     expect(result.candidates.map((c) => c.sessionId)).toEqual(["s-mine"]);
   });
 
-  it("reads at most MAX_HINT_CANDIDATES manifests", () => {
-    const readManifest = vi.fn(() => manifest({ piSessionId: "pi-A" }));
-    const entries = Array.from({ length: MAX_HINT_CANDIDATES + 2 }, (_, i) =>
-      linkEntry(`s-${i}`, "think-tank-dev")
+  it("reads up to MAX_HINT_POINTERS_READ pointers (read cap decoupled from the display cap)", () => {
+    const readManifest = vi.fn((path: string) =>
+      manifest({ sessionId: path.split("/").slice(-2)[0], piSessionId: "pi-A" })
+    );
+    const entries = Array.from({ length: MAX_HINT_POINTERS_READ + 3 }, (_, i) =>
+      linkEntry(`s-${String(i).padStart(2, "0")}`, "think-tank-dev")
     );
     const result = detectInterruptedHints({
       ...base,
@@ -351,8 +428,11 @@ describe("detectInterruptedHints", () => {
       readManifest,
       listTeamDirs: () => [],
     });
-    expect(readManifest.mock.calls.length).toBeLessThanOrEqual(MAX_HINT_CANDIDATES);
-    expect(result.candidates.length).toBeLessThanOrEqual(MAX_HINT_CANDIDATES);
+    // 5 次直读（每个指针 1 次），不是 3 次；也不是全量
+    expect(readManifest.mock.calls.length).toBe(MAX_HINT_POINTERS_READ);
+    expect(result.candidates).toHaveLength(MAX_HINT_POINTERS_READ);
+    // 展示上限单独存在（3 条 + 「另有 N 个」）
+    expect(MAX_LISTED_SESSIONS).toBeLessThan(MAX_HINT_POINTERS_READ);
   });
 });
 
@@ -422,6 +502,25 @@ describe("maybeShowInterruptedHint — 接线判定", () => {
     expect(maybeShowInterruptedHint(deps)).toEqual({ candidates: 0, appended: false });
     expect(deps.setFooter).toHaveBeenCalledWith(undefined);
     expect(deps.readManifest).not.toHaveBeenCalled();
+  });
+
+  it("five candidates ⇒ entry carries all five and the render lists 3 + 另有 2 个", () => {
+    const deps = {
+      ...baseDeps(),
+      entries: Array.from({ length: 5 }, (_, i) => linkEntry(`s-${i}`, "think-tank-dev")) as readonly unknown[],
+      readManifest: (path: string) =>
+        manifest({ sessionId: path.split("/").slice(-2)[0], piSessionId: "pi-A" }),
+      listTeamDirs: () => ["think-tank-dev"],
+    };
+    const result = maybeShowInterruptedHint(deps);
+
+    expect(result).toEqual({ candidates: 5, appended: true });
+    const [, data] = (deps.appendEntry as any).mock.calls[0];
+    expect(data.sessions).toHaveLength(5);
+    // 渲染路径（条目渲染器同样调用该函数）必须出现截断行
+    const rendered = formatHintEntryText(data.sessions, data.detectedAt);
+    expect(rendered).toContain("另有 2 个更早的会话");
+    expect(rendered).toContain("/team resume --all");
   });
 
   it("dedupes by signature against the COMPACTION-VISIBLE entries", () => {

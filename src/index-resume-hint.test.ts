@@ -303,6 +303,32 @@ describe("中断团队会话提示 — 启动接线（阶段 3）", () => {
     expect(pi.appendEntry).not.toHaveBeenCalled();
   });
 
+  it("生产路径可达：「另有 N 个」出现在多会话时的渲染结果里（读取窗口 5 → 列 3 + 另有 2 个）", async () => {
+    // 5 个都是 active 且归当前 pi 会话
+    const ids = ["cs-1", "cs-2", "cs-3", "cs-4", "cs-5"];
+    ids.forEach((id, i) => writeManifest({ piSessionId: PI_SESSION, lastActiveAt: LAST_ACTIVE + i }, TEAM, id));
+
+    const sessionStart = getHandler("session_start");
+    // 最新在前：指针按历史顺序写入，最新的在末尾
+    const ctx = ctxFor({ entries: ids.map((id) => linkEntry(id, TEAM)) });
+
+    await sessionStart({ type: "session_start", reason: "startup" }, ctx);
+
+    const appendEntry = pi.appendEntry as ReturnType<typeof vi.fn>;
+    expect(appendEntry).toHaveBeenCalledTimes(1);
+    const [, data] = appendEntry.mock.calls[0];
+    expect(data.sessions).toHaveLength(5);
+    // 渲染器用同一函数生成正文 → 截断行必须真的出现
+    const renderMod = await import("./session/interrupted-hint");
+    const rendered = renderMod.formatHintEntryText(data.sessions, data.detectedAt);
+    expect(rendered).toContain("另有 2 个更早的会话");
+    expect(rendered).toContain("/team resume --all");
+    // 底栏仍是「N 个未恢复 + 最短命令」
+    expect(statusCalls(ctx)).toEqual([
+      [TEAM_RESUME_HINT_STATUS_KEY, "⚠️ 5 个团队会话未恢复 — /team resume --all"],
+    ]);
+  });
+
   it("dedupes by signature against compaction-visible entries (footer still shows)", async () => {
     writeManifest({ piSessionId: PI_SESSION });
     const sessionStart = getHandler("session_start");
