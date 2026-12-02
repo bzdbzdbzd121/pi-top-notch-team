@@ -51,6 +51,7 @@ function createMockPi(): ExtensionAPI {
     registerProvider: vi.fn(),
     unregisterProvider: vi.fn(),
     registerMessageRenderer: vi.fn(),
+    registerEntryRenderer: vi.fn(),
     registerShortcut: vi.fn(),
     registerFlag: vi.fn(),
     getFlag: vi.fn(),

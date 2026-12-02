@@ -30,11 +30,11 @@ function realSessionManagerTarget() {
   };
 }
 
-function linkEntry(sessionId: string, teamName: string, at = 1) {
+function linkEntry(sessionId: string, teamName: string) {
   return {
     type: "custom",
     customType: TEAM_SESSION_LINK_CUSTOM_TYPE,
-    data: { v: 1, teamName, sessionId, at },
+    data: { v: 1, teamName, sessionId },
   };
 }
 
@@ -52,13 +52,14 @@ describe("appendTeamSessionLink", () => {
   it("round-trips through the real session manager as type:\"custom\" + data", () => {
     const { sessionManager, pi } = realSessionManagerTarget();
 
-    appendTeamSessionLink(pi, { teamName: "team-a", sessionId: "sid-1" }, 1234);
+    appendTeamSessionLink(pi, { teamName: "team-a", sessionId: "sid-1" });
 
     const entries: any[] = sessionManager.getEntries();
     const stored = entries.find((e) => e?.customType === TEAM_SESSION_LINK_CUSTOM_TYPE);
     expect(stored).toBeDefined();
     expect(stored.type).toBe("custom");
-    expect(stored.data).toEqual({ v: 1, teamName: "team-a", sessionId: "sid-1", at: 1234 });
+    // 形状 = v + teamName + sessionId。不存 at：时间戳由条目自身的 timestamp 承担
+    expect(stored.data).toEqual({ v: 1, teamName: "team-a", sessionId: "sid-1" });
     // The reader path is fed by exactly what was persisted — no re-shaping.
     expect(findTeamSessionPointers(entries)).toEqual([
       { teamName: "team-a", sessionId: "sid-1", source: "link" },
@@ -86,11 +87,12 @@ describe("appendTeamSessionLink", () => {
 
 describe("findTeamSessionPointers", () => {
   it("recognizes both shapes (custom link entry, session-entry notice)", () => {
+    // 最新在前：notice 在后，所以排第一
     expect(
       findTeamSessionPointers([linkEntry("sid-1", "team-a"), noticeEntry("sid-2", "team-b")])
     ).toEqual([
-      { teamName: "team-a", sessionId: "sid-1", source: "link" },
       { teamName: "team-b", sessionId: "sid-2", source: "notice" },
+      { teamName: "team-a", sessionId: "sid-1", source: "link" },
     ]);
   });
 
@@ -122,10 +124,10 @@ describe("findTeamSessionPointers", () => {
       linkEntry("sid-2", "other"),
       linkEntry("sid-1", "new-name"),
     ];
-    // 顺序按「每个会话最后一次出现」的时间先后（sid-2 的最新一条在 sid-1 之前）
+    // 最新在前：sid-1 的最后一条指针在历史末尾 → 排第一
     expect(findTeamSessionPointers(entries)).toEqual([
-      { teamName: "other", sessionId: "sid-2", source: "link" },
       { teamName: "new-name", sessionId: "sid-1", source: "link" },
+      { teamName: "other", sessionId: "sid-2", source: "link" },
     ]);
   });
 
@@ -141,7 +143,7 @@ describe("findTeamSessionPointers", () => {
       linkEntry(`sid-${i}`, `team-${i}`)
     );
     const pointers = findTeamSessionPointers(entries);
-    expect(pointers.map((p) => p.sessionId)).toEqual(["sid-2", "sid-3", "sid-4", "sid-5", "sid-6"]);
+    expect(pointers.map((p) => p.sessionId)).toEqual(["sid-6", "sid-5", "sid-4", "sid-3", "sid-2"]);
     // 上限可覆盖（阶段 3 不需要，但保持纯函数可测）
     expect(findTeamSessionPointers(entries, 1).map((p) => p.sessionId)).toEqual(["sid-6"]);
     expect(findTeamSessionPointers(entries, 0)).toEqual([]);

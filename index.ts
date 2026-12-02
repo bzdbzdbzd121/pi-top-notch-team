@@ -8,6 +8,7 @@ import {
   setManifestPiSessionId,
   syncActiveManifest,
   resetManifestRuntimeContext,
+  readManifestFile,
 } from "./src/session/manifest";
 import type { TeamContext } from "./src/session/context";
 import { getRootDir } from "./src/config";
@@ -62,6 +63,14 @@ import { buildWorkflowPrompt, WORKFLOW_ACTIVATION_BANNER } from "./src/prompts/w
 import { createTlReadGuard, createDesignReadGuard } from "./src/session/tl-read-guard";
 import { enforceSessionToolVisibility, SESSION_TOOL_NAMES } from "./src/session/session-tool-visibility";
 import { appendTeamSessionLink } from "./src/session/team-link";
+import {
+  TEAM_RESUME_HINT_CUSTOM_TYPE,
+  TEAM_RESUME_HINT_STATUS_KEY,
+  maybeShowInterruptedHint,
+  listTeamDirsUnderSessions,
+  isPidAlive,
+} from "./src/session/interrupted-hint";
+import { renderInterruptedHint } from "./src/ui/interrupted-hint-entry";
 import {
   buildTeamModeSnapshot, createTeamGateway, latestTeamModeHash, latestTeamModeStateHash,
   TEAM_GATEWAY, TEAM_MODE_SNAPSHOT, teamModeMessage,
@@ -274,6 +283,12 @@ export default function (pi: ExtensionAPI) {
       return teamModeEditorInstance;
     });
   };
+
+  // ── 中断团队会话提示的条目渲染器（恢复提示方案阶段 3）──
+  // 必须在扩展工厂（加载期）注册：等到 session_start 再注册就晚了——启动路径的
+  // 历史回放（renderInitialMessages → renderSessionEntries）已经跑完，提示会静默
+  // 消失。渲染器只做只读展示，条目不进模型上下文。
+  pi.registerEntryRenderer(TEAM_RESUME_HINT_CUSTOM_TYPE, renderInterruptedHint);
 
   pi.registerShortcut("alt+t", {
     description: "Member Inspector（成员检视浮窗）",
@@ -1068,6 +1083,10 @@ export default function (pi: ExtensionAPI) {
   // processes are stopped best-effort so no orphan keeps appending to a
   // session file a later resume would reopen.
   pi.on("session_shutdown", () => {
+    // 中断团队会话提示：无团队会话时底栏也可能存在（正是「未恢复」场景），
+    // 所以清理必须无条件执行、不得包进下方 if (_session.active) 团队会话条件内。
+    sessionUiRef?.setStatus(TEAM_RESUME_HINT_STATUS_KEY, undefined);
+
     // Per-session settings (临时设置) 补充失效通道：无条件清内存（不清快照，快照
     // 保留供 /team resume）。必须无条件执行——不得包进下方 if (_session.active)
     // 团队会话条件内（无团队会话时同样要清，防止跨 /new 泄漏）。
@@ -1163,6 +1182,30 @@ export default function (pi: ExtensionAPI) {
         teamCtx.entryNoticeTurnsRemaining = 0;
         resetManifestRuntimeContext();
       }
+    }
+
+    // ── Part 1.5: 中断团队会话提示（恢复提示方案阶段 3）──
+    // 放在陈旧会话清理之后：清理会 endSession()，先判后清会自相矛盾。
+    // 整体 try/catch——session_start 抛错会打断 pi 的会话初始化链；提示失败只能
+    // 意味着「这次不提示」。检测同步、无网络、不 notify，不触发模型回合。
+    try {
+      maybeShowInterruptedHint({
+        rootDir: getRootDir(),
+        mode: ctx.mode,
+        reason: (event as { reason?: string } | undefined)?.reason,
+        sessionActive: getSessionState().active,
+        currentPiSessionId: ctx.sessionManager?.getSessionId?.(),
+        entries: ctx.sessionManager?.getEntries?.() ?? [],
+        contextEntries: ctx.sessionManager?.buildContextEntries?.() ?? [],
+        readManifest: readManifestFile,
+        listTeamDirs: () => listTeamDirsUnderSessions(getRootDir()),
+        isAlive: isPidAlive,
+        now: Date.now(),
+        setFooter: (text) => ctx.ui.setStatus(TEAM_RESUME_HINT_STATUS_KEY, text),
+        appendEntry: (customType, data) => pi.appendEntry(customType, data),
+      });
+    } catch {
+      // fail-open：提示是辅助信息，绝不能阻断启动
     }
 
     // Part 2: Register autocomplete + editor component
@@ -1276,6 +1319,10 @@ export default function (pi: ExtensionAPI) {
 
   // Wire UI lifecycle hooks so commands/team.ts can install/uninstall immediately
   teamCtx.onSessionStart = (ui) => {
+    // 中断团队会话提示底栏清掉：团队会话已开会/恢复，提示自然失效。
+    // 必须在钩子开头（任何早退分支之前）：resume 路径也要清。
+    ui.setStatus(TEAM_RESUME_HINT_STATUS_KEY, undefined);
+
     // Per-session settings (临时设置) 写盘钩子（阶段 3）：团队会话活跃期间 overlay 变更
     // 即时写快照到当前会话目录（resume 恢复通道）。覆盖 /team start、/team dynamic、
     // /team resume（都经此钩子）；onSessionEnd 置 null（stop 后变更纯内存，S6）。
@@ -1375,6 +1422,8 @@ export default function (pi: ExtensionAPI) {
 
     // Clear the inspector shortcut hint
     sessionUiRef?.setStatus("team-inspector-hint", undefined);
+    // Clear the interrupted-team-session hint (team session is no longer pending)
+    sessionUiRef?.setStatus(TEAM_RESUME_HINT_STATUS_KEY, undefined);
 
     // Restore default editor border
     if (teamModeEditorInstance) {

@@ -27,7 +27,6 @@ export interface TeamSessionLinkData {
   v: 1;
   teamName: string;
   sessionId: string;
-  at: number;
 }
 
 /** `pi.appendEntry` 的最小子集（便于测试注入；生产传 ExtensionAPI）。 */
@@ -44,8 +43,7 @@ export interface TeamSessionLinkTarget {
  */
 export function appendTeamSessionLink(
   pi: TeamSessionLinkTarget,
-  input: { teamName: string; sessionId: string | null | undefined },
-  now: number = Date.now()
+  input: { teamName: string; sessionId: string | null | undefined }
 ): void {
   if (!input.sessionId) return;
   try {
@@ -53,7 +51,6 @@ export function appendTeamSessionLink(
       v: 1,
       teamName: input.teamName,
       sessionId: input.sessionId,
-      at: now,
     };
     pi.appendEntry(TEAM_SESSION_LINK_CUSTOM_TYPE, data);
   } catch {
@@ -78,6 +75,7 @@ function readPointer(entry: unknown): TeamSessionPointer | null {
   if (e.type === "custom" && e.customType === TEAM_SESSION_LINK_CUSTOM_TYPE) {
     const data = e.data;
     if (!data || typeof data !== "object") return null;
+    if (data.v !== 1) return null; // 只认 v1；未知版本一律丢弃（不猜字段含义）
     if (typeof data.teamName !== "string") return null;
     if (typeof data.sessionId !== "string" || data.sessionId === "") return null;
     return { teamName: data.teamName, sessionId: data.sessionId, source: "link" };
@@ -102,9 +100,14 @@ function readPointer(entry: unknown): TeamSessionPointer | null {
  * 语义（阶段 3 消费）：
  * - 按 `sessionId` 去重，**保留最后一条出现的 `teamName`**：改过名的会话里旧名
  *   指针仍在，最新一条才是当前名字。
- * - 只返回**最近** `limit` 个不同会话，顺序按每个会话最后一条指针的出现先后（早 → 晚）。
- *   从后往前扫天然满足「最新名字优先」+ 有界工作量：命中上限即可停，不必解析整部历史。
- * - 空 `sessionId`、其它 `kind` 的 notice、以及所有非结构化形态一律丢弃。
+ * - **最新在前**（与查找方向一致：从历史末尾往前扫）。只返回最近 `limit` 个不同会话，
+ *   命中上限即可停，不必解析整部历史。
+ * - 空 `sessionId`、`v !== 1` 的指针、其它 `kind` 的 notice、以及所有非结构化形态一律丢弃。
+ *
+ * 调用方提醒：`sessionManager.getEntries()` 返回的是**包含已 rewind/分支的完整条目流**，
+ * 指针本身不带状态（同一个会话可能在多个分支里被进过）。本函数只负责「有哪些指针」，
+ * 是否提示必须由消费者按清单（status/所有权）另行过滤——阶段 3 的 `decideInterrupted`
+ * 就是那个过滤器。
  *
  * 纯函数、零 IO：条目来自 `ctx.sessionManager.getEntries()`（或测试夹具）。
  */
@@ -116,13 +119,13 @@ export function findTeamSessionPointers(
   const cap = Math.floor(limit);
   if (!Number.isFinite(cap) || cap <= 0) return [];
 
-  const newestFirst: TeamSessionPointer[] = [];
+  const pointers: TeamSessionPointer[] = [];
   const seen = new Set<string>();
-  for (let i = entries.length - 1; i >= 0 && newestFirst.length < cap; i--) {
+  for (let i = entries.length - 1; i >= 0 && pointers.length < cap; i--) {
     const pointer = readPointer(entries[i]);
     if (!pointer || seen.has(pointer.sessionId)) continue;
     seen.add(pointer.sessionId);
-    newestFirst.push(pointer);
+    pointers.push(pointer);
   }
-  return newestFirst.reverse();
+  return pointers;
 }

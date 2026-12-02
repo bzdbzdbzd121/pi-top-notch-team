@@ -72,6 +72,7 @@ function createMockPi(): ExtensionAPI {
     registerProvider: vi.fn(),
     unregisterProvider: vi.fn(),
     registerMessageRenderer: vi.fn(),
+    registerEntryRenderer: vi.fn(),
     registerShortcut: vi.fn(),
     registerFlag: vi.fn(),
     getFlag: vi.fn(),
@@ -2195,7 +2196,14 @@ describe("per-session settings wiring (阶段 2)", () => {
     // session_shutdown 不写清单，也不清所有权字段（resetManifestRuntimeContext 不碰它）
     const shutdown = getHandler("session_shutdown");
     await shutdown({ type: "session_shutdown" });
-    expect(manifestMod.readManifestFile(path)!.piSessionId).toBe("pi-session-A");
+
+    // 真正的回归点：shutdown 之后**同一个 pi 会话**里再开一个团队会话，
+    // 新清单仍带该 pi 会话 id（否则「/team stop → /team start」会丢身份）
+    stateMod.startSession(team as any, { sessionId: "sid-2" });
+    expect(manifestMod.syncActiveManifest()).toBe(true);
+    expect(
+      manifestMod.readManifestFile(manifestMod.getManifestPath(tmpDir, "wired-team", "sid-2"))!.piSessionId
+    ).toBe("pi-session-A");
   });
 
   it("wiring lock: index.ts reads settings ONLY through the getEffectiveSettings entry", async () => {

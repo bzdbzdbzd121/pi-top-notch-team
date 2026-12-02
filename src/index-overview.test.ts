@@ -31,7 +31,7 @@ describe("index overview session wiring", () => {
     process.env.TOP_NOTCH_TEAM_ROOT = root;
     const tools: any[] = [];
     pi = {
-      registerShortcut: vi.fn(), registerCommand: vi.fn(),
+      registerShortcut: vi.fn(), registerCommand: vi.fn(), registerEntryRenderer: vi.fn(),
       registerTool: vi.fn((def: any) => tools.push(def)), on: vi.fn(),
       getAllTools: () => tools, getActiveTools: () => tools.map(def => def.name),
       setActiveTools: vi.fn(), sendMessage: vi.fn(), sendUserMessage: vi.fn(),
