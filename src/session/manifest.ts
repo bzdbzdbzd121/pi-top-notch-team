@@ -89,7 +89,10 @@ export function setManifestRuntimeContext(patch: Partial<ManifestRuntimeContext>
   runtimeCtx = { ...runtimeCtx, ...patch };
 }
 
-/** Reset runtime context to defaults (called on session teardown). */
+/** Reset runtime context to defaults (called on session teardown).
+ *  刻意不碰 piSessionId（见下方的模块级所有权字段）：它属于 pi 会话生命周期，
+ *  不属于团队会话生命周期，清掉会让 `/team stop` → `/team start` 的第二个
+ *  团队会话丢失所有权身份。 */
 export function resetManifestRuntimeContext(): void {
   runtimeCtx = { isDynamic: false, dynamicPhase: "design", agentInitiatedTask: null };
 }

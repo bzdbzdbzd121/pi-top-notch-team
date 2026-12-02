@@ -2141,6 +2141,29 @@ describe("per-session settings wiring (阶段 2)", () => {
     }
   });
 
+  it("manifest ownership wiring: session_start feeds the pi session id into the manifest (survives shutdown)", async () => {
+    // 动态 import：beforeEach 的 vi.resetModules() 会重建模块注册表，静态 import 的
+    // 实例与 index.ts 用的是不同副本（与同块 sessionSettingsMod 同理）。
+    const stateMod = await import("./session/state");
+    const manifestMod = await import("./session/manifest");
+    const team = { name: "wired-team", description: "接线测试", members: [] };
+
+    const sessionStart = getHandler("session_start");
+    await sessionStart({ type: "session_start" }, ctxWithSessionId("pi-session-A"));
+
+    // /team start 路径：开团队会话 + 同步清单
+    stateMod.startSession(team as any, { sessionId: "sid-1" });
+    expect(manifestMod.syncActiveManifest()).toBe(true);
+
+    const path = manifestMod.getManifestPath(tmpDir, "wired-team", "sid-1");
+    expect(manifestMod.readManifestFile(path)!.piSessionId).toBe("pi-session-A");
+
+    // session_shutdown 不写清单，也不清所有权字段（resetManifestRuntimeContext 不碰它）
+    const shutdown = getHandler("session_shutdown");
+    await shutdown({ type: "session_shutdown" });
+    expect(manifestMod.readManifestFile(path)!.piSessionId).toBe("pi-session-A");
+  });
+
   it("wiring lock: index.ts reads settings ONLY through the getEffectiveSettings entry", async () => {
     const source = readFileSync(new URL("../index.ts", import.meta.url), "utf-8");
     // 阶段 5：合并层入口收敛到 session-settings.loadEffectiveSettings——
