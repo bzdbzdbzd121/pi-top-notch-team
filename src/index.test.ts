@@ -72,6 +72,7 @@ function createMockPi(): ExtensionAPI {
     registerProvider: vi.fn(),
     unregisterProvider: vi.fn(),
     registerMessageRenderer: vi.fn(),
+    registerEntryRenderer: vi.fn(),
     registerShortcut: vi.fn(),
     registerFlag: vi.fn(),
     getFlag: vi.fn(),
@@ -964,6 +965,40 @@ describe("design-phase read limiter in tool_call handler", () => {
   it("allows set_team_name in the design phase (naming must happen before members start)", () => {
     const toolCall = getHandler("tool_call");
     expect(toolCall({ toolName: "set_team_name", input: { name: "登录重构" } })).toBeUndefined();
+  });
+
+  it("改名成功后追加一条带新团队名的会话指针（阶段 2，写点④）", async () => {
+    // 动态 import：beforeEach 的 vi.resetModules() 重建了模块注册表。
+    const stateMod = await import("./session/state");
+    const linkMod = await import("./session/team-link");
+
+    const toolDef = (pi.registerTool as ReturnType<typeof vi.fn>).mock.calls
+      .map(([def]: any) => def)
+      .find((def: any) => def?.name === "set_team_name");
+    expect(toolDef).toBeDefined();
+
+    const sessionId = stateMod.getSessionState().sessionId!;
+    // bootstrap 已写一条（未命名兜底名）——先把它留在 calls[0]，再清空重数
+    const appendEntry = pi.appendEntry as ReturnType<typeof vi.fn>;
+    expect(appendEntry).toHaveBeenCalledTimes(1);
+    appendEntry.mockClear();
+
+    const result = await toolDef.execute("call-1", { name: "登录重构" }, undefined, undefined, createMockContext());
+    expect(result.isError).not.toBe(true);
+
+    // 恰好新增一条（不是重写全部）
+    expect(appendEntry).toHaveBeenCalledTimes(1);
+    const [customType, data] = appendEntry.mock.calls[0];
+    expect(customType).toBe(linkMod.TEAM_SESSION_LINK_CUSTOM_TYPE);
+    expect(data).toMatchObject({ v: 1, teamName: "登录重构", sessionId });
+
+    // 按 sessionId 去重 → 只有最新一条参与判定
+    const pointers = linkMod.findTeamSessionPointers([
+      { type: "custom", customType: linkMod.TEAM_SESSION_LINK_CUSTOM_TYPE,
+        data: { v: 1, teamName: stateMod.getSessionState().teamDefinition!.name, sessionId, at: 1 } },
+      { type: "custom", customType, data },
+    ]);
+    expect(pointers).toEqual([{ teamName: "登录重构", sessionId, source: "link" }]);
   });
 
   it("session_shutdown removes set_team_name from the active set (no leak past the session)", () => {
@@ -2139,6 +2174,36 @@ describe("per-session settings wiring (阶段 2)", () => {
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("manifest ownership wiring: session_start feeds the pi session id into the manifest (survives shutdown)", async () => {
+    // 动态 import：beforeEach 的 vi.resetModules() 会重建模块注册表，静态 import 的
+    // 实例与 index.ts 用的是不同副本（与同块 sessionSettingsMod 同理）。
+    const stateMod = await import("./session/state");
+    const manifestMod = await import("./session/manifest");
+    const team = { name: "wired-team", description: "接线测试", members: [] };
+
+    const sessionStart = getHandler("session_start");
+    await sessionStart({ type: "session_start" }, ctxWithSessionId("pi-session-A"));
+
+    // /team start 路径：开团队会话 + 同步清单
+    stateMod.startSession(team as any, { sessionId: "sid-1" });
+    expect(manifestMod.syncActiveManifest()).toBe(true);
+
+    const path = manifestMod.getManifestPath(tmpDir, "wired-team", "sid-1");
+    expect(manifestMod.readManifestFile(path)!.piSessionId).toBe("pi-session-A");
+
+    // session_shutdown 不写清单，也不清所有权字段（resetManifestRuntimeContext 不碰它）
+    const shutdown = getHandler("session_shutdown");
+    await shutdown({ type: "session_shutdown" });
+
+    // 真正的回归点：shutdown 之后**同一个 pi 会话**里再开一个团队会话，
+    // 新清单仍带该 pi 会话 id（否则「/team stop → /team start」会丢身份）
+    stateMod.startSession(team as any, { sessionId: "sid-2" });
+    expect(manifestMod.syncActiveManifest()).toBe(true);
+    expect(
+      manifestMod.readManifestFile(manifestMod.getManifestPath(tmpDir, "wired-team", "sid-2"))!.piSessionId
+    ).toBe("pi-session-A");
   });
 
   it("wiring lock: index.ts reads settings ONLY through the getEffectiveSettings entry", async () => {

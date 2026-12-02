@@ -17,6 +17,7 @@ function makeMockPi() {
   return {
     registerShortcut: vi.fn(),
     registerCommand: vi.fn(),
+    registerEntryRenderer: vi.fn(),
     registerTool: vi.fn(),
     on: vi.fn(),
     getActiveTools: () => [],

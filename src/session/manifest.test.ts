@@ -10,6 +10,7 @@ import {
   markManifestStopped,
   setManifestRuntimeContext,
   resetManifestRuntimeContext,
+  setManifestPiSessionId,
 } from "./manifest";
 import { startSession, endSession, markSharedContextWritten } from "./state";
 import type { TeamDefinition } from "../team/definition";
@@ -29,6 +30,9 @@ beforeEach(() => {
   rootDir = mkdtempSync(join(tmpdir(), "manifest-test-"));
   process.env.TOP_NOTCH_TEAM_ROOT = rootDir;
   resetManifestRuntimeContext();
+  // 所有权字段是模块级状态（刻意不随 resetManifestRuntimeContext 清理），
+  // 测试间必须显式归零，否则用例互相污染。
+  setManifestPiSessionId(undefined);
 });
 
 afterEach(() => {
@@ -142,6 +146,87 @@ describe("manifest sync", () => {
     expect(m.dynamicPhase).toBe("execution");
     expect(m.origin).toBe("agent");
     expect(m.agentInitiatedTask).toBe("做一件事");
+  });
+});
+
+describe("piSessionId 所有权字段", () => {
+  it("records the current pi session id on sync (version stays 1)", () => {
+    startSession(team, { sessionId: "s1" });
+    setManifestPiSessionId("pi-A");
+    syncActiveManifest();
+
+    const m = readManifestFile(getManifestPath(rootDir, "think-tank", "s1"))!;
+    expect(m.piSessionId).toBe("pi-A");
+    expect(m.version).toBe(1);
+  });
+
+  it("keeps the field after /team stop (status flips, owner stays)", () => {
+    startSession(team, { sessionId: "s1" });
+    setManifestPiSessionId("pi-A");
+    syncActiveManifest();
+    endSession();
+
+    markManifestStopped("think-tank", "s1");
+    const m = readManifestFile(getManifestPath(rootDir, "think-tank", "s1"))!;
+    expect(m.status).toBe("stopped");
+    expect(m.piSessionId).toBe("pi-A");
+  });
+
+  it("overwrites the owner when another pi session resumes the same team session", () => {
+    startSession(team, { sessionId: "s1" });
+    setManifestPiSessionId("pi-A");
+    syncActiveManifest();
+    endSession();
+    markManifestStopped("think-tank", "s1");
+
+    // 另一个 pi 会话恢复同一团队会话：覆盖语义，绝不沿用旧所有者
+    setManifestPiSessionId("pi-B");
+    startSession(team, { sessionId: "s1" });
+    syncActiveManifest({ status: "active" });
+
+    const m = readManifestFile(getManifestPath(rootDir, "think-tank", "s1"))!;
+    expect(m.piSessionId).toBe("pi-B");
+  });
+
+  it("survives resetManifestRuntimeContext (same-process /team stop → /team start)", () => {
+    setManifestPiSessionId("pi-A");
+    startSession(team, { sessionId: "s1" });
+    syncActiveManifest();
+    endSession();
+    markManifestStopped("think-tank", "s1");
+    resetManifestRuntimeContext(); // teardown 清理团队会话生命周期状态
+
+    startSession(team, { sessionId: "s2" });
+    syncActiveManifest();
+    const m2 = readManifestFile(getManifestPath(rootDir, "think-tank", "s2"))!;
+    expect(m2.piSessionId).toBe("pi-A");
+  });
+
+  it("omits the field when the pi session id is unknown, and never falls back to the old value", () => {
+    startSession(team, { sessionId: "s1" });
+    setManifestPiSessionId("pi-A");
+    syncActiveManifest();
+
+    setManifestPiSessionId(undefined);
+    expect(() => syncActiveManifest()).not.toThrow();
+    const m = readManifestFile(getManifestPath(rootDir, "think-tank", "s1"))!;
+    expect(m.piSessionId).toBeUndefined();
+    expect("piSessionId" in m).toBe(false);
+  });
+
+  it("reads legacy manifests without the field", () => {
+    const dir = join(rootDir, "sessions", "legacy-team", "s-legacy");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "session.json"), JSON.stringify({
+      version: 1, teamName: "legacy-team", sessionId: "s-legacy", origin: "user",
+      isDynamic: false, dynamicPhase: "execution", status: "active",
+      startedAt: 1, lastActiveAt: 2, sharedContextWritten: false, goal: null,
+      agentInitiatedTask: null, members: [], startedMembers: [], memberPids: {},
+    }));
+
+    const legacy = readManifestFile(getManifestPath(rootDir, "legacy-team", "s-legacy"));
+    expect(legacy).not.toBeNull();
+    expect(legacy!.piSessionId).toBeUndefined();
   });
 });
 

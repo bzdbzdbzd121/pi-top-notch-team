@@ -8,6 +8,7 @@ import {
   syncActiveManifest,
   type TeamSessionManifest,
 } from "../../session/manifest";
+import { appendTeamSessionLink } from "../../session/team-link";
 import { readTeam } from "../../team/store";
 import { getRootDir } from "../../config";
 import { loadSessionSettingsSnapshot } from "../../settings/session-settings";
@@ -226,6 +227,9 @@ export async function handleResume(
     dynamicPhase: manifest.dynamicPhase,
     agentInitiatedTask: manifest.agentInitiatedTask ?? null,
   });
+  // 会话内指针（阶段 2）：resume 后这条团队会话归当前 pi 会话（覆盖语义）。
+  // 必须在重启成员之前——成员 spawn 失败也不应丢了「怎么回来」的线索。
+  appendTeamSessionLink(pi, { teamName, sessionId: manifest.sessionId });
 
   teamCtx.router!.updateMembers(team.members.map((m) => m.name));
   if (manifest.isDynamic) {

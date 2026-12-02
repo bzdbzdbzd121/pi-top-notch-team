@@ -3,6 +3,7 @@ import type { TeamContext, SessionUI } from "../../session/context";
 import { startSession, getSessionState } from "../../session/state";
 import { ensureSharedContextFile } from "../../session/shared-context";
 import { setManifestRuntimeContext, syncActiveManifest } from "../../session/manifest";
+import { appendTeamSessionLink } from "../../session/team-link";
 import { SESSION_ENTRY_NOTICE_MAX_TURNS } from "../../prompts/session-transition-notice";
 import { readTeam } from "../../team/store";
 import { getRootDir } from "../../config";
@@ -39,6 +40,8 @@ export async function handleStart(
   // Persist the session manifest immediately (the /team resume anchor).
   setManifestRuntimeContext({ isDynamic: false, dynamicPhase: "design", agentInitiatedTask: null });
   syncActiveManifest({ status: "active" });
+  // 会话内指针（阶段 2）：给当前 pi 会话留一条「团队会话在哪」的结构化线索。
+  appendTeamSessionLink(pi, { teamName: team.name, sessionId: getSessionState().sessionId });
   // Create the shared context stub up front so the file always exists for
   // members. NOTE: the real content must be written via the
   // write_shared_context tool — start_member is gated on it — so this stub

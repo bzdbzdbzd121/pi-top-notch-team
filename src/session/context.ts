@@ -56,6 +56,19 @@ export interface TeamContext {
    */
   sessionEndedNotice: boolean;
   /**
+   * One-shot "interrupted team session" notice for the MODEL (resume-hint stage
+   * 4). Set when session_start detected an interrupted team session for this pi
+   * session (see src/session/interrupted-hint.ts); consumed by the next
+   * before_agent_start to tell the TL that the team session is NOT running and
+   * the team tools are unavailable — otherwise it keeps acting as Team Lead.
+   *
+   * Cleared by: injection (once), a team session starting (/team start, dynamic
+   * bootstrap, /team resume), teardown, session_shutdown, and detection finding
+   * nothing. Rides the next user turn — it never triggers a turn on its own.
+   * Optional so pre-existing TeamContext fixtures keep compiling.
+   */
+  interruptedNoticePending?: boolean;
+  /**
    * Turns left for the bounded "session entry" notice (see
    * src/prompts/session-transition-notice.ts).
    *

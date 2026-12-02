@@ -4,6 +4,7 @@ import type { SessionOrigin } from "../session/state";
 import { getSessionState, startSession, addMemberToSession } from "../session/state";
 import { ensureSharedContextFile } from "../session/shared-context";
 import { setManifestRuntimeContext, syncActiveManifest } from "../session/manifest";
+import { appendTeamSessionLink } from "../session/team-link";
 import { getRootDir } from "../config";
 import type { TeamDefinition, TeamMember } from "../team/definition";
 import { listTeams } from "../team/store";
@@ -202,6 +203,8 @@ export function bootstrapDynamicSession(
   // not rely on the onSessionStart UI hook, which embedders may skip.
   setManifestRuntimeContext({ isDynamic: true, dynamicPhase: "design", agentInitiatedTask: null });
   syncActiveManifest({ status: "active" });
+  // 会话内指针（阶段 2）：覆盖 /team dynamic 与 start_team_session 两条入口。
+  appendTeamSessionLink(pi, { teamName, sessionId: getSessionState().sessionId });
 
   ensureAddDynamicMemberTool(pi, teamCtx);
   // Naming is part of the same mode-tool family (design phase only; the tool

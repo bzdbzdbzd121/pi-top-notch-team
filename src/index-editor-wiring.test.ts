@@ -60,6 +60,7 @@ describe("editor wiring", () => {
     pi = {
       registerShortcut: vi.fn(),
       registerCommand: vi.fn(),
+      registerEntryRenderer: vi.fn(),
       registerTool: vi.fn((def: any) => tools.push(def)),
       on: vi.fn(),
       getAllTools: () => tools,

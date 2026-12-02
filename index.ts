@@ -5,8 +5,10 @@ import { TeamModeEditor } from "./src/ui/team-mode-editor";
 import { getSessionState, endSession } from "./src/session/state";
 import {
   setManifestRuntimeContext,
+  setManifestPiSessionId,
   syncActiveManifest,
   resetManifestRuntimeContext,
+  readManifestFile,
 } from "./src/session/manifest";
 import type { TeamContext } from "./src/session/context";
 import { getRootDir } from "./src/config";
@@ -60,6 +62,17 @@ import { MEMBER_RESTART_GUIDANCE } from "./src/prompts/member-restart-guidance";
 import { buildWorkflowPrompt, WORKFLOW_ACTIVATION_BANNER } from "./src/prompts/workflow-prompt";
 import { createTlReadGuard, createDesignReadGuard } from "./src/session/tl-read-guard";
 import { enforceSessionToolVisibility, SESSION_TOOL_NAMES } from "./src/session/session-tool-visibility";
+import { appendTeamSessionLink } from "./src/session/team-link";
+import {
+  TEAM_RESUME_HINT_CUSTOM_TYPE,
+  TEAM_RESUME_HINT_STATUS_KEY,
+  maybeShowInterruptedHint,
+  listTeamDirsUnderSessions,
+  isPidAlive,
+  type HintCandidate,
+} from "./src/session/interrupted-hint";
+import { renderInterruptedHint } from "./src/ui/interrupted-hint-entry";
+import { buildInterruptedNotice, TEAM_INTERRUPTED_NOTICE_CUSTOM_TYPE } from "./src/prompts/interrupted-notice";
 import {
   buildTeamModeSnapshot, createTeamGateway, latestTeamModeHash, latestTeamModeStateHash,
   TEAM_GATEWAY, TEAM_MODE_SNAPSHOT, teamModeMessage,
@@ -272,6 +285,12 @@ export default function (pi: ExtensionAPI) {
       return teamModeEditorInstance;
     });
   };
+
+  // ── 中断团队会话提示的条目渲染器（恢复提示方案阶段 3）──
+  // 必须在扩展工厂（加载期）注册：等到 session_start 再注册就晚了——启动路径的
+  // 历史回放（renderInitialMessages → renderSessionEntries）已经跑完，提示会静默
+  // 消失。渲染器只做只读展示，条目不进模型上下文。
+  pi.registerEntryRenderer(TEAM_RESUME_HINT_CUSTOM_TYPE, renderInterruptedHint);
 
   pi.registerShortcut("alt+t", {
     description: "Member Inspector（成员检视浮窗）",
@@ -630,6 +649,17 @@ export default function (pi: ExtensionAPI) {
   // ── TL current model tracking (for /team setting "follow" mode) ──────
   // Updated on session_start and model_select so buildMemberConfig can pass
   // the TL's current model to members spawned in "follow" mode.
+  // 中断团队会话提示（阶段 4）的展示数据：检测结果由 session_start 写入，供下一次
+  // before_agent_start 生成一次性模型提示。与 teamCtx.interruptedNoticePending 同步
+  // 置位/清除（标记是状态，这里是文案素材）。
+  let interruptedHintCandidates: readonly HintCandidate[] = [];
+  let interruptedHintDetectedAt = 0;
+  const clearInterruptedNotice = () => {
+    teamCtx.interruptedNoticePending = false;
+    interruptedHintCandidates = [];
+    interruptedHintDetectedAt = 0;
+  };
+
   let tlCurrentModel: string | undefined;
 
   // ── TL thinking level tracking (for /team setting "follow" mode) ──────
@@ -1066,6 +1096,12 @@ export default function (pi: ExtensionAPI) {
   // processes are stopped best-effort so no orphan keeps appending to a
   // session file a later resume would reopen.
   pi.on("session_shutdown", () => {
+    // 中断团队会话提示：无团队会话时底栏也可能存在（正是「未恢复」场景），
+    // 所以清理必须无条件执行、不得包进下方 if (_session.active) 团队会话条件内。
+    sessionUiRef?.setStatus(TEAM_RESUME_HINT_STATUS_KEY, undefined);
+    // 模型侧一次性提示同样失效（进程退出后由下次启动重新检测）
+    clearInterruptedNotice();
+
     // Per-session settings (临时设置) 补充失效通道：无条件清内存（不清快照，快照
     // 保留供 /team resume）。必须无条件执行——不得包进下方 if (_session.active)
     // 团队会话条件内（无团队会话时同样要清，防止跨 /new 泄漏）。
@@ -1099,10 +1135,16 @@ export default function (pi: ExtensionAPI) {
 
   // ── session_start: reset stale team state + register autocomplete/editor ──
   pi.on("session_start", (event, ctx) => {
+    const piSessionId = ctx.sessionManager?.getSessionId?.();
     // Per-session settings (临时设置) 主失效通道：sessionId 对比变化则清内存 overlay
     // （派生信号，事件丢失免疫；session_shutdown 为补充通道）。空串（sessionManager
     // 不可用）→ fail-open no-op。仅清内存、不清快照。
-    reconcileSessionSettings(ctx.sessionManager?.getSessionId?.() ?? "");
+    reconcileSessionSettings(piSessionId ?? "");
+
+    // 清单所有权：记下当前 pi 会话 id（供后续判断「团队会话是否已被别的 pi
+    // 会话恢复走」）。模块级状态，teardown 的 resetManifestRuntimeContext 不碰它；
+    // 拿不到 id（--no-session / 无 sessionManager）则字段缺省、不抛错。
+    setManifestPiSessionId(piSessionId);
 
     // Track TL current model for /team setting "follow" mode
     tlCurrentModel = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
@@ -1155,6 +1197,36 @@ export default function (pi: ExtensionAPI) {
         teamCtx.entryNoticeTurnsRemaining = 0;
         resetManifestRuntimeContext();
       }
+    }
+
+    // ── Part 1.5: 中断团队会话提示（恢复提示方案阶段 3）──
+    // 放在陈旧会话清理之后：清理会 endSession()，先判后清会自相矛盾。
+    // 整体 try/catch——session_start 抛错会打断 pi 的会话初始化链；提示失败只能
+    // 意味着「这次不提示」。检测同步、无网络、不 notify，不触发模型回合。
+    try {
+      maybeShowInterruptedHint({
+        rootDir: getRootDir(),
+        mode: ctx.mode,
+        reason: (event as { reason?: string } | undefined)?.reason,
+        sessionActive: getSessionState().active,
+        currentPiSessionId: ctx.sessionManager?.getSessionId?.(),
+        entries: ctx.sessionManager?.getEntries?.() ?? [],
+        contextEntries: ctx.sessionManager?.buildContextEntries?.() ?? [],
+        readManifest: readManifestFile,
+        listTeamDirs: () => listTeamDirsUnderSessions(getRootDir()),
+        isAlive: isPidAlive,
+        now: Date.now(),
+        setFooter: (text) => ctx.ui.setStatus(TEAM_RESUME_HINT_STATUS_KEY, text),
+        appendEntry: (customType, data) => pi.appendEntry(customType, data),
+        // 阶段 4：同一份检测结果顺带武装/清除模型侧一次性提示
+        onDetected: (candidates, detectedAt) => {
+          teamCtx.interruptedNoticePending = candidates.length > 0;
+          interruptedHintCandidates = candidates;
+          interruptedHintDetectedAt = detectedAt;
+        },
+      });
+    } catch {
+      // fail-open：提示是辅助信息，绝不能阻断启动
     }
 
     // Part 2: Register autocomplete + editor component
@@ -1256,6 +1328,11 @@ export default function (pi: ExtensionAPI) {
         ? join(getRootDir(), "sessions", newName, session.sessionId)
         : null
     );
+    // 会话内指针（阶段 2）：旧名指针仍在历史里，补一条带新名的——读取器按
+    // sessionId 去重、取最新一条，所以判定看到的是当前名字。
+    if (session.sessionId) {
+      appendTeamSessionLink(pi, { teamName: newName, sessionId: session.sessionId });
+    }
     // 改名搬目录：缓存的会话文件绝对路径已失效（设计阶段本不应有休眠成员，防御）。
     sleepRegistry.clearSessionFiles();
     teamStatusWidget?.refresh();
@@ -1263,6 +1340,11 @@ export default function (pi: ExtensionAPI) {
 
   // Wire UI lifecycle hooks so commands/team.ts can install/uninstall immediately
   teamCtx.onSessionStart = (ui) => {
+    // 中断团队会话提示底栏清掉：团队会话已开会/恢复，提示自然失效。
+    // 必须在钩子开头（任何早退分支之前）：resume 路径也要清。
+    ui.setStatus(TEAM_RESUME_HINT_STATUS_KEY, undefined);
+    clearInterruptedNotice();
+
     // Per-session settings (临时设置) 写盘钩子（阶段 3）：团队会话活跃期间 overlay 变更
     // 即时写快照到当前会话目录（resume 恢复通道）。覆盖 /team start、/team dynamic、
     // /team resume（都经此钩子）；onSessionEnd 置 null（stop 后变更纯内存，S6）。
@@ -1362,6 +1444,9 @@ export default function (pi: ExtensionAPI) {
 
     // Clear the inspector shortcut hint
     sessionUiRef?.setStatus("team-inspector-hint", undefined);
+    // Clear the interrupted-team-session hint (team session is no longer pending)
+    sessionUiRef?.setStatus(TEAM_RESUME_HINT_STATUS_KEY, undefined);
+    clearInterruptedNotice();
 
     // Restore default editor border
     if (teamModeEditorInstance) {
@@ -1763,6 +1848,52 @@ ${TASK_DISPATCH_PROTOCOL_PROMPT}
       teamCtx.sessionEndedNotice = false;
     }
 
+    if (sessionEndedBanner) {
+      // 前一条命中就清掉后一条的标记：退出横幅与「团队会话未恢复」在语义上互斥，
+      // 两句状态声明同时进上下文只会让模型自相矛盾。resumeBanner / entryNotice 都
+      // 要求 session.active，此处一并清掉以防后续回合翻身。
+      clearInterruptedNotice();
+      teamCtx.resumedFrom = null;
+      teamCtx.entryNoticeTurnsRemaining = 0;
+    }
+
+    // ── One-shot "interrupted team session" notice (resume-hint stage 4) ──
+    // Armed by session_start detection (src/session/interrupted-hint.ts). Without
+    // it the TL keeps acting as Team Lead in a session whose team session is NOT
+    // running: the team prompt block is not injected (session inactive), and the
+    // exit banner only fires for a teardown in THIS process (a restart loses it).
+    //
+    // Three conditions, all required: the flag is still armed, the team session is
+    // really inactive right now, and the conversation actually contains team
+    // traces (so /resume into a plain conversation stays silent). Injected at most
+    // once, at a user turn boundary — never a turn of its own.
+    let interruptedBanner = "";
+    if (!session.active && teamCtx.interruptedNoticePending) {
+      teamCtx.interruptedNoticePending = false;
+      if (interruptedHintCandidates.length > 0 && historyHasTeamTraces(_ctx)) {
+        try {
+          interruptedBanner = buildInterruptedNotice({
+            sessions: interruptedHintCandidates,
+            detectedAt: interruptedHintDetectedAt,
+          }).content;
+        } catch (err) {
+          // 构建失败 = 本次不注入；绝不能拖垮这一回合的提示词组装
+          console.warn("[top-notch-team] failed to build interrupted-session notice", err);
+        }
+      }
+      interruptedHintCandidates = [];
+      interruptedHintDetectedAt = 0;
+    } else if (session.active) {
+      // 团队会话已开会/恢复 → 标记与素材一起清掉（用户先 /team resume 的场景）
+      clearInterruptedNotice();
+    }
+
+    if (interruptedBanner) {
+      // 与 resumeBanner / entryNotice 互斥（两者都要求 session.active）
+      teamCtx.resumedFrom = null;
+      teamCtx.entryNoticeTurnsRemaining = 0;
+    }
+
     // ── One-shot /team resume banner ──
     // Set by the resume handler right after rehydration; consumed exactly once
     // so the TL knows the session was restored from disk and in-flight work
@@ -1843,9 +1974,11 @@ ${TASK_DISPATCH_PROTOCOL_PROMPT}
     // system prefix. Preserve the per-mode prompt and the previous messages.
     const transitionNotice = sessionEndedBanner
       ? { customType: SESSION_EXIT_NOTICE_CUSTOM_TYPE, content: sessionEndedBanner, display: false }
-      : resumeBanner
-        ? { customType: SESSION_RESUME_NOTICE_CUSTOM_TYPE, content: resumeBanner, display: false }
-        : entryNotice;
+      : interruptedBanner
+        ? { customType: TEAM_INTERRUPTED_NOTICE_CUSTOM_TYPE, content: interruptedBanner, display: false }
+        : resumeBanner
+          ? { customType: SESSION_RESUME_NOTICE_CUSTOM_TYPE, content: resumeBanner, display: false }
+          : entryNotice;
     if (gateway) {
       const snapshot = buildGatewaySnapshot(extraPrompt);
       // The full branch retains compacted-away messages. Deduplicate against
