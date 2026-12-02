@@ -13,6 +13,7 @@ import {
 } from "./agent-session-tool-names";
 import { endSession, getSessionState, startSession } from "../session/state";
 import { getGoalState, resetGoal } from "./goal-tools";
+import { TEAM_SESSION_LINK_CUSTOM_TYPE } from "../session/team-link";
 import { DEFAULT_SETTINGS, type TeamSettings } from "../settings/settings";
 import type { TeamContext } from "../session/context";
 
@@ -73,6 +74,25 @@ describe("start_team_session (ADR-0003)", () => {
     const result = await tool.execute("id", { task: "  " }, undefined, undefined, createMockContext());
     expect(result.content[0].text).toContain("需要非空的 task");
     expect(getSessionState().active).toBe(false);
+  });
+
+  it("writes exactly one session pointer for the agent-initiated session (阶段 2, 写点②)", async () => {
+    const pi = createMockExtensionAPI();
+    const teamCtx = createTeamContext();
+    teamCtx.onSessionStart = vi.fn();
+    registerStartTeamSessionTool({ pi, teamCtx });
+    const tool = getRegisteredTool(pi, START_TEAM_SESSION_TOOL_NAME);
+
+    await tool.execute("id", { task: TASK }, undefined, undefined, createMockContext());
+
+    const state = getSessionState();
+    const appendEntry = pi.appendEntry as ReturnType<typeof vi.fn>;
+    expect(appendEntry).toHaveBeenCalledTimes(1);
+    expect(appendEntry.mock.calls[0][0]).toBe(TEAM_SESSION_LINK_CUSTOM_TYPE);
+    expect(appendEntry.mock.calls[0][1]).toMatchObject({
+      teamName: state.teamDefinition!.name,
+      sessionId: state.sessionId,
+    });
   });
 
   it("rejects when a session is already active (re-entry)", async () => {

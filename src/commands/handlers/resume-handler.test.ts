@@ -17,6 +17,7 @@ import { getSessionState, endSession, startSession } from "../../session/state";
 import { getGoalState, resetGoal } from "../../tools/goal-tools";
 import { resetManifestRuntimeContext, readManifestFile, getManifestPath, setManifestRuntimeContext, syncActiveManifest, markManifestStopped } from "../../session/manifest";
 import type { TeamSessionManifest } from "../../session/manifest";
+import { TEAM_SESSION_LINK_CUSTOM_TYPE } from "../../session/team-link";
 
 function makeTeamCtx(overrides?: Partial<TeamContext>): TeamContext {
   return {
@@ -123,6 +124,25 @@ describe("/team resume", () => {
     // Manifest re-stamped active
     const m = readManifestFile(getManifestPath(rootDir, "think-tank", "abc123-x"))!;
     expect(m.status).toBe("active");
+  });
+
+  it("writes exactly one session pointer for the resumed session (阶段 2, 写点③)", async () => {
+    // 目录名是权威团队名：清单里的 teamName 与目录名一致时无歧义
+    writeManifest(rootDir, { teamName: "think-tank", sessionId: "pointer-1" });
+    const pi = createMockExtensionAPI();
+    const teamCtx = makeTeamCtx({ onSessionStart: vi.fn() });
+
+    await handleResume(pi as any, teamCtx, createMockContext() as any, "pointer", {
+      startResumedMember: vi.fn().mockResolvedValue(1),
+    });
+
+    const appendEntry = pi.appendEntry as ReturnType<typeof vi.fn>;
+    expect(appendEntry).toHaveBeenCalledTimes(1);
+    expect(appendEntry.mock.calls[0][0]).toBe(TEAM_SESSION_LINK_CUSTOM_TYPE);
+    expect(appendEntry.mock.calls[0][1]).toMatchObject({
+      teamName: "think-tank",
+      sessionId: "pointer-1",
+    });
   });
 
   it("matches by sessionId prefix and reports restart failures", async () => {

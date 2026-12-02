@@ -61,6 +61,7 @@ import { MEMBER_RESTART_GUIDANCE } from "./src/prompts/member-restart-guidance";
 import { buildWorkflowPrompt, WORKFLOW_ACTIVATION_BANNER } from "./src/prompts/workflow-prompt";
 import { createTlReadGuard, createDesignReadGuard } from "./src/session/tl-read-guard";
 import { enforceSessionToolVisibility, SESSION_TOOL_NAMES } from "./src/session/session-tool-visibility";
+import { appendTeamSessionLink } from "./src/session/team-link";
 import {
   buildTeamModeSnapshot, createTeamGateway, latestTeamModeHash, latestTeamModeStateHash,
   TEAM_GATEWAY, TEAM_MODE_SNAPSHOT, teamModeMessage,
@@ -1263,6 +1264,11 @@ export default function (pi: ExtensionAPI) {
         ? join(getRootDir(), "sessions", newName, session.sessionId)
         : null
     );
+    // 会话内指针（阶段 2）：旧名指针仍在历史里，补一条带新名的——读取器按
+    // sessionId 去重、取最新一条，所以判定看到的是当前名字。
+    if (session.sessionId) {
+      appendTeamSessionLink(pi, { teamName: newName, sessionId: session.sessionId });
+    }
     // 改名搬目录：缓存的会话文件绝对路径已失效（设计阶段本不应有休眠成员，防御）。
     sleepRegistry.clearSessionFiles();
     teamStatusWidget?.refresh();

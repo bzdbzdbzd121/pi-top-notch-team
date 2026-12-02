@@ -7,6 +7,7 @@ import { registerTeamCommand } from "./team";
 import { endSession, getSessionState, startSession, renameTeamInSession } from "../session/state";
 import { registerStartTeamSessionTool } from "../tools/agent-session-tools";
 import { ensureAddDynamicMemberTool } from "../setup/dynamic-session-bootstrap";
+import { TEAM_SESSION_LINK_CUSTOM_TYPE } from "../session/team-link";
 import { DEFAULT_SETTINGS, type TeamSettings } from "../settings/settings";
 import type { TeamContext, SessionUI } from "../session/context";
 
@@ -77,6 +78,25 @@ describe("/team dynamic", () => {
       expect.stringContaining("可以告诉 TL 你希望的团队名称"),
       "info"
     );
+  });
+
+  it("writes exactly one session pointer for the fresh dynamic session (阶段 2, 写点②)", async () => {
+    const pi = createMockExtensionAPI();
+    const teamCtx = createTeamContext();
+    teamCtx.onSessionStart = vi.fn();
+    registerTeamCommand(pi, teamCtx);
+    const cmdHandler = (pi.registerCommand as any).mock.calls[0][1];
+
+    await cmdHandler.handler("dynamic", createMockContext());
+
+    const session = getSessionState();
+    const appendEntry = pi.appendEntry as ReturnType<typeof vi.fn>;
+    expect(appendEntry).toHaveBeenCalledTimes(1);
+    expect(appendEntry.mock.calls[0][0]).toBe(TEAM_SESSION_LINK_CUSTOM_TYPE);
+    expect(appendEntry.mock.calls[0][1]).toMatchObject({
+      teamName: session.teamDefinition!.name,
+      sessionId: session.sessionId,
+    });
   });
 
   it("ignores a trailing name argument (no command parameter; no naming side effect)", async () => {

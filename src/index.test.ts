@@ -966,6 +966,40 @@ describe("design-phase read limiter in tool_call handler", () => {
     expect(toolCall({ toolName: "set_team_name", input: { name: "登录重构" } })).toBeUndefined();
   });
 
+  it("改名成功后追加一条带新团队名的会话指针（阶段 2，写点④）", async () => {
+    // 动态 import：beforeEach 的 vi.resetModules() 重建了模块注册表。
+    const stateMod = await import("./session/state");
+    const linkMod = await import("./session/team-link");
+
+    const toolDef = (pi.registerTool as ReturnType<typeof vi.fn>).mock.calls
+      .map(([def]: any) => def)
+      .find((def: any) => def?.name === "set_team_name");
+    expect(toolDef).toBeDefined();
+
+    const sessionId = stateMod.getSessionState().sessionId!;
+    // bootstrap 已写一条（未命名兜底名）——先把它留在 calls[0]，再清空重数
+    const appendEntry = pi.appendEntry as ReturnType<typeof vi.fn>;
+    expect(appendEntry).toHaveBeenCalledTimes(1);
+    appendEntry.mockClear();
+
+    const result = await toolDef.execute("call-1", { name: "登录重构" }, undefined, undefined, createMockContext());
+    expect(result.isError).not.toBe(true);
+
+    // 恰好新增一条（不是重写全部）
+    expect(appendEntry).toHaveBeenCalledTimes(1);
+    const [customType, data] = appendEntry.mock.calls[0];
+    expect(customType).toBe(linkMod.TEAM_SESSION_LINK_CUSTOM_TYPE);
+    expect(data).toMatchObject({ v: 1, teamName: "登录重构", sessionId });
+
+    // 按 sessionId 去重 → 只有最新一条参与判定
+    const pointers = linkMod.findTeamSessionPointers([
+      { type: "custom", customType: linkMod.TEAM_SESSION_LINK_CUSTOM_TYPE,
+        data: { v: 1, teamName: stateMod.getSessionState().teamDefinition!.name, sessionId, at: 1 } },
+      { type: "custom", customType, data },
+    ]);
+    expect(pointers).toEqual([{ teamName: "登录重构", sessionId, source: "link" }]);
+  });
+
   it("session_shutdown removes set_team_name from the active set (no leak past the session)", () => {
     // The dynamic bootstrap activated the tool (registered + extras).
     const activatedByBootstrap = (pi.setActiveTools as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0] as string[];
