@@ -182,8 +182,9 @@ export function formatTimestamp(ms: number): string {
 
 /**
  * 最近的在前；非有限时间当「无活跃时间」排到最后（不进比较，避免 NaN 传染顺序）。
- * 导出供文案层复用：候选是**指针出现顺序**（最早进入在前），任何「最近的是 X」的
- * 断言都必须先按这个比较器排序，不能直接取 sessions[0]。
+ * 导出供文案层复用：候选顺序来自指针（`findTeamSessionPointers` 已是**最新在前**），
+ * 但「指针顺序」不等于「活跃顺序」——清单的 `lastActiveAt` 才是活跃时间，任何
+ * 「最近的是 X」的断言都必须先按这个比较器排序，不能直接取 sessions[0]。
  */
 export function byRecencyDesc(a: HintCandidate, b: HintCandidate): number {
   const leftFinite = Number.isFinite(a.lastActiveAt);

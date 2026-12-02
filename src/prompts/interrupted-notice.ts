@@ -41,8 +41,8 @@ export interface InterruptedNotice {
  * - 不做绝对化的历史断言（静态守卫按四特征同句扫 src/prompts/*，命中即改文案）。
  */
 export function buildInterruptedNotice(input: InterruptedNoticeInput): InterruptedNotice {
-  // 候选来自指针出现顺序（最早进入在前）——「最近的是 X」必须先按活跃时间排序，
-  // 直接取 sessions[0] 会把最早的那条说成最近（文案说反）。
+  // 候选顺序来自指针（最新在前），但那是「最近一次进入」而不是「最近一次活跃」——
+  // 仍要按 lastActiveAt 排序；直接取 sessions[0] 会把活跃时间最早的那条说成最近。
   const sessions = [...input.sessions].sort(byRecencyDesc);
   const count = sessions.length;
   const single = count === 1 ? sessions[0] : null;

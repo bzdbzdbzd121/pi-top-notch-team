@@ -57,7 +57,8 @@ describe("buildInterruptedNotice", () => {
     const older = { ...one[0], displayName: "older-team", lastActiveAt: T };
     const newer = { ...one[0], sessionId: "s-2", displayName: "newer-team", lastActiveAt: T + 60_000 };
 
-    // 指针按出现顺序传入（最早进入在前），最新的一条在后面
+    // 故意把「最新活跃」的那条放在数组末尾（检测路给出的是指针最新在前，这里反向构造），
+    // 锁住「必须按活跃时间排序」而不是取下标
     expect(buildInterruptedNotice({ sessions: [older, newer], detectedAt: T }).content)
       .toContain("最近的是「newer-team」");
     // 反过来也一样：取的是时间，不是下标
