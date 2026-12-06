@@ -632,7 +632,7 @@ src/
 57. **等待门控改为事件驱动的「全员停下」（决策 #57，阶段 1–4 已交付，方案 `plan-team-send-and-wait-immediate`）** — 用户现场：`team_send_and_wait` 在所有成员都结束后仍固定多等 9–12 秒。根因是旧门控用「连续 4 次 × 3 秒都看到状态表空闲」去赌 settlement window（`agent_end` 后 pi 还可能退避重试 / 压缩 / 续跑）里不会再动——既慢又只是概率正确。完整语义、判定表、预算与验收口径见 DESIGN.md §40；不可逆取舍见 `docs/adr/0013-wait-gate-quiescence.md`。
     - **两路信号 + 一条「已停」定义**：① `memberOpsStates`（working/compacting 算忙）；② `src/channel/member-run-tracker.ts` 的成员运行生命周期（`agent_start` 起、`agent_settled` / 进程退出止；`agent_end` 之后仍算活跃并置 `awaitingContinuation`，用于漏收 `agent_start` 时不误判）。已停 ⇔ 状态表不忙 **且** `isQuiescent`（`!runActive || postAnswerCompaction`）；无记录视为已停（状态表是另一路证据）。
     - **事件驱动门控（`src/channel/quiescence-gate.ts`）**：立即判一次 → 订阅「已停」翻转即重判 → 每 1 秒兜底复查（只防漏事件，不承担正确性）→ 状态已非活跃但运行仍标记活跃超 5 秒时向成员问一次 `get_state`（探针，三条件全清才算已停）。定时器 `unref`、settle 时幂等退订；deadline 返回 `{timedOut, stuckMembers}` 诊断，绝不无限挂起。
-    - **D1 阈值压缩豁免**：`agent_end` 之后、`reason === "threshold"` 的压缩由 pi 以 `willRetry=false` 调用，不会产出新回答 → 算已停；回合内压缩与 `overflow` / `manual` 仍算在跑（保守方向：宁可多等）。映射表逐行由单测锁定。
+    - **D1 阈值压缩豁免**：`agent_end` 之后、`reason === "threshold"` 的压缩由 pi 以 `willRetry=false` 调用，压缩本身不会重跑本轮（前提：无排队 follow-up，见 DESIGN.md §40.10）→ 算已停；回合内压缩与 `overflow` / `manual` 仍算在跑（保守方向：宁可多等）。映射表逐行由单测锁定。
     - **D2 两个等待工具同一门控**：`team_send_and_wait` 与 `wait_and_get_member_status` 都走 `waitForAllMembersStopped`（注入 `quiescence` 时用新门控；未注入时保持旧 4×3s 轮询——既有 30 处测试锁定兜底路径不退化）。`wait_and_get_member_status` 的快速通道改为「状态表不忙 **且** 全员已停」。
     - **代回复取用**：门控正常打开（非超时）时，对未回复目标调用 `flushAutoReply` 取最后一段 assistant 文本并渲染为 `[name reply]`；取用前比对 `lastPendingCorrId === 本次 corrId`（不把上一任务的定时器文本算作本次答复）；空文本返回 null（不凭空造回答）。超时分支不取用。
     - **D4 延迟预算与验收**：最后一名成员真正停下 → 工具返回的中位 < 100 ms；仅事件缺失走探针的异常分支允许秒级（探针门限 5 秒 + 复查节奏，< 6 秒）；不含模型时延与成员实际工作时间。
