@@ -1135,20 +1135,42 @@ export async function waitForAllIdle(
 }
 
 /**
+ * 状态表的一次即时判定（旧门控路径的「预算已耗尽」出口）：
+ * 不轮询、不等待，直接把当前 busy 成员当作卡死名单返回。
+ * 与 waitForAllIdle 的 busy 定义保持一致（仅 working / compacting）。
+ */
+function evaluateWaitStateOnce(
+  memberOpsStates: Map<string, MemberOperationalState>
+): WaitForAllIdleResult {
+  const stuckMembers = Array.from(memberOpsStates.entries())
+    .filter(([, s]) => s === "working" || s === "compacting")
+    .map(([name]) => name);
+  return { timedOut: stuckMembers.length > 0, stuckMembers };
+}
+
+/**
  * 统一「全员停下」等待（阶段 2，决策 #57）。
  *
  * 注入 `quiescence`（成员运行生命周期）时走事件驱动门控：立即判定一次，
  * 每次「已停」翻转立即重判，1 秒兜底复查，探针只在事件缺失时介入。
  * 未注入时维持既有的 4×3s 轮询（既有断言与兜底行为不变）。
  * 返回结构一致，调用点无需区分路径。
+ *
+ * `options.immediateOnly` = 共享总预算已耗尽：两条路径都只判一次即返回
+ * 诊断，不得再开新的等待窗口。
  */
 async function waitForAllMembersStopped(
   memberOpsStates: Map<string, MemberOperationalState>,
   quiescence: QuiescenceSignal | undefined,
-  deadlineMs: number
+  deadlineMs: number,
+  options?: { immediateOnly?: boolean }
 ): Promise<WaitForAllIdleResult> {
-  if (!quiescence) return waitForAllIdle(memberOpsStates, deadlineMs);
-  const result = await waitForQuiescence(memberOpsStates, quiescence, deadlineMs);
+  if (!quiescence) {
+    return options?.immediateOnly
+      ? evaluateWaitStateOnce(memberOpsStates)
+      : waitForAllIdle(memberOpsStates, deadlineMs);
+  }
+  const result = await waitForQuiescence(memberOpsStates, quiescence, deadlineMs, options);
   return { timedOut: result.timedOut, stuckMembers: result.stuckMembers };
 }
 
@@ -1538,23 +1560,25 @@ function archiveReplyText(fullText: string): string | undefined {
 }
 
 /**
- * 排空消息队列，但设定等待上限（阶段 2 复审重要 1）。
+ * 排空消息队列，但只能消费给定预算（阶段 2 复审重要 1 / 建议 2）。
  *
- * 为什么不能裸 `await queue.drain()`：队列处理器挂死时没有出口，整个工具调用
- * （含 finally 里的 endWait、corrId 清理）会无限挂起。预算与门控共用同一个
- * `waitTimeoutMinutes`；0 / Infinity = 不限（保持原有语义）。超时只放弃等待，
- * 不取消底层 drain（队列清空后它自然 resolve）。
+ * - `Infinity` = 不限（waitTimeoutMinutes = 0 的语义），直接 await；
+ * - `<= 0` = 预算已耗尽：不再等待（直接返回，不调用 drain）——总预算不得被
+ *   后续步骤重新拉开一个窗口；
+ * - 其余：race 一个 unref 的超时定时器。队列处理器挂死时不得让整个工具调用
+ *   （含 finally 里的 endWait、corrId 清理）无限挂起；超时只放弃等待，
+ *   不取消底层 drain（队列清空后它自然 resolve）。
  */
 async function drainQueueWithBudget(queue: MessageQueue, budgetMs: number): Promise<void> {
-  const drainPromise = queue.drain();
-  if (!Number.isFinite(budgetMs) || budgetMs <= 0) {
-    await drainPromise;
+  if (budgetMs === Infinity) {
+    await queue.drain();
     return;
   }
+  if (budgetMs <= 0) return;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([
-      drainPromise,
+      queue.drain(),
       new Promise<void>((resolve) => {
         timer = setTimeout(resolve, budgetMs);
         if (typeof (timer as NodeJS.Timeout).unref === "function") {
@@ -1612,21 +1636,33 @@ async function waitWithAllIdleCheck(
   // flush right after.
   ctx.tlWaitGate?.beginWait();
   let idleResult: WaitForAllIdleResult;
-  // One budget for every step of this wait: the pre/post queue drains and the
-  // gate itself. A hung queue must not outlive the user's wait budget.
-  const waitBudgetMs = resolveWaitIdleDeadlineMs(ctx.getSettings);
   try {
+    // 严格单总预算（复审建议 1+2）：在第一个 await 之前算一次 deadline。
+    // 读取也放在 try 内：getSettings 抛错时 finally 仍会 endWait。
+    // 后续 pre-drain / 门控 / post-drain 只消费剩余预算：总耗时不超过
+    // waitTimeoutMinutes（预算耗尽时门控只判一次、post-drain 不再等待）。
+    const totalBudgetMs = resolveWaitIdleDeadlineMs(ctx.getSettings);
+    const deadlineAt = Number.isFinite(totalBudgetMs)
+      ? Date.now() + totalBudgetMs
+      : Infinity;
+    const remainingMs = (): number =>
+      deadlineAt === Infinity ? Infinity : Math.max(0, deadlineAt - Date.now());
+
     // 阶段 2：派发还没落地时绝不能判定「已停」——入队用 queueMicrotask 延迟派发，
     // 先排空队列，保证「任务真的发出去了」再开始停判定。
-    await drainQueueWithBudget(ctx.messageQueue, waitBudgetMs);
+    await drainQueueWithBudget(ctx.messageQueue, remainingMs());
+
+    const gateBudgetMs = remainingMs();
     idleResult = await waitForAllMembersStopped(
       memberOpsStates,
       ctx.quiescence,
-      waitBudgetMs
+      gateBudgetMs,
+      gateBudgetMs <= 0 ? { immediateOnly: true } : undefined
     );
+
     // 阶段 2：门控打开后再次排空——成员的回复可能刚到达、还在队列里，
-    // 晚一个微任务就漏会使结果误报「未收到回复」。
-    await drainQueueWithBudget(ctx.messageQueue, waitBudgetMs);
+    // 晚一个微任务就漏会使结果误报「未收到回复」（预算耗尽则不再等）。
+    await drainQueueWithBudget(ctx.messageQueue, remainingMs());
   } finally {
     ctx.tlWaitGate?.endWait();
   }

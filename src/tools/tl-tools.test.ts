@@ -156,6 +156,7 @@ describe("registerTlTools", () => {
     quiescence?: any;
     flushAutoReply?: any;
     getHandle?: any;
+    tlWaitGate?: any;
   }) {
     registerTlTools({
       pi,
@@ -172,6 +173,7 @@ describe("registerTlTools", () => {
       quiescence: overrides?.quiescence,
       flushAutoReply: overrides?.flushAutoReply,
       getHandle: overrides?.getHandle,
+      tlWaitGate: overrides?.tlWaitGate,
     });
   }
 
@@ -2116,6 +2118,94 @@ describe("registerTlTools", () => {
         const result = await promise;
         expect(settled).toBe(true);
         expect(result.content[0].text).toContain("下一步计划：预算放行");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("getSettings 抛错时 finally 仍执行 endWait（tlWaitGate 计数不泄漏）", async () => {
+      memberOpsStates.set("worker", "idle");
+      const waitGate = {
+        beginWait: vi.fn(),
+        endWait: vi.fn(),
+        isWaitActive: vi.fn(),
+        buffer: vi.fn(),
+        drain: vi.fn(() => []),
+      };
+      callRegisterTlTools({
+        quiescence: createFakeQuiescence(),
+        tlWaitGate: waitGate,
+        getSettings: () => {
+          throw new Error("settings boom");
+        },
+      });
+
+      await expect(executeSendAndWait()).rejects.toThrow("settings boom");
+      // The budget read is inside try → the finally still balances begin/end.
+      expect(waitGate.beginWait).toHaveBeenCalledTimes(1);
+      expect(waitGate.endWait).toHaveBeenCalledTimes(1);
+    });
+
+    it("共享总预算：pre-drain 耗尽预算 → 门控只判一次，post-drain 不再等待", async () => {
+      memberOpsStates.set("worker", "working");
+      messageQueue.drain = vi.fn(() => new Promise<void>(() => {})); // never resolves
+      responseWaiter.waitForResponse = vi.fn(() => pendingReply());
+      callRegisterTlTools({
+        quiescence: createFakeQuiescence(),
+        getSettings: () => ({ ...DEFAULT_SETTINGS, waitTimeoutMinutes: 1 }),
+      });
+
+      vi.useFakeTimers();
+      try {
+        let settled = false;
+        const promise = executeSendAndWait().then((result) => {
+          settled = true;
+          return result;
+        });
+
+        await vi.advanceTimersByTimeAsync(59_000);
+        expect(settled).toBe(false);
+
+        await vi.advanceTimersByTimeAsync(1_000);
+        const result = await promise;
+        expect(settled).toBe(true);
+        // Gate ran in immediateOnly mode: diagnostic instead of a fresh window.
+        expect(result.content[0].text).toContain("等待超时");
+        expect(result.content[0].text).toContain("worker");
+        expect(result.details.partial).toBe(true);
+        // Post-drain is skipped once the shared budget is spent.
+        expect(messageQueue.drain).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("门控只拿剩余预算：pre-drain 耗 40s → 整体在 60s 预算处超时", async () => {
+      memberOpsStates.set("worker", "working");
+      messageQueue.drain = vi.fn(
+        () => new Promise<void>((resolve) => setTimeout(resolve, 40_000))
+      );
+      responseWaiter.waitForResponse = vi.fn(() => pendingReply());
+      callRegisterTlTools({
+        quiescence: createFakeQuiescence(),
+        getSettings: () => ({ ...DEFAULT_SETTINGS, waitTimeoutMinutes: 1 }),
+      });
+
+      vi.useFakeTimers();
+      try {
+        let settled = false;
+        const promise = executeSendAndWait().then((result) => {
+          settled = true;
+          return result;
+        });
+
+        await vi.advanceTimersByTimeAsync(59_000);
+        expect(settled).toBe(false);
+
+        await vi.advanceTimersByTimeAsync(1_000);
+        const result = await promise;
+        expect(settled).toBe(true);
+        expect(result.content[0].text).toContain("等待超时");
       } finally {
         vi.useRealTimers();
       }

@@ -83,6 +83,15 @@ export interface QuiescenceWaitResult {
   elapsedMs: number;
 }
 
+export interface QuiescenceWaitOptions {
+  /**
+   * 预算已耗尽：只做一次即时判定（定时器、订阅都不要），然后返回结果。
+   * 不满足 → `timedOut` + 当前卡住名单；满足 → 正常放行。调用方用它在
+   * 「共享总预算用完」时及时交出诊断，而不是开一个新的等待窗口。
+   */
+  immediateOnly?: boolean;
+}
+
 function unrefTimer(timer: ReturnType<typeof setInterval> | ReturnType<typeof setTimeout>): void {
   if (typeof (timer as NodeJS.Timeout).unref === "function") {
     (timer as NodeJS.Timeout).unref();
@@ -93,14 +102,17 @@ function unrefTimer(timer: ReturnType<typeof setInterval> | ReturnType<typeof se
  * Wait until every member in `memberOpsStates` is quiescent.
  *
  * `deadlineMs <= 0` (or Infinity) = unlimited (same convention as the wait
- * budget: 0 means "never time out"). Timers are unref'd so an abandoned wait
+ * budget: 0 means "never time out"). `options.immediateOnly` = evaluate once
+ * and return without subscribing or creating timers (used when the caller's
+ * shared budget is already spent). Timers are unref'd so an abandoned wait
  * (Esc interrupt) never keeps the process alive; the subscription is removed
  * when the wait settles (all resolve paths go through `settle()`).
  */
 export async function waitForQuiescence(
   memberOpsStates: Map<string, MemberOperationalState>,
   signal: QuiescenceSignal,
-  deadlineMs: number
+  deadlineMs: number,
+  options?: QuiescenceWaitOptions
 ): Promise<QuiescenceWaitResult> {
   const startedAt = Date.now();
   const effectiveDeadlineMs = deadlineMs > 0 ? deadlineMs : Infinity;
@@ -226,6 +238,15 @@ export async function waitForQuiescence(
     if (now >= deadlineAt) {
       settle({ timedOut: true, stuckMembers: pending });
     }
+  }
+
+  // Budget already spent (shared total budget exhausted by earlier steps):
+  // one evaluation only, no subscription, no timers. Fits the gate result
+  // contract: nothing pending → normal; pending → timedOut + stuck list.
+  if (options?.immediateOnly) {
+    const pending = collectPending(Date.now());
+    settle({ timedOut: pending.length > 0, stuckMembers: pending });
+    return promise;
   }
 
   // Subscribe BEFORE the first evaluation: a lifecycle flip between the check

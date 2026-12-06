@@ -174,6 +174,20 @@ describe("waitForQuiescence — 已停判定", () => {
     const result = await waitForQuiescence(new Map(), createFakeSignal(), 60_000);
     expect(result).toEqual({ timedOut: false, stuckMembers: [], elapsedMs: 0 });
   });
+
+  it("immediateOnly：不订阅/不建定时器；未停 → timedOut 诊断，已停 → 正常放行", async () => {
+    const states = new Map<string, MemberOperationalState>([["worker", "working"]]);
+    const signal = createFakeSignal();
+
+    const pending = await waitForQuiescence(states, signal, 60_000, { immediateOnly: true });
+    expect(pending).toEqual({ timedOut: true, stuckMembers: ["worker"], elapsedMs: 0 });
+    expect(signal.subscriberCount()).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+
+    states.set("worker", "idle");
+    const stopped = await waitForQuiescence(states, signal, 60_000, { immediateOnly: true });
+    expect(stopped).toEqual({ timedOut: false, stuckMembers: [], elapsedMs: 0 });
+  });
 });
 
 describe("waitForQuiescence — 探针兜底", () => {
