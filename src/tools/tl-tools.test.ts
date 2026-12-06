@@ -2344,10 +2344,77 @@ describe("registerTlTools", () => {
       expect(result.details.partial).toBe(true);
     });
 
-    it("describeUnrepliedReason：超时仍在运行的成员如实说明（并不谎称已结束）", () => {
-      expect(describeUnrepliedReason("working")).toContain("仍在运行");
-      expect(describeUnrepliedReason("compacting")).toContain("仍在运行");
-      expect(describeUnrepliedReason(undefined)).toBe("成员可能已停止或崩溃");
+    it("describeUnrepliedReason：timedOut 优先用运行措辞；非超时 busy 不谎称超时", () => {
+      // timedOut=true：无论瞬时状态如何（连 crashed 也算“本次等待超时”）。
+      expect(describeUnrepliedReason("working", true)).toBe("等待超时，成员仍在运行");
+      expect(describeUnrepliedReason("idle", true)).toBe("等待超时，成员仍在运行");
+      expect(describeUnrepliedReason("crashed", true)).toBe("等待超时，成员仍在运行");
+      expect(describeUnrepliedReason(undefined, true)).toBe("等待超时，成员仍在运行");
+
+      // 非超时：瞬时 working/compacting 只说“仍在运行”，不得假称超时。
+      expect(describeUnrepliedReason("working", false)).toBe("成员仍在运行");
+      expect(describeUnrepliedReason("compacting", false)).toBe("成员仍在运行");
+
+      // 非超时的其余状态：保持既有文案。
+      expect(describeUnrepliedReason("idle", false)).toContain(
+        "成员已结束但未通过 team_send_message 回复"
+      );
+      expect(describeUnrepliedReason("crashed", false)).toBe("成员可能已停止或崩溃");
+      expect(describeUnrepliedReason("stopped", false)).toBe("成员可能已停止或崩溃");
+      expect(describeUnrepliedReason(undefined, false)).toBe("成员可能已停止或崩溃");
+    });
+
+    it("timedOut 时即使目标成员瞬时 idle，未回复原因也优先为超时措辞", async () => {
+      // A different member is stuck (causes the deadline); the unreplied target
+      // is idle at result-assembly time — the old wording would contradict the
+      // timeout note appended to the same result.
+      memberOpsStates.set("worker", "working");
+      memberOpsStates.set("analyzer", "idle");
+      responseWaiter.waitForResponse = vi.fn(() => pendingReply());
+      callRegisterTlTools({
+        quiescence: createFakeQuiescence(),
+        getSettings: () => ({ ...DEFAULT_SETTINGS, waitTimeoutMinutes: 1 }),
+      });
+
+      vi.useFakeTimers();
+      try {
+        const promise = getToolDef("team_send_and_wait").execute("wait-1", {
+          tasks: [{ to: "analyzer", content: "x" }],
+          nextSteps: "n",
+        }) as Promise<any>;
+        await vi.advanceTimersByTimeAsync(60_000);
+        const result = await promise;
+
+        expect(result.content[0].text).toContain("等待超时");
+        expect(result.content[0].text).toContain(
+          "⚠️ 未收到回复（等待超时，成员仍在运行）"
+        );
+        expect(result.content[0].text).not.toContain("成员已结束但未通过");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("非超时：post-drain 后成员转 working 时只说仍在运行，不假称超时", async () => {
+      memberOpsStates.set("worker", "idle");
+      responseWaiter.waitForResponse = vi.fn(() => pendingReply());
+      // The post-gate drain dispatches a queued message, flipping the member
+      // back to working before the result is assembled.
+      let drainCalls = 0;
+      messageQueue.drain = vi.fn(() => {
+        drainCalls++;
+        if (drainCalls === 2) memberOpsStates.set("worker", "working");
+        return Promise.resolve();
+      });
+      callRegisterTlTools({
+        quiescence: createFakeQuiescence(),
+        flushAutoReply: vi.fn(() => null),
+      });
+
+      const result = await executeSendAndWait();
+      const text = result.content[0].text;
+      expect(text).toContain("⚠️ 未收到回复（成员仍在运行）");
+      expect(text).not.toContain("等待超时");
     });
   });
 });

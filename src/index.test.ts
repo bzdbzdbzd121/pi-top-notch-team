@@ -1890,6 +1890,13 @@ describe("quiescence gate wiring (stage 2)", () => {
       }
     }
   );
+
+  it("空文本判空与 event-handler 共用 hasAutoReplyText（静态可查，防漂移）", () => {
+    const source = readFileSync(new URL("../index.ts", import.meta.url), "utf8");
+    expect(source).toContain("hasAutoReplyText(");
+    // No second "trim + non-empty" predicate in index.ts.
+    expect(source).not.toMatch(/\.trim\(\)\.length/);
+  });
 });
 
 // ── Session-ended banner in before_agent_start ─────────────────────

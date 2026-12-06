@@ -1135,16 +1135,23 @@ export async function waitForAllIdle(
 }
 
 /**
- * 「未收到回复」的括号原因（阶段 3，文案细化，纯函数）。
+ * 「未收到回复」的括号原因（阶段 3，纯函数；补丁：超时优先）。
  *
  * `⚠️ 未收到回复` 前缀保留不变（模型靠它识别失败形态，既有断言也依赖它），
- * 只按成员当前状态区分括号内的原因：
- *   - idle（回合已彻底结束）→ 如实说明「没有通过 team_send_message 回复」；
+ * 只按「本次等待是否超时 + 成员当前状态」区分括号内的原因：
+ *   - 超时（timedOut）优先用运行措辞：即使目标成员此刻瞬时 idle（仍在收尾）
+ *     或已转 working（post-drain 又派发），本次等待确实超时了；
+ *   - 未超时但成员瞬时 working/compacting（门控后又被派发）：只说「仍在运行」，
+ *     不得假称超时；
  *   - crashed / stopped / 无状态 → 保留现有「可能已停止或崩溃」措辞；
- *   - working / compacting → 只可能出现在等待超时分支，如实说明仍在运行。
+ *   - idle（回合已彻底结束）→ 如实说明「没有通过 team_send_message 回复」。
  */
-export function describeUnrepliedReason(state?: MemberOperationalState): string {
-  if (state === "working" || state === "compacting") return "等待超时，成员仍在运行";
+export function describeUnrepliedReason(
+  state: MemberOperationalState | undefined,
+  timedOut: boolean
+): string {
+  if (timedOut) return "等待超时，成员仍在运行";
+  if (state === "working" || state === "compacting") return "成员仍在运行";
   if (state === "crashed" || state === "stopped" || state === undefined) {
     return "成员可能已停止或崩溃";
   }
@@ -1764,7 +1771,10 @@ async function waitWithAllIdleCheck(
     } else {
       allReplied = false;
       parts.push(
-        `[${t.to}] ⚠️ 未收到回复（${describeUnrepliedReason(memberOpsStates.get(t.to))}）`
+        `[${t.to}] ⚠️ 未收到回复（${describeUnrepliedReason(
+          memberOpsStates.get(t.to),
+          idleResult.timedOut
+        )}）`
       );
     }
   }

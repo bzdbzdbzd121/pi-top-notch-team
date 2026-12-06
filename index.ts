@@ -36,6 +36,7 @@ import { createIdleReleaseService } from "./src/process/idle-release";
 import { createMemberWakeService, type MemberWakeService } from "./src/process/member-wake";
 import { queryMemberRuntimeState } from "./src/process/member-session";
 import type { DispatchSleepGate } from "./src/channel/event-handler";
+import { hasAutoReplyText } from "./src/channel/event-handler";
 import { createTeamStatusWidget } from "./src/ui/team-status-widget";
 import { createEditModeWidget } from "./src/ui/edit-mode-widget";
 import { createCreateModeWidget } from "./src/ui/create-mode-widget";
@@ -822,7 +823,9 @@ export default function (pi: ExtensionAPI) {
       clearTimeout(timer);
       pendingAutoReplies.delete(name);
       const text = lastAssistantTexts.get(name);
-      return text && text.trim().length > 0 ? text : null;
+      // 与 event-handler 的代回复定时器共用同一判空（hasAutoReplyText），
+      // 避免两处“空文本”定义漂移。
+      return hasAutoReplyText(text) ? text : null;
     },
   };
 
