@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   waitForQuiescence,
+  decideProbeStopped,
   QUIESCENCE_PROBE_AFTER_MS,
   QUIESCENCE_RECHECK_MS,
+  type QuiescenceProbeSnapshot,
   type QuiescenceSignal,
 } from "./quiescence-gate";
 import { createMemberRunTracker } from "./member-run-tracker";
@@ -270,6 +272,22 @@ describe("waitForQuiescence — 探针兜底", () => {
 
     await vi.advanceTimersByTimeAsync(15_000);
     await expect(promise).resolves.toMatchObject({ timedOut: true, stuckMembers: ["worker"] });
+  });
+});
+
+describe("decideProbeStopped — 探针三条件矩阵", () => {
+  const rows: Array<[string, QuiescenceProbeSnapshot | null, boolean | null]> = [
+    ["流式中", { isStreaming: true, isCompacting: false, pendingMessageCount: 0 }, false],
+    ["压缩中", { isStreaming: false, isCompacting: true, pendingMessageCount: 0 }, false],
+    ["有排队消息", { isStreaming: false, isCompacting: false, pendingMessageCount: 2 }, false],
+    ["三项全清", { isStreaming: false, isCompacting: false, pendingMessageCount: 0 }, true],
+    // 版本缺字段 = 无法确认（不能当 0）；查询失败 = 无法确认。
+    ["缺 pendingMessageCount", { isStreaming: false, isCompacting: false }, null],
+    ["查询失败", null, null],
+  ];
+
+  it.each(rows)("%s → %s", (_label, snapshot, expected) => {
+    expect(decideProbeStopped(snapshot)).toBe(expected);
   });
 });
 

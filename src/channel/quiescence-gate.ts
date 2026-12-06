@@ -33,6 +33,34 @@ export const QUIESCENCE_RECHECK_MS = 1000;
  */
 export const QUIESCENCE_PROBE_AFTER_MS = 5000;
 
+/**
+ * 探针需要的最小运行时快照（`RuntimeProbe` 的结构子集）。
+ * `pendingMessageCount` 缺失 = 当前 pi 版本无法确认（不能当 0）。
+ */
+export interface QuiescenceProbeSnapshot {
+  isStreaming: boolean;
+  isCompacting: boolean;
+  pendingMessageCount?: number;
+}
+
+/**
+ * 探针答案的判定（与闲置释放 `idle-release` 的三项条件同口径）：
+ *   - 任一活跃（isStreaming / isCompacting / pendingMessageCount > 0）→ false（仍在跑）；
+ *   - 三项全清 → true（确认已停）；
+ *   - 无法确认（查询失败 / 版本缺 pendingMessageCount）→ null。
+ *
+ * 只看 isStreaming 会把「压缩中」与「有排队消息」误判成已停：溢出压缩后会重试，
+ * 排队消息还会再产出一轮。保守方向宁可多等。
+ */
+export function decideProbeStopped(
+  snapshot: QuiescenceProbeSnapshot | null
+): boolean | null {
+  if (!snapshot) return null;
+  if (snapshot.isStreaming || snapshot.isCompacting) return false;
+  if (snapshot.pendingMessageCount === undefined) return null;
+  return snapshot.pendingMessageCount > 0 ? false : true;
+}
+
 /** 等待需要的全部「运行生命周期」信号（生产实现：member-run-tracker）。 */
 export interface QuiescenceSignal {
   /** 该成员当前的运行是否已停（`!runActive || postAnswerCompaction`）。 */
@@ -40,7 +68,7 @@ export interface QuiescenceSignal {
   /** 订阅「已停」值翻转；返回退订函数。 */
   subscribe(cb: () => void): () => void;
   /**
-   * 可选兜底探针：true = 确认已停，false = 仍在跑，null = 无法确认。
+   * 可选兜底探针：true = 确认已停（三项全清），false = 仍在跑，null = 无法确认。
    * 每个成员每次等待最多询问一次；抛错按「无法确认」处理。
    */
   probe?(name: string): Promise<boolean | null>;

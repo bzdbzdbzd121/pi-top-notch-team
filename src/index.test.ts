@@ -1719,40 +1719,50 @@ describe("quiescence gate wiring (stage 2)", () => {
     };
   }
 
+  /** Enter a dynamic session, register + start one member, and expose its handlers. */
+  async function startDynamicMember() {
+    await getTeamCommand()("dynamic", createMockContext({ cwd: process.cwd() }));
+    await getToolDef("add_dynamic_member").execute("id-1", {
+      name: "worker",
+      label: "执行员",
+      systemPrompt: "do work",
+    });
+    await getToolDef("write_shared_context").execute("id-2", { content: "# 团队上下文" });
+
+    const handle = mockHandle("worker");
+    mockCreateMemberProcess.mockReturnValue(handle);
+    await getToolDef("start_member").execute("id-3", { name: "worker" });
+
+    // Two handlers: the main event handler first, the run-lifecycle observer second.
+    const handlerCalls = (handle.onEvent as ReturnType<typeof vi.fn>).mock.calls;
+    expect(handlerCalls).toHaveLength(2);
+    const mainHandler = handlerCalls[0][0] as (event: any) => void;
+    const observer = handlerCalls[1][0] as (event: any) => void;
+    /** Deliver an event exactly like member-process.notifyHandlers (FIFO). */
+    const emit = (event: any) => {
+      mainHandler(event);
+      observer(event);
+    };
+    return { handle, emit, mainHandler, observer };
+  }
+
+  function executeWait(nextSteps = "收尾") {
+    return getToolDef("team_send_and_wait").execute("wait-1", {
+      tasks: [{ to: "worker", content: "do work" }],
+      nextSteps,
+    }) as Promise<any>;
+  }
+
   it(
-    "tracker 驱动门控：agent_start 继续等，agent_settled 后立即返回（不等 4×3 秒）",
+    "tracker 驱动门控 + 真实最后文本：agent_settled 后立即返回，[worker reply] 是真答案而非兜底文案",
     { timeout: 20_000 },
     async () => {
-      await getTeamCommand()("dynamic", createMockContext({ cwd: process.cwd() }));
-      await getToolDef("add_dynamic_member").execute("id-1", {
-        name: "worker",
-        label: "执行员",
-        systemPrompt: "do work",
-      });
-      await getToolDef("write_shared_context").execute("id-2", { content: "# 团队上下文" });
-
-      const handle = mockHandle("worker");
-      mockCreateMemberProcess.mockReturnValue(handle);
-      await getToolDef("start_member").execute("id-3", { name: "worker" });
-
-      // Two handlers: the main event handler first, the run-lifecycle observer second.
-      const handlerCalls = (handle.onEvent as ReturnType<typeof vi.fn>).mock.calls;
-      expect(handlerCalls).toHaveLength(2);
-      const mainHandler = handlerCalls[0][0] as (event: any) => void;
-      const observer = handlerCalls[1][0] as (event: any) => void;
-      /** Deliver an event exactly like member-process.notifyHandlers (FIFO). */
-      const emit = (event: any) => {
-        mainHandler(event);
-        observer(event);
-      };
+      const { emit } = await startDynamicMember();
 
       vi.useFakeTimers();
       try {
         let settled = false;
-        const promise = (getToolDef("team_send_and_wait").execute("wait-1", {
-          tasks: [{ to: "worker", content: "do work" }],
-          nextSteps: "收尾",
-        }) as Promise<any>).then((result) => {
+        const promise = executeWait().then((result) => {
           settled = true;
           return result;
         });
@@ -1761,9 +1771,11 @@ describe("quiescence gate wiring (stage 2)", () => {
         await vi.advanceTimersByTimeAsync(0);
         expect(settled).toBe(false);
 
-        // A real turn: agent_start … agent_end (state table idle, run lifecycle
-        // still awaiting settlement → the gate must STILL wait) … agent_settled.
+        // A real turn: agent_start → message_end (last assistant text) →
+        // agent_end (state idle, run lifecycle still awaiting settlement → the
+        // gate must STILL wait) → agent_settled.
         emit({ type: "agent_start" });
+        emit({ type: "message_end", message: { role: "assistant", content: "真实最终答案" } });
         emit({ type: "agent_end" });
         await vi.advanceTimersByTimeAsync(0);
         expect(settled).toBe(false);
@@ -1774,8 +1786,105 @@ describe("quiescence gate wiring (stage 2)", () => {
         expect(result.content[0].text).toContain("下一步计划：收尾");
         // Gate opened before the 3s auto-reply timer fired; the tool consumed
         // the pending auto-reply through the production flushAutoReply wiring.
-        expect(result.content[0].text).toContain("[worker reply]");
+        expect(result.content[0].text).toContain("[worker reply] 真实最终答案");
+        expect(result.content[0].text).not.toContain("（任务完成，未生成报告）");
         expect(result.content[0].text).not.toContain("未收到回复");
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  );
+
+  it(
+    "成员没有文本时不凭空造回答：标未收到回复，不出现兜底占位文案",
+    { timeout: 20_000 },
+    async () => {
+      const { emit } = await startDynamicMember();
+
+      vi.useFakeTimers();
+      try {
+        const promise = executeWait();
+        await vi.advanceTimersByTimeAsync(0);
+
+        emit({ type: "agent_start" });
+        emit({ type: "agent_end" });
+        emit({ type: "agent_settled" });
+        const result = await promise;
+
+        expect(result.content[0].text).toContain("未收到回复");
+        expect(result.content[0].text).not.toContain("（任务完成，未生成报告）");
+        // A late 3s auto-reply must not fabricate a reply after the tool returned.
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(result.content[0].text).not.toContain("（任务完成，未生成报告）");
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  );
+
+  it(
+    "probe 生产接线：运行时三项全清 → 5 秒后经真实 get_state 放行",
+    { timeout: 20_000 },
+    async () => {
+      const { handle, emit } = await startDynamicMember();
+      handle.sendCommandAndWait.mockImplementation(async (command: any) => ({
+        type: "response",
+        command: command.type,
+        success: true,
+        data:
+          command.type === "get_state"
+            ? { isStreaming: false, isCompacting: false, pendingMessageCount: 0 }
+            : {},
+      }));
+
+      vi.useFakeTimers();
+      try {
+        let settled = false;
+        const promise = executeWait("探针放行").then((result) => {
+          settled = true;
+          return result;
+        });
+        await vi.advanceTimersByTimeAsync(0);
+
+        // State table idle + run lifecycle still active (no agent_settled):
+        // only the 5s probe can release this wait.
+        emit({ type: "agent_start" });
+        emit({ type: "agent_end" });
+        // The 5s probe window starts at the first check that sees "state idle +
+        // run still active" (one recheck tick after the events above).
+        await vi.advanceTimersByTimeAsync(7000);
+
+        const result = await promise;
+        expect(settled).toBe(true);
+        expect(result.content[0].text).toContain("下一步计划：探针放行");
+        expect(
+          handle.sendCommandAndWait.mock.calls.some(([command]: any[]) => command.type === "get_state")
+        ).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  );
+
+  it(
+    "probe：句柄非 running 直接算已停（不查询 get_state）",
+    { timeout: 20_000 },
+    async () => {
+      const { handle, observer } = await startDynamicMember();
+      handle.getState = vi.fn().mockReturnValue({ name: "worker", pid: null, status: "stopped" });
+      // Tracker says running, state table stays idle — only the probe decides.
+      observer({ type: "agent_start" });
+
+      vi.useFakeTimers();
+      try {
+        const promise = getToolDef("wait_and_get_member_status").execute("status-1", {});
+        await vi.advanceTimersByTimeAsync(5000);
+        const result = await promise;
+
+        expect(result.content[0].text).toContain("worker");
+        expect(
+          handle.sendCommandAndWait.mock.calls.some(([command]: any[]) => command.type === "get_state")
+        ).toBe(false);
       } finally {
         vi.useRealTimers();
       }

@@ -96,6 +96,7 @@ import {
   type ActivityTracker,
 } from "./src/channel/activity-tracker";
 import { createMemberRunTracker } from "./src/channel/member-run-tracker";
+import { decideProbeStopped } from "./src/channel/quiescence-gate";
 
 /**
  * Team-tool names that leave durable traces in the conversation history when
@@ -799,27 +800,29 @@ export default function (pi: ExtensionAPI) {
     getSleepReleasedAt: (name: string) => sleepRegistry.releasedAt(name),
     // 阶段 2（决策 #57）：事件驱动的「已停」信号。isQuiescent/subscribe 直连
     // 跟踪器；探针兜底在事件缺失时（状态已非活跃、运行仍标记活跃超 5 秒）
-    // 向成员问一次 get_state —— 句柄不存在 = 不可运行（已停），查询失败
-    // （null）= 无法确认（继续等，预算兜底）。
+    // 向成员问一次 get_state。与闲置释放同口径：句柄非 running 直接算已停；
+    // 运行时须三项全清（不流式 / 不压缩 / 无排队消息）才算已停，否则继续等。
     quiescence: {
       isQuiescent: (name: string) => memberRunTracker.isQuiescent(name),
       subscribe: (cb: () => void) => memberRunTracker.subscribe(cb),
       probe: async (name: string): Promise<boolean | null> => {
         const handle = teamCtx.getHandle(name);
-        if (!handle) return true; // 无句柄 = 不可运行
-        const probe = await queryMemberRuntimeState(handle, 3000);
-        return probe ? !probe.isStreaming : null;
+        const status = handle?.getState().status;
+        if (!handle || status !== "running") return true; // 无句柄 / 已停止 / 错误态
+        const snapshot = await queryMemberRuntimeState(handle, 3000);
+        return decideProbeStopped(snapshot);
       },
     },
     // 阶段 2：门控打开时取用代回复。只在确实有**待发**定时器（= 该成员在本次
-    // 等待的 corr 下还没走回复工具）时取用；没有定时器就返回 null，绝不凭空
-    // 造回答（已回复的成员走 waiter 结果，根本不应到达这里）。
+    // 等待的 corr 下还没走回复工具）时取用；没有定时器或没有文本都返回 null
+    // ——绝不凭空造回答（复审建议 4：兜底占位文案不是成员的回答）。
     flushAutoReply: (name: string) => {
       const timer = pendingAutoReplies.get(name);
       if (!timer) return null;
       clearTimeout(timer);
       pendingAutoReplies.delete(name);
-      return lastAssistantTexts.get(name) || "（任务完成，未生成报告）";
+      const text = lastAssistantTexts.get(name);
+      return text && text.trim().length > 0 ? text : null;
     },
   };
 

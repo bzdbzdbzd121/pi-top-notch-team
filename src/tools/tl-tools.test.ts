@@ -2074,6 +2074,53 @@ describe("registerTlTools", () => {
       expect(flushAutoReply).not.toHaveBeenCalled();
     });
 
+    it("flushAutoReply 仅在 lastPendingCorrId 仍指向本次 corr 时取用（值比对）", async () => {
+      memberOpsStates.set("worker", "idle");
+      const flushAutoReply = vi.fn(() => "上一任务的文本");
+      // A concurrent dispatch to the same member replaced the pending corrId
+      // after this task was enqueued: the old auto-reply text belongs to the
+      // newer corr and must not be reported as this task's answer.
+      messageQueue.enqueue = vi.fn(() => {
+        lastPendingCorrId.set("worker", "newer-corr");
+      });
+      responseWaiter.waitForResponse = vi.fn(() => pendingReply());
+      callRegisterTlTools({ quiescence: createFakeQuiescence(), flushAutoReply });
+
+      const result = await executeSendAndWait();
+      expect(flushAutoReply).not.toHaveBeenCalled();
+      expect(result.content[0].text).toContain("未收到回复");
+      expect(result.content[0].text).not.toContain("上一任务的文本");
+    });
+
+    it("队列 drain 挂死时按等待预算放行（不再无限 await）", async () => {
+      memberOpsStates.set("worker", "idle");
+      messageQueue.drain = vi
+        .fn()
+        .mockImplementationOnce(() => new Promise<void>(() => {}))
+        .mockResolvedValue(undefined);
+      responseWaiter.waitForResponse = vi.fn(() => pendingReply());
+      callRegisterTlTools({
+        quiescence: createFakeQuiescence(),
+        getSettings: () => ({ ...DEFAULT_SETTINGS, waitTimeoutMinutes: 1 }),
+      });
+
+      vi.useFakeTimers();
+      try {
+        let settled = false;
+        const promise = executeSendAndWait("预算放行").then((result) => {
+          settled = true;
+          return result;
+        });
+
+        await vi.advanceTimersByTimeAsync(60_000);
+        const result = await promise;
+        expect(settled).toBe(true);
+        expect(result.content[0].text).toContain("下一步计划：预算放行");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("超时不取用代回复：成员可能仍在跑，那段文本不是最终答案", async () => {
       memberOpsStates.set("worker", "working");
       const flushAutoReply = vi.fn(() => "不该出现");

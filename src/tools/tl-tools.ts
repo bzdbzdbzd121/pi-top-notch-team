@@ -1538,6 +1538,36 @@ function archiveReplyText(fullText: string): string | undefined {
 }
 
 /**
+ * 排空消息队列，但设定等待上限（阶段 2 复审重要 1）。
+ *
+ * 为什么不能裸 `await queue.drain()`：队列处理器挂死时没有出口，整个工具调用
+ * （含 finally 里的 endWait、corrId 清理）会无限挂起。预算与门控共用同一个
+ * `waitTimeoutMinutes`；0 / Infinity = 不限（保持原有语义）。超时只放弃等待，
+ * 不取消底层 drain（队列清空后它自然 resolve）。
+ */
+async function drainQueueWithBudget(queue: MessageQueue, budgetMs: number): Promise<void> {
+  const drainPromise = queue.drain();
+  if (!Number.isFinite(budgetMs) || budgetMs <= 0) {
+    await drainPromise;
+    return;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      drainPromise,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, budgetMs);
+        if (typeof (timer as NodeJS.Timeout).unref === "function") {
+          (timer as NodeJS.Timeout).unref();
+        }
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+/**
  * Wait until ALL members are idle, collecting task replies as they arrive.
  *
  * The all-idle gate is MANDATORY (consistent with wait_and_get_member_status,
@@ -1582,18 +1612,21 @@ async function waitWithAllIdleCheck(
   // flush right after.
   ctx.tlWaitGate?.beginWait();
   let idleResult: WaitForAllIdleResult;
+  // One budget for every step of this wait: the pre/post queue drains and the
+  // gate itself. A hung queue must not outlive the user's wait budget.
+  const waitBudgetMs = resolveWaitIdleDeadlineMs(ctx.getSettings);
   try {
     // 阶段 2：派发还没落地时绝不能判定「已停」——入队用 queueMicrotask 延迟派发，
     // 先排空队列，保证「任务真的发出去了」再开始停判定。
-    await ctx.messageQueue.drain();
+    await drainQueueWithBudget(ctx.messageQueue, waitBudgetMs);
     idleResult = await waitForAllMembersStopped(
       memberOpsStates,
       ctx.quiescence,
-      resolveWaitIdleDeadlineMs(ctx.getSettings)
+      waitBudgetMs
     );
     // 阶段 2：门控打开后再次排空——成员的回复可能刚到达、还在队列里，
     // 晚一个微任务就漏会使结果误报「未收到回复」。
-    await ctx.messageQueue.drain();
+    await drainQueueWithBudget(ctx.messageQueue, waitBudgetMs);
   } finally {
     ctx.tlWaitGate?.endWait();
   }
@@ -1617,6 +1650,10 @@ async function waitWithAllIdleCheck(
     for (const t of tasks) {
       if (results.get(t.to)?.status === "response") continue;
       if (autoReplies.has(t.to)) continue;
+      // 复审建议 3：值比对——代回复定时器只属于「当前仍在等的那条 corr」。
+      // 同一成员被并发派发了新任务（lastPendingCorrId 已改写）时，旧任务的
+      // 最后文本不是本次 corr 的回答，不能取用。
+      if (lastPendingCorrId.get(t.to) !== t.corrId) continue;
       const text = ctx.flushAutoReply(t.to);
       // null = 没有待发回复（绝不凭空造）；空串是成员的合法输出，交由阶段 3 统一
       // 处理，这里先如实呈现。

@@ -65,6 +65,43 @@ describe("createMessageQueue", () => {
     expect(processedOrder).toEqual(["msg-1", "msg-2", "msg-3"]);
   });
 
+  it("resolves ALL concurrent drain() callers (no lost wakeup with a single-slot resolver)", { timeout: 5000 }, async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const queue = createMessageQueue(async () => {
+      await gate;
+    });
+    queue.enqueue(makeMsg({ id: "msg-1" }));
+
+    const first = queue.drain();
+    const second = queue.drain();
+    const third = queue.drain();
+
+    // Let both drains park on the in-flight processing round.
+    await new Promise((r) => setTimeout(r, 1));
+    release();
+
+    await expect(Promise.all([first, second, third])).resolves.toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it("a drain() called while another drain is waiting still resolves", { timeout: 5000 }, async () => {
+    const queue = createMessageQueue(async () => {});
+    queue.enqueue(makeMsg({ id: "msg-1" }));
+
+    const first = queue.drain();
+    // Second caller arrives after the first has registered its resolver.
+    await new Promise((r) => setTimeout(r, 1));
+    const second = queue.drain();
+
+    await expect(Promise.all([first, second])).resolves.toEqual([undefined, undefined]);
+  });
+
   it("reports queue length", () => {
     const queue = createMessageQueue(async () => {});
     expect(queue.length()).toBe(0);
