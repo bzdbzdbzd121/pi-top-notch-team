@@ -604,7 +604,7 @@ wait_and_get_member_status()
 ```
 
 - Returns the operational status (idle/working/compacting/crashed/stopped) of all members
-- **Blocks** until all members are idle before returning (same all-idle detection as `team_send_and_wait`: 4 consecutive checks, 3s interval)
+- **Blocks** until all members are **stopped** before returning (same gate as `team_send_and_wait`: state table not busy AND run lifecycle settled — decision #38 + #57). The gate evaluates immediately, re-evaluates on every "quiescent" flip, and keeps a 1s fallback recheck plus a 5s probe for missing events; a member whose answer was already delivered and is only doing post-answer threshold compaction counts as stopped. Latency once everyone is truly stopped is milliseconds (see §40)
 - Quick path: if all members are already idle, returns immediately without polling
 - If no members have been started, returns immediately
 - Use before `get_member_log` to determine if a member is busy or crashed
@@ -629,7 +629,7 @@ team_send_and_wait({
 })
 ```
 
-- **Blocks** the tool until ALL members are idle (mandatory all-idle gate, same detection as `wait_and_get_member_status`: 4 consecutive checks, 3s interval). Replies arriving early do NOT end the wait — a member that replied may still be finishing its turn, and non-targeted members may still be processing earlier dispatches
+- **Blocks** the tool until ALL members are **stopped** (mandatory gate, same detection as `wait_and_get_member_status`: state table not busy AND run lifecycle settled — decision #38 + #57). The gate evaluates immediately, re-evaluates on every "quiescent" flip, rechecks every 1s as a fallback, and probes a member once after 5s when events are missing. Replies arriving early do NOT end the wait — a member that replied may still be finishing its turn, and non-targeted members may still be processing earlier dispatches. Once everyone is truly stopped the tool returns in milliseconds (see §40)
 - **Batch mode**: multiple `{to, content}` entries in the `tasks` array are **sent concurrently** via the message queue. Replies are collected as they arrive and returned together when the gate opens
 - **Partial results**: if some members become idle without replying (e.g. crash), the tool returns results from completed members with ⚠️ markers for failures
 - **Batch vs Sequential decision rule**:
@@ -640,7 +640,7 @@ team_send_and_wait({
 - **同一 corrId 的后续消息归入回复（用户现场问题修复）**：`response-waiter` 是「第一条匹配即消费」，成员先发一句「确认收到」就会占掉 corrId 槽位，真正的结果随后到达只能当旁路消息——TL 会误判「成员没回」。现在等待期缓冲里**同类 corrId 的消息**（`TeamMessage.correlationId` 命中本次任务的 corr）在门控打开后按到达顺序渲染为 `[<from> reply]` 段；只有真正无关的消息才是 `[<from> message]`，`details.bufferedMessages` 也只数后者（多段回答不丢：A 段 + B 段场景靠顺序拼接而非「后者覆盖」）
 - **结果内联预算与归档（本轮修复）**：工具结果会被宿主的上下文压缩整段替换——本机 context-mode 的 `REPLACE_TRIGGER_BYTES = 4096`：超过就把结果索引，只回「最相关片段 + 一条 ctx_search 指针」，TL 看不到回复正文（实测约一半调用的结果被替换）。现在结果被压进 `RESULT_INLINE_BYTE_BUDGET = 3600` UTF-8 字节（**能归档时**才有这个保证；归档失败则有意识地返回全文，见下）：超出时把**完整结果原文**写入 `<会话目录>/replies/replies-<时间戳>-<随机>.md`，内联部分每段按字节裁剪为「头 60% + 尾 40%」（不切断码点/代理对），并附归档路径与 `read` 指引；`nextSteps` 也参与预算分配（不够时同样头尾裁剪并记 `details.nextStepsTruncated`），否则「长 nextSteps / 多段」会把结果重新推过阈值。`details.replyArchive` / `details.replyTruncated` 给结构化事实。归档失败（无会话目录、写入异常）→ **不裁剪**，返回全文并记 `details.replyArchiveFailed`（绝不静默丢内容，但此时结果可能被宿主替换，TL 有据可查不变量已破）；结果未超预算 → 零文件、逐字节不变。归档目录与成员会话同级，`/team clean` 只处理 `.member-resets`，不会动它
 - **Auto-injection**: if a member's reply is directed to `"tl"` but lacks a `<corr:...>` tag, the TL extension automatically appends the most recent pending correlation ID for that member. This ensures responses are matched even if the member AI forgets to include the tag
-- **Wait budget**: by default the all-idle gate has a 15-minute diagnostic deadline (`waitTimeoutMinutes`; `0` restores unlimited waiting). On expiry it returns partial results plus suspected stuck members and recovery guidance instead of hanging forever. `/team stop` also cancels all pending waits
+- **Wait budget**: by default the gate has a 15-minute diagnostic deadline (`waitTimeoutMinutes`; `0` restores unlimited waiting). The pre-gate drain, the gate and the post-gate drain share this ONE total budget (decision #57); once the budget is spent the gate performs a single immediate evaluation and returns the diagnostic instead of opening a new window. On expiry it returns partial results plus suspected stuck members and recovery guidance instead of hanging forever. `/team stop` also cancels all pending waits
 - **派发前目标校验（阶段 5）**：每个显式目标先查进程句柄——**明确未在运行**（`stopped` / `error`）→ 立即返回「无法派发：目标成员 "x" 当前未在运行（已停止或崩溃）。请先 `start_member("x")` 后再派发；本次没有发送任何任务」，**零副作用**（不入队、不注册 corrId、不写状态）。句柄不存在（从未启动）保持既有「不存在或未启动」语义；查询依赖未接线/查询抛错 → fail-open
 - **发送层检查与失败恢复（阶段 5）**：真正派发前（`dispatchPromptTextToMember`）同理拦截（覆盖广播、合并包 flush、压缩补发等不经工具校验的路径，不写乐观的「工作中」）；发送抛错时把「工作中」**恢复为写入前的值**（先比较再写，不覆盖进程退出写入的真实状态），并标记等待失败 + 通知 TL
 - **Cancellation**: on `/team stop`, all pending waits are cancelled
@@ -3364,3 +3364,138 @@ TOP_NOTCH_TEAM_IDLE_RELEASE_DEBUG=1 pi -e ./index.ts   # stderr 每次决策一�
 2. **升级后请重启 `pi` 进程**——扩展是 TypeScript 源码，`/reload` 能否重新加载改动的 TS 未经本版本验证。
 
 **真机验收（发布前逐项过）**：① `pi --session <中断会话>`（reason `startup`）→ 底栏 + 记录条目可见、命令可直接执行；② 进程内 `/resume` → 同上，条目在历史末尾；③ `/new`、`/fork`、`/reload`、`-p` → 零底栏、零条目、零异常；④ `stopped`、清单缺失、所有权不匹配 → 不提示；⑤ 跨会话迁移：A 中断 → B `/team resume` → 打开 A 不提示；⑥ 无指针旧会话 → 零提示且不读盘；⑦ 同组会话重复启动只有一条记录（压缩掉后会补一条）；⑧ 有存活成员时多一行警告，成员全部休眠时不加该行、也不声称「已停止」；⑨ `-p` 模式下不出现任何提示文本；⑩ TL 第一回合的回复改为「团队会话没有恢复」而不是继续扮演 Team Lead。
+
+## 40. 等待门控：事件驱动「全员停下」（决策 #57，阶段 1–4）
+
+### 40.1 要解决的问题与「已停」定义
+
+`team_send_and_wait` 与 `wait_and_get_member_status` 过去都靠「连续 4 次 × 3 秒都看到状态表空闲」去抖。状态表的 `idle` 只说明「状态栏看起来空闲」——`agent_end` 之后 pi 还可能退避重试、压缩或续跑（settlement window）。这个窗口既带来 9–12 秒的固定延迟，又只是概率正确：重试退避（默认 2/4/8 秒）的空隙恰好落在采样相位时，工具会在成员仍在工作时返回。
+
+新门控把「不会再自己产出新东西」拆成两路信号，每个成员单独判定：
+
+```
+已停 ⇔ 状态表不忙（不是 working / compacting）
+      且 运行生命周期已停（!runActive || postAnswerCompaction）
+```
+
+- **信号一（主）**：`src/channel/member-run-tracker.ts` 的成员运行生命周期（纯状态：零 import、零 IO、不读时钟、事件路径 O(1) 零分配）。
+- **信号二（辅）**：现有 `memberOpsStates`（`working` / `compacting` 算忙）。
+- 跟踪器没有记录 = 没有正在进行的运行证据 → `isQuiescent` 为 true（状态表仍是另一路证据）。
+
+### 40.2 运行生命周期：`agent_end` vs `agent_settled`
+
+| 事件 | `runActive` | `awaitingContinuation` | `postAnswerCompaction` | 说明 |
+|---|---|---|---|---|
+| `agent_start` | true | false | false | 新回合（含重试 / 续跑）开始 |
+| `agent_end` | **true（刻意冗余）** | true | false | 本轮结束，但结算窗口可能还有重试 / 压缩 / 续跑；漏收 `agent_start` 时也不把「正在跑」误判成「已停」 |
+| `agent_settled` | false | false | false | 整轮彻底跑完（pi 在 run 的 finally 发出） |
+| `compaction_start{reason:"threshold"}` 且 `awaitingContinuation` | 不变 | 不变 | **true** | 已交回答、只剩回合后的上下文整理 → 算已停 |
+| `compaction_start`（其它 reason / 回合内） | 不变 | 不变 | 不变 | 仍算在跑 |
+| `compaction_end` | 不变 | 不变 | false | 压缩结束，回到等待 settle |
+| `process_exit` / `process_error` | false | false | false | 进程没了，settle 可能永远不会来 |
+
+映射表由 `src/channel/member-run-tracker.test.ts` 逐行锁定（含「漏收 `agent_start` 不误判」「回合内压缩不豁免」「`overflow` / `manual` 不豁免」「`compaction_end` 无标记时同引用」）。订阅回调只在「已停」值翻转时触发；订阅者抛错被隔离（N4），嵌套通知在当前轮结束后补发一轮。
+
+### 40.3 阈值压缩豁免（D1）
+
+`agent_end` 之后、`reason === "threshold"` 的压缩是 pi 在回合结束后整理上下文，固定以 `willRetry=false` 调用：**不会产生新回答、也不会续跑本轮**。若把它算作「还在工作」，重上下文成员会从「等 12 秒」退化成「等一分钟」。
+
+保守边界：只豁免 `threshold`。`overflow`（可能重跑本轮产出真答案）与 `manual`（手动压缩）一律仍算在跑；回合内的 `threshold` 压缩也不豁免。将来 pi 若改变语义，最坏结果是「多等」（安全方向），见 40.10 的升级检查项。
+
+### 40.4 门控流程与代回复取用点
+
+`src/channel/quiescence-gate.ts` 的 `waitForQuiescence(memberOpsStates, signal, deadlineMs, options?)`：
+
+1. 订阅「已停」翻转，**立即判定一次**；
+2. 每次翻转立即重判；
+3. 每 `QUIESCENCE_RECHECK_MS = 1000` 做一次兜底复查（只防漏事件，不承担正确性）；
+4. 状态已非活跃、运行仍标记活跃超过 `QUIESCENCE_PROBE_AFTER_MS = 5000` → 探针（40.5）；
+5. deadline 到期 → `{timedOut, stuckMembers, elapsedMs}` 诊断；
+6. 所有结算路径都清定时器、退订（幂等；定时器 `unref()`，Esc 中断不持事件循环）。`options.immediateOnly` = 共享预算已耗尽时只判一次、不订阅、不建定时器。
+
+`team_send_and_wait` 的完整顺序（`waitWithAllIdleCheck`）：
+
+```
+注册 corrId → 入队
+→ beginWait（S3 缓冲）
+→ 计算本次等待的唯一总预算（第一个 await 之前）
+→ 排空消息队列（任务确实派发出去了）
+→ 门控（waitForAllMembersStopped）
+→ 再排空一次队列（回复入账）
+→ endWait（finally）
+→ drain S3 缓冲 / 取用代回复 / 清 corrId / 拼结果
+```
+
+**代回复取用点**：门控正常打开（非超时）时，对未回复目标调用 `flushAutoReply(name)`（`index.ts` 实现：有**待发**定时器且最后一段 assistant 文本非空才返回文本，并取消定时器）。取用前比对 `lastPendingCorrId.get(to) === 本次 corrId`——同一成员被并发派发新任务时，旧任务的定时器文本不算本次答复。结果渲染为 `[name reply] <文本>`，与正常回复同格式、不进入 partial。超时分支不取用（成员可能仍在跑，那段文本不是最终答案）。空文本不产生回复（不凭空造占位内容）。
+
+### 40.5 探针兜底
+
+只在「状态表已非活跃、运行仍标记活跃超过 5 秒」时向该成员询问一次 `get_state`（每成员每次等待最多一次；抛错按「无法确认」处理）：
+
+| 探针结果 | 判定 |
+|---|---|
+| 句柄不存在 / 非 `running`（stopped / error） | 已停 |
+| `isStreaming` / `isCompacting` 为真，或 `pendingMessageCount > 0` | 仍在跑（与闲置释放 `idle-release` 三项同口径） |
+| 三项全清 | 已停 |
+| 查询失败 / 版本缺 `pendingMessageCount` | 无法确认 → 继续等（预算兜底） |
+
+判定实现在 `src/channel/quiescence-gate.ts` 的 `decideProbeStopped`（纯函数，矩阵测试）。探针确认后只在**本次等待**内释放该成员，不改写跟踪器状态。若探针说「没在跑」之后成员又开始新回合（状态表转忙），旧的释放标记作废，不会提前放行。
+
+### 40.6 延迟预算与验收口径（D4）
+
+- 最后一名成员真正停下（settle / 进程退出 / 阈值压缩）→ 工具返回：**中位 < 100 ms**；
+- 仅事件缺失、走探针的异常分支允许秒级：探针门限 5 秒 + 1 秒复查节奏，**< 6 秒**；
+- 以上均不含模型时延，也不含「成员本来就在干活」的时间；
+- 实测方法：真实会话中观察「最后一名成员 settle → 工具返回」的耗时；探针分支可人为构造（不喂 `agent_settled`）。
+
+### 40.7 单一总预算与失败方向
+
+pre-gate drain、门控、post-gate drain 共用**一份** `waitTimeoutMinutes`（默认 15 分钟，0 = 不限）：在第一个 `await` 前算一次 deadline，后续只消费剩余时间（最坏不再是 3× 预算）。
+
+- 队列处理器挂死：`drainQueueWithBudget` 按剩余预算 race 一个 unref 定时器，超时只放弃等待，不取消底层 drain；
+- 预算耗尽：门控 `immediateOnly` 只判一次并返回 `timedOut` 诊断；post-drain 不再等待；
+- `getSettings` 抛错：预算读取在 `try` 内，`finally` 仍执行 `endWait`（`tlWaitGate` 计数不泄漏），异常继续向上传播。
+
+### 40.8 两个等待工具同一门控（D2）
+
+`team_send_and_wait` 与 `wait_and_get_member_status` 都调用 `waitForAllMembersStopped`：注入 `quiescence` 时走新门控，未注入时保持旧 4×3s 轮询（既有 30 处 `WAIT_IDLE_*` 用例锁定兜底路径不退化）。`wait_and_get_member_status` 的快速通道改为「状态表不忙 **且** 全员已停」才跳过等待。
+
+接线：`index.ts` 创建进程级跟踪器；`member-lifecycle.ts` 在主事件处理器**之后**追加第二个 `handle.onEvent` 观察者（`onMemberRawEvent`；主处理器每个分支都可能提前 return，内插桩容易漏）；`index.ts` 注入 `quiescence`（探针用 `queryMemberRuntimeState`）与 `flushAutoReply`；`/team stop`、session end、`session_shutdown` 清空跟踪表。
+
+### 40.9 阶段 3 口径：willRetry / 空文本 / 未回复文案
+
+- `agent_end{willRetry:true}` **不排**代回复（`shouldScheduleAutoReply` 纯函数）：此时最后一段文本是错误响应，pi 会退避重跑本轮；下一次成功回合的 `agent_end` 重新判定。
+- 代回复文本必须非空（`hasAutoReplyText`，两处判空共用：event-handler 的定时器与 index 的 `flushAutoReply`）。空白/缺失文本不产生回复、不造占位文案，由「未收到回复」如实呈现。
+- `⚠️ 未收到回复` 前缀保留（模型识别失败形态与既有断言依赖），括号原因由 `describeUnrepliedReason(state, timedOut)` 决定：
+  - 超时优先：「等待超时，成员仍在运行」（即使目标成员瞬时 idle/crashed，本次等待确实超时了）；
+  - 非超时 + `working`/`compacting`（门控后 post-drain 又派发）：「成员仍在运行」，不谎称超时；
+  - `idle`：「成员已结束但未通过 team_send_message 回复，可用 get_member_log 查看」；
+  - `crashed` / `stopped` / 无状态：保留「成员可能已停止或崩溃」。
+
+### 40.10 已知限制与升级检查项
+
+**已知限制**：
+
+1. 只消除「全员停下之后多等」的延迟；成员真正在干活的时间不受影响。
+2. 等待窗口缩短后，等待期到达的旁路消息可能不再并入本次结果，改走「下一回合可见」（内容不丢）；需要窗口内投递时用 `get_member_log`。
+3. 手动压缩（浮窗 ctrl+o）不进入跟踪器：等待中恰逢手动压缩可能提前返回，随后派发被 pi 拒绝时走既有拒收分支纠正（与旧实现同级风险）。
+4. 批压缩屏障仍是 1 秒轮询（发生在等待之前，量级 ≤1 秒），本方案不动。
+5. 成员持续互发消息时「全员停下」本来就可能不出现——这是语义，不是缺陷。
+6. 超时诊断中的原因按 `timedOut` 优先用运行措辞：超时的确切责任成员见同一结果末尾的卡死名单。
+
+**升级检查项（peerDep 升级时复核）**：
+
+1. `compaction_start` 的 `reason` 仍为 `"threshold" | "overflow" | "manual"`，且阈值压缩仍不续跑（当前 1.8.0 / 0.83.0 均为 `_runAutoCompaction("threshold", false)`）。若语义变化：最坏是提前返回，需要把阈值压缩从豁免名单移除。
+2. `agent_settled` 仍在 run 的 finally 发出，且经 RPC 原样转发（否则门控退化到 1 秒复查 + 探针，仍能工作但延迟上升到 ~5 秒）。
+3. `agent_end` 仍携带 `willRetry`（阶段 3 守卫依赖它；缺失时等价于 `false`，会在重试退避期间错误代回复）。
+4. `get_state` 仍返回 `isStreaming` / `isCompacting` / `pendingMessageCount`（探针三条件；缺字段 = 无法确认，会持续等到预算）。
+
+### 40.11 测试与覆盖说明
+
+- `member-run-tracker.test.ts`：事件映射矩阵、漏收 `agent_start`、回合内/overflow/manual 不豁免、清理、订阅仅翻转回调（含提错隔离、嵌套通知）、stats 原型安全、纯模块纪律；
+- `quiescence-gate.test.ts`：立即放行、状态表 idle 但运行活跃、阈值/溢出压缩、崩溃/停止、预算诊断、探针四态与作废、unref/退订、三条件矩阵、`immediateOnly`；
+- `tl-tools.test.ts`：门控优先、旧路径 4×3s 回归锁、drain 前后顺序、代回复取用/值比对/超时不取、预算共享与耗尽、`wait_and_get_member_status` 同门控、未回复文案矩阵；
+- `event-handler.test.ts`：`willRetry` 守卫、重试成功用真答案、空文本不代回复；
+- `index.test.ts`：跟踪器与探针生产接线（`agent_start → agent_settled`、真实 `get_state`、非 running 句柄）、空文本不凭空造回答。
+
+**覆盖说明（不得省略）**：既有 5 个测试文件里 30 处 `WAIT_IDLE_*` 用例走的是「未注入信号」的兜底路径——它们保持绿只证明**旧路径没退化**，不证明生产路径。生产路径由门控用例 + 两条接线用例覆盖。

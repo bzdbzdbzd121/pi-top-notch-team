@@ -33,6 +33,8 @@ Batch send: team_send_and_wait now supports tasks array for concurrent dispatch 
   │     └── router 单点拦截 peer-messaging（决策 #41）：禁互发时成员→成员/→all
   │         消息在此被拦（TL 派发 from="tl" 豁免；覆盖工具+标签双进队路径）
   ├── Activity display layer (activity-tracker: 纯函数细粒度阶段状态，与 memberOpsStates 并行不互写；onMemberActivity 多播 → Inspector + tracker + widget)
+  ├── Member run lifecycle (member-run-tracker: 纯状态「已停」信号 → quiescence-gate 等待门控；
+  │    在主事件处理器之后追加第二个观察者，控制面状态机零改动)
   ├── Member Process Manager
   │     ├── Member A (pi --mode rpc, member.ts)
   │     ├── Member B (pi --mode rpc, member.ts)
@@ -89,6 +91,16 @@ src/
 │   ├── auto-compact.ts    ← Shared Auto-Compaction runtime (primitives + pending/flush)
 │   ├── message-coalescer.ts ← S1 合并运行时（决策 #37）：per-receiver 桶 + 前缀上限 + flusher 钩子（纯状态，派发由 createSendToMember 注入）
 │   ├── message-coalescer.test.ts ← 前缀选择/上限降级/drain/flusher 生命周期（14 例）
+│   ├── member-run-tracker.ts ← 成员运行生命周期纯状态（决策 #57）：agent_start/agent_end/agent_settled、
+│   │                            阈值压缩豁免（postAnswerCompaction）、isQuiescent；零 import / 零 IO / 不读时钟 /
+│   │                            事件路径 O(1) 零分配；仅「已停」翻转时通知（嵌套通知补发一轮）
+│   ├── member-run-tracker.test.ts ← 映射矩阵（漏收 agent_start / 回合内压缩 / overflow / manual）、
+│   │                            清理、订阅翻转与提错隔离、stats 原型安全、纯模块纪律（27 例）
+│   ├── quiescence-gate.ts ← 「全员停下」等待原语（决策 #57）：立即判定 + 订阅翻转 + 1s 兜底复查 +
+│   │                        5s 探针；单总预算剩余消费 + immediateOnly；定时器 unref、settle 退订；
+│   │                        探针三条件判定 decideProbeStopped（与 idle-release 同口径）
+│   ├── quiescence-gate.test.ts ← 停判定 / 压缩豁免 / 预算诊断 / 探针四态与作废 / 定时器与订阅生命周期 /
+│   │                        三条件矩阵 / immediateOnly（18 例）
 │   ├── activity-tracker.ts  ← 细粒度活动状态纯函数层（阶段 1 + v2 简化）：ActivityPhase/MemberActivity、applyActivityEvent()/derivePhase()/createActivityTracker()；N5 硬性 O(1) 纪律（零 import、零字符串构建）+ v2 删 toolName/phaseSince（仅 icon+label+百分比）
 │   ├── activity-tracker.test.ts ← 转换表全映射/多流优先级/陈旧判定边界/agent_end 丢弃门/N5 纪律静态锁定（44 例）
 │   └── event-handler.ts    ← Member RPC event handler (state machine, dedup, routing; N4 调用点隔离)；S1 接线：入桶判定 + agent_end flush + compaction_end 后 flush + process_exit drain（决策 #37）
@@ -418,10 +430,10 @@ src/
     - **DI/接线**：`createMessageChannel` 创建共享 coalescer 实例（返回 `MessageChannel.coalescer`），`createSendToMember` 注册 flusher（合并包构建 + `dispatchWithAutoCompact`）；`EventHandlerDeps`/`MemberLifecycleDeps` 转发（agent_end flush / compaction_end 后 flush / process_exit·process_error drain）；`getCoalescing` per-dispatch 解析（设置即时生效）。
     - **测试（35 新例）**：coalescer 模块 14（前缀/上限/单条超限/原子取出/flusher 生命周期/drain）；settings 5 + resolve 6；event-handler 场景 A（忙时 3→1 回合）/B（idle 突发 2 回合）/D（corrId 保序）/E（旁路）/F（5+1 分批留桶）/G（退出 drain 通知）/I（开关）+ subject 保留 + 合并包触发一次压缩检查（9 新 + 2 更新），全量 1285 通过；压缩全链既有测试零改动。
 38. **team_send_and_wait 强制 all-idle 门控（与 wait_and_get_member_status 一致）** — 用户需求：旧语义是「全员回复 OR 全员空闲」的竞速（`Promise.race([allDone, allIdle])`），目标成员全部回复即立即返回——但回复到达时该 member 可能仍在收尾回合（settlement window），非目标 member 也可能仍在处理先前派发，TL 过早继续会与仍在运行的 member 状态错位。修复：`waitWithAllIdleCheck` 重写——
-    - **唯一返回条件 = `waitForAllIdle` 门控**（与 `wait_and_get_member_status` 同一检测：active = working/compacting，去抖 4 次连续 3s 检查）；回复仅经 fire-and-forget 的 `waitForResponse().then()` 收集进 `results`，不再参与竞速。全员回复 + 全员空闲 → 完整结果（`details: {nextSteps}`）；否则 partial（`{allIdle, partial, nextSteps}`）+ ⚠️ 标记；deadline（`waitTimeoutMinutes`，默认 15 分钟，0=不限）到期 → partial + 卡死成员诊断（两分支统一由门控结果驱动）。
+    - **唯一返回条件 = 「全员停下」门控**（决策 #57 起：状态表不忙 **且** 运行生命周期已停；旧实现是 4 次连续 3s 去抖轮询）；回复仅经 fire-and-forget 的 `waitForResponse().then()` 收集进 `results`，不再参与竞速。全员回复 + 全员空闲 → 完整结果（`details: {nextSteps}`）；否则 partial（`{allIdle, partial, nextSteps}`）+ ⚠️ 标记；deadline（`waitTimeoutMinutes`，默认 15 分钟，0=不限）到期 → partial + 卡死成员诊断（两分支统一由门控结果驱动）。
     - **corrId 清理统一**：门控结束后已回复者清 `lastPendingCorrId`、未回复者 `cancelByCorrId`（微任务语义保证结果收集先于同步清理，与旧 all-idle 分支一致）。
     - **防御性宽容**：`Promise.resolve(waitForResponse(...))` 包裹——容忍返回裸值的 mock（waitForResponse 契约恒为 Promise，纯测试兼容）。
-    - **成本特性（语义接受）**：最后一名 member 空闲后仍需 ~12s 去抖窗口才返回（与 wait_and_get_member_status 在成员活跃时调用的行为一致）；被 channel 的 followUp 语义抵消了误判风险（settlement window 内派发会排队不丢失）。
+    - **成本特性（决策 #57 已消除）**：旧实现是 4×3s 轮询去抖——最后一名 member 空闲后仍需 ~12s 才返回，且只是概率正确（退避空隙落在采样相位就提前返回）。决策 #57 改为事件驱动的「已停」门控：立即判定 + 订阅翻转 + 1s 兜底复查 + 5s 探针，全员真正停下后毫秒级返回；已交回答后的阈值压缩算已停（不产生新回答）；门控前后各排空一次消息队列，门控打开时取用未回复成员的代回复（`[name reply]`），pre/post drain 与门控共享同一 `waitTimeoutMinutes` 总预算。详见决策 #57 与 DESIGN.md §40。
     - **测试**：新增核心语义用例（回复已到但非目标 member 仍 working → 推过整个去抖窗口等待不结束；转 idle 后放行）+ deadline 用例措辞更新；两处测试文件以 `runWithSettledAllIdle` / `settleAllIdleGate`（fake timers 推去抖窗口）改造成功路径用例（避免每个用例真实等待 ~12s）；压缩租约超时用例改推 15 分钟 deadline（成员保持 compacting 时门控无法去抖）。全量 1302 通过。
 39. **S3：等待期 member→TL 消息缓冲 + all-idle 即时注入（消息合并阶段 3，依决策 #38）** — S2（决策 #36）的遗留盲区：`team_send_and_wait` 等待期间到达的**非回复** member→TL 消息（无 corrId / corrId 不匹配）进 pi 的 `_pendingNextTurnMessages`，要等 TL 回合结束才可见——而 TL 正阻塞在工具调用里，工具结果返回后继续当前回合时这些消息仍不可见，TL 只能下回合才看到，与 #38 的「全员空闲即返回」形成信息时差。修复：
     - **缓冲层**（`src/channel/tl-wait-gate.ts` 纯状态）：`waitWithAllIdleCheck` 在飞期间 `sendToTl` 的非回复消息改入 `tlWaitGate` 扩展侧缓冲（不进 pi 的 nextTurn 队列——该队列无公开 drain API，缓冲决策必须在消息到达时做出）；corrId 回复仍由 waiter 消费进工具结果（优先级不变）；无等待在飞时 S2 nextTurn 语义零变化。
@@ -617,14 +629,27 @@ src/
     - **明确不做**：不自动恢复、不弹阻塞确认框；不加「忽略/关闭」入口（会撞决策 #48 的顶层菜单容量约束，文案已给「忽略即可」）；不提示 `/fork` 出来的会话；不做进程所有权协议（`ownerPid` + 释放时间）：pid 会复用、跨平台无稳定做法，收益是「多一句警告」，已用 `memberPids` 存活探测降级措辞代替；不为旧会话做启动扫描（只能靠进场通知兜底，覆盖不到就接受不提示）。
     - **发布口径**：功能行为变了（新增提示与一次性通知），且扩展是 TS 源码——**升级后必须重启 `pi` 进程**（`/reload` 能否重新加载改动的 TS 未验证）。
 
+57. **等待门控改为事件驱动的「全员停下」（决策 #57，阶段 1–4 已交付，方案 `plan-team-send-and-wait-immediate`）** — 用户现场：`team_send_and_wait` 在所有成员都结束后仍固定多等 9–12 秒。根因是旧门控用「连续 4 次 × 3 秒都看到状态表空闲」去赌 settlement window（`agent_end` 后 pi 还可能退避重试 / 压缩 / 续跑）里不会再动——既慢又只是概率正确。完整语义、判定表、预算与验收口径见 DESIGN.md §40；不可逆取舍见 `docs/adr/0013-wait-gate-quiescence.md`。
+    - **两路信号 + 一条「已停」定义**：① `memberOpsStates`（working/compacting 算忙）；② `src/channel/member-run-tracker.ts` 的成员运行生命周期（`agent_start` 起、`agent_settled` / 进程退出止；`agent_end` 之后仍算活跃并置 `awaitingContinuation`，用于漏收 `agent_start` 时不误判）。已停 ⇔ 状态表不忙 **且** `isQuiescent`（`!runActive || postAnswerCompaction`）；无记录视为已停（状态表是另一路证据）。
+    - **事件驱动门控（`src/channel/quiescence-gate.ts`）**：立即判一次 → 订阅「已停」翻转即重判 → 每 1 秒兜底复查（只防漏事件，不承担正确性）→ 状态已非活跃但运行仍标记活跃超 5 秒时向成员问一次 `get_state`（探针，三条件全清才算已停）。定时器 `unref`、settle 时幂等退订；deadline 返回 `{timedOut, stuckMembers}` 诊断，绝不无限挂起。
+    - **D1 阈值压缩豁免**：`agent_end` 之后、`reason === "threshold"` 的压缩由 pi 以 `willRetry=false` 调用，不会产出新回答 → 算已停；回合内压缩与 `overflow` / `manual` 仍算在跑（保守方向：宁可多等）。映射表逐行由单测锁定。
+    - **D2 两个等待工具同一门控**：`team_send_and_wait` 与 `wait_and_get_member_status` 都走 `waitForAllMembersStopped`（注入 `quiescence` 时用新门控；未注入时保持旧 4×3s 轮询——既有 30 处测试锁定兜底路径不退化）。`wait_and_get_member_status` 的快速通道改为「状态表不忙 **且** 全员已停」。
+    - **代回复取用**：门控正常打开（非超时）时，对未回复目标调用 `flushAutoReply` 取最后一段 assistant 文本并渲染为 `[name reply]`；取用前比对 `lastPendingCorrId === 本次 corrId`（不把上一任务的定时器文本算作本次答复）；空文本返回 null（不凭空造回答）。超时分支不取用。
+    - **D4 延迟预算与验收**：最后一名成员真正停下 → 工具返回的中位 < 100 ms；仅事件缺失走探针的异常分支允许秒级（探针门限 5 秒 + 复查节奏，< 6 秒）；不含模型时延与成员实际工作时间。
+    - **单一总预算（复审补丁）**：第一个 `await` 前算一次 deadline，pre-drain / 门控 / post-drain 只消费剩余时间（最坏不再是 3× 预算）；预算耗尽时门控走 `immediateOnly`（只判一次、不订阅、不建定时器）并返回超时诊断。`getSettings` 读取在 `try` 内，抛错时 `finally` 仍执行 `endWait`（`tlWaitGate` 计数不泄漏）。
+    - **接线**：`index.ts` 创建进程级跟踪器；`member-lifecycle.ts` 在主事件处理器之后追加原始事件观察者（`onMemberRawEvent`，第二个 `handle.onEvent`，不影响既有注册顺序）；`index.ts` 注入 `quiescence`（探针用 `queryMemberRuntimeState`）与 `flushAutoReply`；teardown / session end / shutdown 清空跟踪表。
+    - **阶段 3 补丁**：`agent_end{willRetry:true}` 不排代回复（最后一段文本是错误响应，下一次成功回合重新判定）；空文本不产生代回复（不凭空造占位内容），由「未收到回复」如实呈现；未回复原因按「是否超时 + 成员状态」区分（超时优先「等待超时，成员仍在运行」；idle →「已结束但未通过 team_send_message 回复」；crashed/stopped/无状态 → 保留「可能已停止或崩溃」）。
+    - **明确不做（D3）**：不加等待调试开关（方案原稿有此条，用户裁决不实现；环境变量表也不新增任何等待调试项）。
+
+
 ## Dependency Injection Pattern
 
 The codebase uses an explicit Dependency Injection (DI) pattern to decouple modules and enable testability. Every subsystem receives its dependencies through a typed interface, rather than importing them directly.
 
 | DI Interface | Module | Dependencies |
 |-------------|--------|-------------|
-| `TlToolsDeps` | `tools/tl-tools.ts` | `pi`, `manager`, `responseWaiter`, `memberOpsStates`, `lastPendingCorrId`, `messageQueue`, `createMember?`, `buildMemberConfig?`, `getMemberLog?`, `isDynamicSession?`, `addMemberToSession?`, `onDynamicMemberAdded?`, `onDynamicPhaseTransition?`, `getAutoCompact?`, `getSettings?`, `getHandle?`, `autoCompact?`, `getSleepDisposition?`, `ensureAwake?`（`{manual}` 透传）, `onMemberStarted?`, `onMemberStopped?`, `getSleepReleasedAt?`（决策 #53） |
-| `MemberLifecycleDeps` | `setup/member-lifecycle.ts` | `pi`, `memberOpsStates`, `messageQueue`, `responseWaiter`, `lastPendingCorrId`, `recentlyProcessedMessages`, `processManager?`, `memberHandles?`, `autoCompact?`, `coalescer?`, `onMemberActivity?` |
+| `TlToolsDeps` | `tools/tl-tools.ts` | `pi`, `manager`, `responseWaiter`, `memberOpsStates`, `lastPendingCorrId`, `messageQueue`, `createMember?`, `buildMemberConfig?`, `getMemberLog?`, `isDynamicSession?`, `addMemberToSession?`, `onDynamicMemberAdded?`, `onDynamicPhaseTransition?`, `getAutoCompact?`, `getSettings?`, `getHandle?`, `autoCompact?`, `tlWaitGate?`, `getSleepDisposition?`, `ensureAwake?`（`{manual}` 透传）, `onMemberStarted?`, `onMemberStopped?`, `getSleepReleasedAt?`（决策 #53）, `quiescence?` / `flushAutoReply?`（决策 #57：事件驱动「已停」信号 + 代回复取用） |
+| `MemberLifecycleDeps` | `setup/member-lifecycle.ts` | `pi`, `memberOpsStates`, `messageQueue`, `responseWaiter`, `lastPendingCorrId`, `recentlyProcessedMessages`, `processManager?`, `memberHandles?`, `autoCompact?`, `coalescer?`, `onMemberActivity?`, `onMemberRawEvent?`（决策 #57：主处理器之后的运行生命周期观察者，仅提供时追加第二个 `handle.onEvent`） |
 | `MessageChannelDeps` | `setup/message-channel.ts` | `pi`, `memberOpsStates`, `lastPendingCorrId`, `memberHandles`, `onRouteNotification?`, `getAutoCompact?`, `getCoalescing?`, `sleep?`（发送层休眠拦截，决策 #53） |
 | `EventHandlerDeps` | `channel/event-handler.ts` | `pi`, `memberOpsStates`, `messageQueue`, `responseWaiter`, `lastPendingCorrId`, `recentlyProcessedMessages`, `processManager?`, `onMemberActivity?`, `memberHandles?`, `autoCompact?`, `coalescer?`, `sleep?`（压缩补发的休眠拦截） |
 | `SendToMemberDeps` | `channel/event-handler.ts` | `pi`, `memberOpsStates`, `memberHandles`, `getAutoCompact?`, `autoCompact?`, `coalescer?`, `getCoalescing?`, `sleep?` |
@@ -691,11 +716,16 @@ team_send_and_wait flow:
   TL calls team_send_and_wait({tasks: [{to, content}], nextSteps}) →
     → responseWaiter.waitForResponse(corrId)
     → Message enqueued with <corr:...> tag
+    → 先排空消息队列（任务确实派发出去，避免在派发前就宣布结束）
     → Member replies → responseWaiter.resolveIfWaiting(corrId, ...) → 结果仅记录，等待继续
-    → All-idle gate（强制门控，决策 #38）：等待仅在所有 member 空闲（idle/crashed/stopped）
-      时结束——与 wait_and_get_member_status 同一检测；回复本身不结束等待
-      （回复的 member 可能仍在收尾，非目标 member 可能仍在处理先前任务）。
-      deadline（waitTimeoutMinutes，默认 15 分钟）到期 → partial 结果 + 卡死成员诊断
+    → All-idle gate（强制门控，决策 #38 + #57）：等待在「全员停下」时结束——
+      状态表不忙（非 working/compacting）且运行生命周期已停（agent_settled /
+      进程退出 / 已交回答后的阈值压缩）；与 wait_and_get_member_status 同一门控。
+      立即判定一次 → 订阅「已停」翻转即重判 → 1s 兜底复查 → 5s 探针（事件缺失时）。
+      回复本身不结束等待（回复的 member 可能仍在收尾，非目标 member 可能仍在处理）。
+    → 门控打开后再排空一次队列（回复入账），对未回复目标取用代回复（[name reply]）
+    → deadline（waitTimeoutMinutes，默认 15 分钟）与 pre/post drain 共享同一总预算；
+      耗尽时只判一次并返回 partial + 卡死成员诊断
 ```
 
 ## Team Definition Format
@@ -790,7 +820,7 @@ printf '' | timeout 10 ./node_modules/.bin/pi --mode json --no-tools -e ./index.
 | `/team status` | Show active session + member process statuses；休眠成员显示 `💤 休眠（进程已释放，空闲 N 分钟，派发任务时自动唤醒）`（决策 #53；不显示成「已停止」） |
 | `/team sync` | 与云端私有仓库双向同步团队定义（ADR-0008）：首次运行引导配置 `sync.yaml`；无冲突同步零额外确认；冲突逐个决策（TUI 内置可滚动差异视图 / RPC 降级为选项 + 两侧信息）；被放弃的一侧留档到 `sync-conflicts/`；「两边都留」把云端版本导入为新团队。唯一允许的中间态是「本地已提交未推送」（摘要明确标注，重跑收敛）。**创建模式守卫**：create 落盘时目标 `teams/<name>.yaml` 已存在 → 拒绝创建并引导 `/team edit`（防止覆盖同步下载的同名团队）。**进行中反馈**：执行期间底部状态栏（键 `cloud-sync`）显示当前阶段与已用秒数，等待你确认/决策时显示等待态（无秒数），结束自动清除；不新增聊天区输出（`notify` 序列与文案不变，DESIGN.md §33.9） |
 | `/team sync status` | 查看云同步状态（不推送、不改团队文件与工作区；读取云端并更新 `.git` 内对象/远端跟踪引用，**不写 FETCH_HEAD**）：配置/分支/远端落后或领先/本机未提交与未推送/归档计数/非法 YAML/仓库需处理（`index.lock`）。**进行中反馈**：实际发起网络检查时底部状态栏显示「正在检查云端状态…（Ns）」，结束（成功/失败）自动清除；未配置/未启用/尚未接入分支不设置状态 |
-| `/team setting` | Interactive settings menu — 顶层作用域开关（决策 #40）：默认「仅当前会话（临时）」，切换「全局」后直写 settings.yaml。临时作用域写入 overlay（不触碰 settings.yaml），「当前值」恒显示 merge 后生效值，覆盖键带 [临时] 徽标；⑦ 一键清除全部临时设置（内存+快照双清，仅 overlay 非空时显示）。九项子菜单（含阶段 3 新增「闲置成员释放」）：member default model (follow / fixed；团队 YAML 指定 model 时附注不生效) + member thinking level (成员思考强度三段式：默认 / 跟随 TL（当前：TL 级别，未知时显示「TL 级别未知」）/ 指定级别…二级 7 级别；对象形态 {mode:follow|fixed, level?}，follow = spawn 时快照 TL 思考强度) + auto-compaction (toggle / percent & token thresholds / timeout) + wait budget (等待上限, 0=永不超时 — wait 工具 all-idle deadline 与批屏障共享的顶层通用预算) + message coalescing (消息合并: 开关/批量上限/字符上限，S1 阶段 2；互发禁用态子菜单附 no-op 退化注记) + **TL 亲自分析限制**（决策 #48：「开启 / 关闭」+ 每回合允许次数（整数 ≥ 2，默认 3，`0`/`1` 不接受）/ 恢复默认次数（3 次）；顶层项名固定为「TL 亲自分析限制」——守卫拦截文案与首次拦截通知按该名字引用，改名即死指针；关闭态只显示「关闭」不显示次数；开关**同时**覆盖执行阶段派发前拦截与设计阶段 read 提醒，次数**只作用于执行阶段**（设计阶段节奏固定 4 次）；通知统一写「下一回合生效（当前回合仍按旧值）」；临时作用域只 pin 实际改动的子字段；顶层当前 11 项（临时覆盖时 12 项），**再新增任何顶层项必须先迁 `scrollSelect`**） + **闲置成员释放**（决策 #53：顶层项在「等待上限」之后，子菜单 开关 / 空闲阈值（1–1440 分钟）/ 恢复默认（30 分钟，保留开关状态）；默认开启 + 30 分钟；临时作用域字段级 pin；关闭 = 与升级前逐字节一致；**再新增顶层项必须先迁 scrollSelect**）+ 成员互发消息 (P4 决策 #41: 「允许 / 仅限回复 TL」标量两段式，● 标记当前值；TL 侧即时生效，成员侧仅影响之后启动的成员) + Agent 自主团队会话 (决策 #42: 「允许 / 禁止」标量两段式，● 标记当前值；仅影响 agent 自主启动相，运行中会话不终止，手动 /team start、/team dynamic 不受影响；下一回合边界即生效，无需重启). 通知按场景附注「（仅当前 pi 会话生效；/team resume 本团队会话时将恢复）」/「（仅当前 pi 会话生效，重启后失效）」；sessionId 不可用时临时入口禁用（fail-open）。Also allowed during a session |
+| `/team setting` | Interactive settings menu — 顶层作用域开关（决策 #40）：默认「仅当前会话（临时）」，切换「全局」后直写 settings.yaml。临时作用域写入 overlay（不触碰 settings.yaml），「当前值」恒显示 merge 后生效值，覆盖键带 [临时] 徽标；⑦ 一键清除全部临时设置（内存+快照双清，仅 overlay 非空时显示）。九项子菜单（含阶段 3 新增「闲置成员释放」）：member default model (follow / fixed；团队 YAML 指定 model 时附注不生效) + member thinking level (成员思考强度三段式：默认 / 跟随 TL（当前：TL 级别，未知时显示「TL 级别未知」）/ 指定级别…二级 7 级别；对象形态 {mode:follow|fixed, level?}，follow = spawn 时快照 TL 思考强度) + auto-compaction (toggle / percent & token thresholds / timeout) + wait budget (等待上限, 0=永不超时 — 顶层通用预算：等待门控与批屏障共享；门控在全员停下时立即结束，预算只是兜底，且 pre/post drain 与门控共用同一总预算，决策 #57) + message coalescing (消息合并: 开关/批量上限/字符上限，S1 阶段 2；互发禁用态子菜单附 no-op 退化注记) + **TL 亲自分析限制**（决策 #48：「开启 / 关闭」+ 每回合允许次数（整数 ≥ 2，默认 3，`0`/`1` 不接受）/ 恢复默认次数（3 次）；顶层项名固定为「TL 亲自分析限制」——守卫拦截文案与首次拦截通知按该名字引用，改名即死指针；关闭态只显示「关闭」不显示次数；开关**同时**覆盖执行阶段派发前拦截与设计阶段 read 提醒，次数**只作用于执行阶段**（设计阶段节奏固定 4 次）；通知统一写「下一回合生效（当前回合仍按旧值）」；临时作用域只 pin 实际改动的子字段；顶层当前 11 项（临时覆盖时 12 项），**再新增任何顶层项必须先迁 `scrollSelect`**） + **闲置成员释放**（决策 #53：顶层项在「等待上限」之后，子菜单 开关 / 空闲阈值（1–1440 分钟）/ 恢复默认（30 分钟，保留开关状态）；默认开启 + 30 分钟；临时作用域字段级 pin；关闭 = 与升级前逐字节一致；**再新增顶层项必须先迁 scrollSelect**）+ 成员互发消息 (P4 决策 #41: 「允许 / 仅限回复 TL」标量两段式，● 标记当前值；TL 侧即时生效，成员侧仅影响之后启动的成员) + Agent 自主团队会话 (决策 #42: 「允许 / 禁止」标量两段式，● 标记当前值；仅影响 agent 自主启动相，运行中会话不终止，手动 /team start、/team dynamic 不受影响；下一回合边界即生效，无需重启). 通知按场景附注「（仅当前 pi 会话生效；/team resume 本团队会话时将恢复）」/「（仅当前 pi 会话生效，重启后失效）」；sessionId 不可用时临时入口禁用（fail-open）。Also allowed during a session |
 | `/team help` | Display usage help for all subcommands |
 
 ## TL Tools (session-scoped registration + activation; exception below)
@@ -815,8 +845,8 @@ printf '' | timeout 10 ./node_modules/.bin/pi --mode json --no-tools -e ./index.
 | `stop_member(name)` | **打到休眠成员视为成功**并清除休眠登记（此后派发不再自动唤醒它，需 start_member）（决策 #53）。Gracefully terminate a Member process。**仅当该成员确有会话文件**时结果追加「会话已保留；再次 start_member 会尝试续接它（实际是否续接见启动结果；需要全新上下文时传 fresh: true）」（决策 #49） |
 | `list_members()` | Show all member statuses；休眠成员显示 `💤 名字: 休眠（进程已释放，派发任务时自动唤醒，无需 start_member）`（决策 #53） |
 | `get_member_log(name, lines?, maxContentLength?)` | 休眠成员**不唤醒**：返回「处于休眠（空闲 N 分钟）…会话记录仍保留在磁盘」的说明（零 RPC）（决策 #53）。Query Member's recent session via RPC. `maxContentLength` truncates each message content (default 200 chars). Truncation uses `slice(0, max-3) + "..."` so total length = maxContentLength. |
-| `wait_and_get_member_status()` | 等待所有 member 空闲后查看所有 Member 的运行状态（休眠成员显示 💤 休眠说明，决策 #53）。No parameters. 如果任何 member 仍在工作中会阻塞，和 team_send_and_wait 的 all-idle 门控完全一致（team_send_and_wait 同样必须等到全员空闲才结束等待，见决策 #38）。 |
-| `team_send_and_wait({tasks: [{to, content}], nextSteps})` | **休眠目标在批屏障之前被并行唤醒（≤3）；任一唤醒失败 → 整批拒绝、零副作用**（决策 #53）。Send message(s) to **one or more** team members and WAIT until ALL members are idle（决策 #38：回复到达不结束等待——必须等到全员空闲，与 wait_and_get_member_status 一致）；等待期间到达的非回复 member→TL 消息并入工具结果一并返回（`[from message]` 段落，决策 #39 v2）. tasks 支持批量发送到不同 member 实现并发执行。Returns partial results if some members fail. nextSteps 在 wait 结束后随结果返回。**派发前目标校验（决策 #49 阶段 5）**：显式目标句柄明确非运行（stopped/error）→ 立即返回可执行提示，零副作用（不入队、不注册等待、不写状态）；句柄不存在/查询未接线保持旧行为。
+| `wait_and_get_member_status()` | 等待全员停下后查看所有 Member 的运行状态（休眠成员显示 💤 休眠说明，决策 #53）。No parameters. 「全员停下」= 状态表不忙（非 working/compacting）**且** 运行生命周期已停（决策 #57；已交回答后的阈值压缩算已停）；与 `team_send_and_wait` 同一门控。快速通道：全员不忙且已停时立即返回，否则立即判定 + 订阅翻转 + 1s 兜底复查 + 5s 探针。 |
+| `team_send_and_wait({tasks: [{to, content}], nextSteps})` | **休眠目标在批屏障之前被并行唤醒（≤3）；任一唤醒失败 → 整批拒绝、零副作用**（决策 #53）。Send message(s) to **one or more** team members and WAIT until ALL members are **stopped**（决策 #38 + #57：回复到达不结束等待——必须等全员停下：状态表不忙 **且** 运行生命周期已停，已交回答后的阈值压缩算已停；事件驱动门控立即判定 + 订阅翻转 + 1s 兜底复查 + 5s 探针，真正停下后毫秒级返回）；门控前后各排空一次队列，并对未回复目标取用代回复（`[name reply]`）；等待期间到达的非回复 member→TL 消息并入工具结果一并返回（`[from message]` 段落，决策 #39 v2）. tasks 支持批量发送到不同 member 实现并发执行。Returns partial results if some members fail. nextSteps 在 wait 结束后随结果返回。**派发前目标校验（决策 #49 阶段 5）**：显式目标句柄明确非运行（stopped/error）→ 立即返回可执行提示，零副作用（不入队、不注册等待、不写状态）；句柄不存在/查询未接线保持旧行为。
 >
 > **批屏障（统一开始）**：多 task 批次（tasks.length > 1）中若有成员需自动压缩，整批 prompt 在**最后一个需要的压缩完成后才统一派发**——一个都不先跑（压缩完成后任务间仍并发执行）。屏障对 TL **完全静默**（TL 无需感知压缩屏障，只感知更长的等待），受批预算限制（默认 15 分钟，`/team setting` 可调，0=不限）。单任务批次与 autoCompact 关闭时完全走旧路径，零预检。
 >
@@ -977,7 +1007,8 @@ TL: 监控进展、协调异常、write_shared_context 更新共享上下文（�
 - `docs/adr/0009-dynamic-team-naming.md` — 动态/自主团队命名：一个名字（可见名=清单名=TEAM_NAME=目录名）、设计期且无成员运行才可改名（冻结点是启动成员）、命名是建议不做硬门控；含被否决的双名与固定父目录方案及切换条件
 - `docs/adr/0011-default-team-gateway.md` — 团队工具网关默认开启（决策 #54）：固定 `team` 入口 + 追加式状态快照，实测直连形态一次自主会话断 6 次前缀、网关 0 次；开关变量与兼容规则、被否决的四种替代方案、未放松的不变量
 - `docs/adr/0012-interrupted-team-session-hint.md` — 中断团队会话的恢复提示（决策 #56）：指针放在 pi 会话里而不是启动扫描、只加所有权字段不加进程锁、不自动恢复；含被否决方案与切换条件
+- `docs/adr/0013-wait-gate-quiescence.md` — 等待门控用成员运行生命周期而不是时间窗（决策 #57）：运行生命周期 vs settlement window、阈值压缩豁免（D1）、不改「全员」语义、被否决的替代方案与切换条件、上游压缩语义等升级检查项
 
 ## Design Document
 
-See [DESIGN.md](./DESIGN.md) for the full design specification (39 sections), including the Goal reminder lifecycle, the TL self-work limit（§35：可配置 + 可关闭、排障判别表、发布检查清单）, dynamic/agent team naming（§36：命名规则、设计期改名事务、恢复自愈）, the flowing border（§37：边框着色与心跳、成本预算、生命周期、关闭方式、待真机验收清单）, idle member release（§38：自动休眠与派发时唤醒的 11 条判定、释放/唤醒流程、四处休眠词面、设置与手工验收）, interrupted team session hints（§39：指针定位、所有权判定、双通道呈现、32 目录回退上界、发布口径）and release verification checklists.
+See [DESIGN.md](./DESIGN.md) for the full design specification (40 sections), including the Goal reminder lifecycle, the TL self-work limit（§35：可配置 + 可关闭、排障判别表、发布检查清单）, dynamic/agent team naming（§36：命名规则、设计期改名事务、恢复自愈）, the flowing border（§37：边框着色与心跳、成本预算、生命周期、关闭方式、待真机验收清单）, idle member release（§38：自动休眠与派发时唤醒的 11 条判定、释放/唤醒流程、四处休眠词面、设置与手工验收）, interrupted team session hints（§39：指针定位、所有权判定、双通道呈现、32 目录回退上界、发布口径）, wait gate（§40：运行生命周期、阈值压缩豁免、代回复取用点、探针兜底、延迟预算与升级检查项）and release verification checklists.
