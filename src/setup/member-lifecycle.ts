@@ -41,6 +41,15 @@ export interface MemberLifecycleDeps {
   /** Activity hook forwarded to the event handler (Member Inspector). Receives the full member RPC event. */
   onMemberActivity?: (memberName: string, event: any) => void;
   /**
+   * 阶段 2：主事件处理器之后的原始事件观察者（成员运行生命周期跟踪器）。
+   * 刻意用第二个 `handle.onEvent` 而不是复用 onMemberActivity：后者在主处理器
+   * **之前**多播（display 消费者），而运行跟踪器需要看到主处理器消费完的完整
+   * 事件流（主处理器每个分支都会提前 return，内插桩容易漏）。注册顺序：主处理器
+   * 在前、观察者在后（member-process 按注册顺序逐个调用，单个抛错互相隔离）。
+   * Absent = 不挂观察者（零行为变化）。
+   */
+  onMemberRawEvent?: (memberName: string, event: any) => void;
+  /**
    * Member process handles by name — forwarded to the event handler (Phase 1:
    * the get_state query after prompt rejections + the compaction_end flush
    * dispatch). Absent = those branches are inert.
@@ -141,6 +150,12 @@ export function createAndRegisterMember(
   }
 
   handle.onEvent(createMemberEventHandler(config.name, deps));
+
+  // 阶段 2：运行生命周期观察者 — 必须注册在主处理器之后（见 onMemberRawEvent 注释）。
+  if (deps.onMemberRawEvent) {
+    const observe = deps.onMemberRawEvent;
+    handle.onEvent((event) => observe(config.name, event));
+  }
 
   return handle;
 }

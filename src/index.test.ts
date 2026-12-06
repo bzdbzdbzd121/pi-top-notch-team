@@ -1667,6 +1667,122 @@ describe("session entry notice", () => {
   });
 });
 
+// ── Quiescence gate wiring (decision #57, stage 2) ─────────────
+
+// The wait gate consumes the member run-lifecycle tracker through the SECOND
+// event observer attached in createAndRegisterMember (`onMemberRawEvent`).
+// This test drives a real dynamic session: start a member → agent_start keeps
+// the gate waiting (state table already idle) → agent_settled releases it
+// without any 3-second tick (the old path needed 4 × 3 s).
+
+describe("quiescence gate wiring (stage 2)", () => {
+  let pi: ExtensionAPI;
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    vi.resetModules();
+    delete process.env.TEAM_ROLE;
+    mockCreateMemberProcess.mockReset();
+    tmpDir = mkdtempSync(join(tmpdir(), "quiescence-wiring-"));
+    process.env.TOP_NOTCH_TEAM_ROOT = tmpDir;
+    pi = createMockPi();
+    const mod = await import("../index");
+    mod.default(pi);
+  });
+
+  afterEach(async () => {
+    const { endSession } = await import("./session/state");
+    endSession();
+    delete process.env.TOP_NOTCH_TEAM_ROOT;
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  function getToolDef(name: string): any {
+    const toolCalls = (pi.registerTool as ReturnType<typeof vi.fn>).mock.calls;
+    return toolCalls.find((c: any) => c[0].name === name)![0];
+  }
+
+  function getTeamCommand() {
+    const calls = (pi.registerCommand as ReturnType<typeof vi.fn>).mock.calls;
+    return calls.find((c: any) => c[0] === "team")![1].handler;
+  }
+
+  function mockHandle(name = "worker") {
+    return {
+      name,
+      start: vi.fn().mockResolvedValue(undefined),
+      getState: vi.fn().mockReturnValue({ name, pid: 12345, status: "running" }),
+      stop: vi.fn().mockResolvedValue(undefined),
+      onEvent: vi.fn(),
+      sendCommand: vi.fn(),
+      sendCommandAndWait: vi.fn(),
+    };
+  }
+
+  it(
+    "tracker 驱动门控：agent_start 继续等，agent_settled 后立即返回（不等 4×3 秒）",
+    { timeout: 20_000 },
+    async () => {
+      await getTeamCommand()("dynamic", createMockContext({ cwd: process.cwd() }));
+      await getToolDef("add_dynamic_member").execute("id-1", {
+        name: "worker",
+        label: "执行员",
+        systemPrompt: "do work",
+      });
+      await getToolDef("write_shared_context").execute("id-2", { content: "# 团队上下文" });
+
+      const handle = mockHandle("worker");
+      mockCreateMemberProcess.mockReturnValue(handle);
+      await getToolDef("start_member").execute("id-3", { name: "worker" });
+
+      // Two handlers: the main event handler first, the run-lifecycle observer second.
+      const handlerCalls = (handle.onEvent as ReturnType<typeof vi.fn>).mock.calls;
+      expect(handlerCalls).toHaveLength(2);
+      const mainHandler = handlerCalls[0][0] as (event: any) => void;
+      const observer = handlerCalls[1][0] as (event: any) => void;
+      /** Deliver an event exactly like member-process.notifyHandlers (FIFO). */
+      const emit = (event: any) => {
+        mainHandler(event);
+        observer(event);
+      };
+
+      vi.useFakeTimers();
+      try {
+        let settled = false;
+        const promise = (getToolDef("team_send_and_wait").execute("wait-1", {
+          tasks: [{ to: "worker", content: "do work" }],
+          nextSteps: "收尾",
+        }) as Promise<any>).then((result) => {
+          settled = true;
+          return result;
+        });
+
+        // Dispatch is in flight (state table = working): the gate must not resolve.
+        await vi.advanceTimersByTimeAsync(0);
+        expect(settled).toBe(false);
+
+        // A real turn: agent_start … agent_end (state table idle, run lifecycle
+        // still awaiting settlement → the gate must STILL wait) … agent_settled.
+        emit({ type: "agent_start" });
+        emit({ type: "agent_end" });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(settled).toBe(false);
+
+        emit({ type: "agent_settled" });
+        const result = await promise;
+        expect(settled).toBe(true);
+        expect(result.content[0].text).toContain("下一步计划：收尾");
+        // Gate opened before the 3s auto-reply timer fired; the tool consumed
+        // the pending auto-reply through the production flushAutoReply wiring.
+        expect(result.content[0].text).toContain("[worker reply]");
+        expect(result.content[0].text).not.toContain("未收到回复");
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  );
+});
+
 // ── Session-ended banner in before_agent_start ─────────────────────
 
 // After the user exits a team session (/team stop or stop_team_session), the

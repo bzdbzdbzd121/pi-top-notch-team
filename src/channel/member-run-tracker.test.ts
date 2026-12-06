@@ -166,6 +166,27 @@ describe("member-run-tracker — 事件映射矩阵", () => {
     expect(tracker.isQuiescent("coder")).toBe(false);
   });
 
+  it("compaction_end 在没有阈值压缩标记时是 no-op（同引用）", () => {
+    const tracker = run(ev.agentStart(), ev.agentEnd());
+    const before = snapshot(tracker);
+    tracker.onEvent("coder", ev.compactionEnd());
+    expect(snapshot(tracker)).toBe(before);
+    expect(tracker.isQuiescent("coder")).toBe(false);
+  });
+
+  it("阈值压缩期间到达的 agent_end 清 postAnswerCompaction（回到等待 settle）", () => {
+    const tracker = run(ev.agentStart(), ev.agentEnd(), ev.compactionStart("threshold"));
+    expect(tracker.isQuiescent("coder")).toBe(true);
+
+    tracker.onEvent("coder", ev.agentEnd());
+    expect(snapshot(tracker)).toEqual({
+      runActive: true,
+      awaitingContinuation: true,
+      postAnswerCompaction: false,
+    });
+    expect(tracker.isQuiescent("coder")).toBe(false);
+  });
+
   it("成员之间互不影响", () => {
     const tracker = createMemberRunTracker();
     tracker.onEvent("a", ev.agentStart());
@@ -275,6 +296,42 @@ describe("member-run-tracker — 订阅", () => {
     expect(second).toHaveBeenCalledTimes(1);
   });
 
+  it("订阅者嵌套触发状态翻转：不递归，当前轮结束后补发一轮通知", () => {
+    const tracker = createMemberRunTracker();
+    let fired = false;
+    const first = vi.fn(() => {
+      if (!fired) {
+        fired = true;
+        tracker.onEvent("b", ev.agentStart()); // nested flip during notification
+      }
+    });
+    const second = vi.fn();
+    tracker.subscribe(first);
+    tracker.subscribe(second);
+
+    tracker.onEvent("a", ev.agentStart());
+
+    // Pass 1: first + second. Pass 2 (deferred nested notify): first + second.
+    expect(first).toHaveBeenCalledTimes(2);
+    expect(second).toHaveBeenCalledTimes(2);
+    expect(tracker.isQuiescent("a")).toBe(false);
+    expect(tracker.isQuiescent("b")).toBe(false);
+  });
+
+  it("同一回调重复订阅只算一次，一次退订即移除（Set 语义）", () => {
+    const tracker = createMemberRunTracker();
+    const cb = vi.fn();
+    const unsubscribe = tracker.subscribe(cb);
+    tracker.subscribe(cb);
+
+    tracker.onEvent("coder", ev.agentStart());
+    expect(cb).toHaveBeenCalledTimes(1);
+
+    unsubscribe();
+    tracker.onEvent("coder", ev.agentSettled());
+    expect(cb).toHaveBeenCalledTimes(1);
+  });
+
   it("订阅者抛错不影响跟踪状态，也不阻断其它订阅者（N4 观察者隔离）", () => {
     const tracker = createMemberRunTracker();
     const after = vi.fn();
@@ -292,6 +349,22 @@ describe("member-run-tracker — 订阅", () => {
 // ── stats / size ──────────────────────────────────────────
 
 describe("member-run-tracker — stats", () => {
+  it("stats 对特殊成员名安全：__proto__ 不会污染结果对象，也不会丢条目", () => {
+    const tracker = createMemberRunTracker();
+    tracker.onEvent("__proto__", ev.agentStart());
+
+    const stats = tracker.stats();
+    expect(Object.prototype.hasOwnProperty.call(stats, "__proto__")).toBe(true);
+    expect(stats["__proto__"]).toEqual({
+      runActive: true,
+      awaitingContinuation: false,
+      postAnswerCompaction: false,
+    });
+    // 普通对象原型未被改写。
+    expect(({} as Record<string, unknown>).runActive).toBeUndefined();
+    expect(tracker.isQuiescent("__proto__")).toBe(false);
+  });
+
   it("stats 返回成员快照副本；修改返回值不影响跟踪表", () => {
     const tracker = run(ev.agentStart());
     const first = tracker.stats();

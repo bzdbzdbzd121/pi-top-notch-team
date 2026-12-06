@@ -108,6 +108,27 @@ function createMockMessageQueue(): MessageQueue {
   };
 }
 
+/**
+ * 阶段 2 假「已停」信号：per-member 布尔 + 真订阅语义。`setQuiescent` 翻转
+ * 并通知订阅者（等价于跟踪器收到 agent_settled / 阈值压缩事件）。
+ */
+function createFakeQuiescence() {
+  const bits = new Map<string, boolean>();
+  const subscribers = new Set<() => void>();
+  return {
+    isQuiescent: (name: string) => bits.get(name) ?? true,
+    subscribe: (cb: () => void) => {
+      subscribers.add(cb);
+      return () => subscribers.delete(cb);
+    },
+    setQuiescent(name: string, value: boolean) {
+      bits.set(name, value);
+      for (const cb of [...subscribers]) cb();
+    },
+    subscriberCount: () => subscribers.size,
+  };
+}
+
 describe("registerTlTools", () => {
   let pi: ExtensionAPI;
   let manager: ProcessManager;
@@ -132,6 +153,9 @@ describe("registerTlTools", () => {
     getMemberLog?: any;
     getSettings?: any;
     getTlThinkingLevel?: any;
+    quiescence?: any;
+    flushAutoReply?: any;
+    getHandle?: any;
   }) {
     registerTlTools({
       pi,
@@ -145,7 +169,18 @@ describe("registerTlTools", () => {
       getMemberLog: overrides?.getMemberLog,
       getSettings: overrides?.getSettings,
       getTlThinkingLevel: overrides?.getTlThinkingLevel,
+      quiescence: overrides?.quiescence,
+      flushAutoReply: overrides?.flushAutoReply,
+      getHandle: overrides?.getHandle,
     });
+  }
+
+  /** Look up a registered tool definition by name. */
+  function getToolDef(name: string): any {
+    const call = (pi.registerTool as ReturnType<typeof vi.fn>).mock.calls.find(
+      (c: any[]) => c[0].name === name
+    );
+    return call?.[0];
   }
 
   /** Open the start_member gate: an active session whose shared context was written. */
@@ -1901,6 +1936,237 @@ describe("registerTlTools", () => {
       } finally {
         setIntervalSpy.mockRestore();
       }
+    });
+  });
+
+  // ── 阶段 2：事件驱动的「已停」门控（决策 #57）──────────────
+  describe("quiescence gate", () => {
+    /** A waiter that never resolves (member did not reply through the tool). */
+    function pendingReply(): Promise<WaitResult> {
+      return new Promise<WaitResult>(() => {});
+    }
+
+    function executeSendAndWait(nextSteps = "下一步") {
+      return getToolDef("team_send_and_wait").execute("call-1", {
+        tasks: [{ to: "worker", content: "do work" }],
+        nextSteps,
+      }) as Promise<any>;
+    }
+
+    it("全员已停 → 不推进任何 3 秒 tick 即返回（门控立即判定）", async () => {
+      memberOpsStates.set("worker", "idle");
+      responseWaiter.waitForResponse = vi.fn(() => pendingReply());
+      callRegisterTlTools({ quiescence: createFakeQuiescence() });
+
+      vi.useFakeTimers();
+      try {
+        const promise = executeSendAndWait("收尾");
+        await vi.advanceTimersByTimeAsync(0);
+        const result = await promise;
+        expect(result.content[0].text).toContain("下一步计划：收尾");
+        // 立即判定路径不创建轮询/预算定时器。
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("未注入信号 → 仍是 4 次 × 3 秒（既有兜底路径回归锁）", async () => {
+      memberOpsStates.set("worker", "idle");
+      responseWaiter.waitForResponse = vi.fn(() => pendingReply());
+      callRegisterTlTools();
+
+      vi.useFakeTimers();
+      try {
+        let settled = false;
+        const promise = executeSendAndWait().then((r) => {
+          settled = true;
+          return r;
+        });
+        // 去抖窗口未满：旧路径不得提前放行。
+        await vi.advanceTimersByTimeAsync(
+          WAIT_IDLE_CHECK_INTERVAL_MS * (WAIT_IDLE_REQUIRED_CONSECUTIVE - 1)
+        );
+        expect(settled).toBe(false);
+        await vi.advanceTimersByTimeAsync(WAIT_IDLE_CHECK_INTERVAL_MS * 2);
+        await promise;
+        expect(settled).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("状态表 idle 但运行仍活跃（重试退避）→ 继续等；settle 后立即返回", async () => {
+      memberOpsStates.set("worker", "idle");
+      const signal = createFakeQuiescence();
+      signal.setQuiescent("worker", false);
+      responseWaiter.waitForResponse = vi.fn(() => pendingReply());
+      callRegisterTlTools({ quiescence: signal });
+
+      let settled = false;
+      const promise = executeSendAndWait().then((r) => {
+        settled = true;
+        return r;
+      });
+      await Promise.resolve();
+      expect(settled).toBe(false);
+
+      signal.setQuiescent("worker", true); // agent_settled
+      const result = await promise;
+      expect(settled).toBe(true);
+      expect(result.content[0].text).toContain("未收到回复");
+      expect(result.details.partial).toBe(true);
+    });
+
+    it("等待中被 stop_member → 状态转 stopped + 生命周期清零即返回 partial，不等预算", async () => {
+      memberOpsStates.set("worker", "working");
+      const signal = createFakeQuiescence();
+      signal.setQuiescent("worker", false);
+      responseWaiter.waitForResponse = vi.fn(() => pendingReply());
+      callRegisterTlTools({ quiescence: signal });
+
+      let settled = false;
+      const promise = executeSendAndWait().then((r) => {
+        settled = true;
+        return r;
+      });
+      await Promise.resolve();
+      expect(settled).toBe(false);
+
+      // /team stop → process_exit（清零）+ 状态 stopped
+      memberOpsStates.set("worker", "stopped");
+      signal.setQuiescent("worker", true);
+      const result = await promise;
+      expect(settled).toBe(true);
+      expect(result.details.partial).toBe(true);
+      expect(result.content[0].text).toContain("⚠️ 未收到回复");
+    });
+
+    it("门控打开时取用未回复成员的最后文本：[name reply]，不误报未收到回复", async () => {
+      memberOpsStates.set("worker", "idle");
+      const flushAutoReply = vi.fn((name: string) =>
+        name === "worker" ? "最终答案正文" : null
+      );
+      responseWaiter.waitForResponse = vi.fn(() => pendingReply());
+      callRegisterTlTools({ quiescence: createFakeQuiescence(), flushAutoReply });
+
+      const result = await executeSendAndWait();
+      expect(result.content[0].text).toContain("[worker reply] 最终答案正文");
+      expect(result.content[0].text).not.toContain("未收到回复");
+      // 代回复等同正常回复：不进入 partial 结果。
+      expect(result.details.partial).toBeUndefined();
+      expect(result.details.nextSteps).toBe("下一步");
+      expect(flushAutoReply).toHaveBeenCalledTimes(1);
+      expect(flushAutoReply).toHaveBeenCalledWith("worker");
+    });
+
+    it("已回复成员不取用代回复（走 waiter 结果，不重复取文本）", async () => {
+      memberOpsStates.set("worker", "idle");
+      const flushAutoReply = vi.fn(() => "不该出现");
+      responseWaiter.waitForResponse = vi.fn(() =>
+        Promise.resolve({ status: "response", from: "worker", content: "真回复" } as WaitResult)
+      );
+      callRegisterTlTools({ quiescence: createFakeQuiescence(), flushAutoReply });
+
+      const result = await executeSendAndWait();
+      expect(result.content[0].text).toContain("[worker reply] 真回复");
+      expect(result.content[0].text).not.toContain("不该出现");
+      expect(flushAutoReply).not.toHaveBeenCalled();
+    });
+
+    it("超时不取用代回复：成员可能仍在跑，那段文本不是最终答案", async () => {
+      memberOpsStates.set("worker", "working");
+      const flushAutoReply = vi.fn(() => "不该出现");
+      responseWaiter.waitForResponse = vi.fn(() => pendingReply());
+      callRegisterTlTools({
+        quiescence: createFakeQuiescence(),
+        flushAutoReply,
+        getSettings: () => ({ ...DEFAULT_SETTINGS, waitTimeoutMinutes: 1 }),
+      });
+
+      vi.useFakeTimers();
+      try {
+        const promise = executeSendAndWait();
+        await vi.advanceTimersByTimeAsync(60_000);
+        const result = await promise;
+        expect(flushAutoReply).not.toHaveBeenCalled();
+        expect(result.content[0].text).toContain("未收到回复");
+        expect(result.content[0].text).toContain("等待超时");
+        expect(result.details.partial).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("派发微任务未完成时不放行：门控前先排空队列（顺序断言）", async () => {
+      memberOpsStates.set("worker", "idle");
+      const events: string[] = [];
+      let releaseDrain!: () => void;
+      const firstDrain = new Promise<void>((resolve) => {
+        releaseDrain = resolve;
+      });
+      messageQueue.drain = vi
+        .fn()
+        .mockImplementationOnce(async () => {
+          events.push("drain:start");
+          await firstDrain;
+          events.push("drain:end");
+        })
+        .mockImplementation(async () => {
+          events.push("drain:after-gate");
+        });
+      const signal = createFakeQuiescence();
+      const subscribe = signal.subscribe;
+      signal.subscribe = (cb: () => void) => {
+        events.push("subscribe");
+        return subscribe(cb);
+      };
+      responseWaiter.waitForResponse = vi.fn(() => pendingReply());
+      callRegisterTlTools({ quiescence: signal });
+
+      let settled = false;
+      const promise = executeSendAndWait().then((r) => {
+        settled = true;
+        return r;
+      });
+
+      expect(events).toEqual(["drain:start"]);
+      expect(settled).toBe(false);
+
+      releaseDrain();
+      await promise;
+      expect(settled).toBe(true);
+      expect(events).toEqual(["drain:start", "drain:end", "subscribe", "drain:after-gate"]);
+    });
+
+    it("wait_and_get_member_status 走同一门控：状态 idle 但运行仍活跃时不返回", async () => {
+      memberOpsStates.set("worker", "idle");
+      const signal = createFakeQuiescence();
+      signal.setQuiescent("worker", false);
+      callRegisterTlTools({ quiescence: signal });
+
+      let settled = false;
+      const promise = (getToolDef("wait_and_get_member_status").execute("call-1", {}) as Promise<any>).then(
+        (r) => {
+          settled = true;
+          return r;
+        }
+      );
+      await Promise.resolve();
+      expect(settled).toBe(false);
+
+      signal.setQuiescent("worker", true);
+      const result = await promise;
+      expect(settled).toBe(true);
+      expect(result.content[0].text).toContain("✅ worker: idle");
+    });
+
+    it("wait_and_get_member_status 未注入信号时保持旧快速通道（状态不忙即返回）", async () => {
+      memberOpsStates.set("worker", "idle");
+      callRegisterTlTools();
+
+      const result = await getToolDef("wait_and_get_member_status").execute("call-1", {});
+      expect(result.content[0].text).toContain("✅ worker: idle");
     });
   });
 });

@@ -50,12 +50,23 @@ describe("index overview session wiring", () => {
     await tool("add_dynamic_member").execute("add", { name: "coder", label: "开发员", systemPrompt: "实现授权任务" });
     await tool("write_shared_context").execute("context", { content: "# 总览接线测试" });
     createProcess.mockReset();
-    createProcess.mockImplementation(() => ({
-      name: "coder", start: vi.fn().mockResolvedValue(undefined), stop: vi.fn().mockResolvedValue(undefined),
-      getState: () => ({ name: "coder", pid: 12345, status: "running" }),
-      onEvent: vi.fn((callback: (event: any) => void) => { emit = callback; }),
-      sendCommand: vi.fn(), sendCommandAndWait: vi.fn().mockResolvedValue({}),
-    }));
+    // Stage 2: createAndRegisterMember attaches TWO handlers (main event handler
+    // + run-lifecycle observer) to every handle. `emit` is bound to the handle
+    // created LAST (like member-process routes an event to all of ITS handlers);
+    // a previously captured `emit` keeps feeding the older handle's handlers,
+    // which is what the stale-handle/session tests rely on.
+    createProcess.mockImplementation(() => {
+      const handlers: Array<(event: any) => void> = [];
+      emit = (event: any) => {
+        for (const h of handlers) h(event);
+      };
+      return {
+        name: "coder", start: vi.fn().mockResolvedValue(undefined), stop: vi.fn().mockResolvedValue(undefined),
+        getState: () => ({ name: "coder", pid: 12345, status: "running" }),
+        onEvent: vi.fn((callback: (event: any) => void) => { handlers.push(callback); }),
+        sendCommand: vi.fn(), sendCommandAndWait: vi.fn().mockResolvedValue({}),
+      };
+    });
     await tool("start_member").execute("start", { name: "coder" });
   });
 
@@ -133,6 +144,9 @@ describe("index overview session wiring", () => {
         emit({ type: "agent_start" });
         emit({ type: "message_update", assistantMessageEvent: { type: "thinking_start", contentIndex: 0 } });
         emit({ type: "agent_end", messages: [] });
+        // Stage 2: the wait gate now waits for the run lifecycle to settle
+        // (agent_end alone is the settlement window, not a stop).
+        emit({ type: "agent_settled" });
       });
       const pending = tool("team_send_and_wait").execute("dispatch", { tasks: [{ to: "coder", content: "目标：检查。非目标：修改。范围：只读。验收：返回结果。" }], nextSteps: "检查总览历史" });
       await vi.advanceTimersByTimeAsync(15000);

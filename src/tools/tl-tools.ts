@@ -7,6 +7,7 @@ import type { MessageQueue } from "../channel/message-queue";
 import type { TeamMessage } from "../channel/types";
 import type { AutoCompactRuntime } from "../channel/auto-compact";
 import type { TlWaitGate } from "../channel/tl-wait-gate";
+import { waitForQuiescence, type QuiescenceSignal } from "../channel/quiescence-gate";
 import type { ResolvedAutoCompact } from "../settings/resolve-auto-compact";
 import type { TeamSettings } from "../settings/settings";
 import type { MemberThinkingSetting } from "../settings/resolve-thinking";
@@ -284,6 +285,17 @@ export interface TlToolsDeps {
   getTlThinkingLevel?: () => string | undefined;
   /** Resolve a member's process handle by name (batch barrier compact RPC). */
   getHandle?: (name: string) => MemberProcessHandle | undefined;
+  /**
+   * 事件驱动的「已停」信号（阶段 2，来自 member-run-tracker）。注入后等待门控
+   * 由「4 次 × 3 秒轮询」切换为「立即判定 + 订阅翻转 + 1 秒兜底复查」；
+   * Absent = 旧轮询路径（既有测试与兜底行为逐字节不变）。
+   */
+  quiescence?: QuiescenceSignal;
+  /**
+   * 取用未回复成员的待发代回复文本（阶段 2）。返回 null = 该成员没有待发
+   * 回复（绝不凭空造回答）；非 null 即视为该成员的最终答复并取消其定时器。
+   */
+  flushAutoReply?: (name: string) => string | null;
   /**
    * 归档实现（阶段 2）：默认 member-session 的同步实现。注入点仅用于测试断言
    * 「未被调用」——生产不必传。
@@ -929,6 +941,8 @@ export function registerTlTools(deps: TlToolsDeps): void {
         getHandle: deps.getHandle,
         getSleepDisposition: deps.getSleepDisposition,
         ensureAwake: deps.ensureAwake,
+        quiescence: deps.quiescence,
+        flushAutoReply: deps.flushAutoReply,
       });
     },
   });
@@ -957,17 +971,27 @@ export function registerTlTools(deps: TlToolsDeps): void {
         };
       }
 
-      // Quick check: if no member is actively working, skip waiting.
+      // Quick check: if nothing is running, skip waiting.
       // "stopped" and "crashed" members won't transition to "idle" on their own.
-      const anyActive = entries.some(([, s]) => s === "working" || s === "compacting");
+      // 阶段 2：注入运行生命周期信号后，“状态表空闲”不再等于“已停”——成员可能
+      // 处于 agent_end 与 agent_settled 之间（重试/压缩收尾）。只有状态表不忙且
+      // 全员已停时才跳过等待；其余走与 team_send_and_wait 相同的门控。
+      const quiescence = deps.quiescence;
+      const anyBusy = quiescence
+        ? entries.some(
+            ([name, s]) =>
+              s === "working" || s === "compacting" || !quiescence.isQuiescent(name)
+          )
+        : entries.some(([, s]) => s === "working" || s === "compacting");
       let waitDiag: WaitForAllIdleResult | null = null;
-      if (anyActive) {
-        // Wait until all members are idle (same mechanism as team_send_and_wait).
+      if (anyBusy) {
+        // Wait until all members are stopped (same gate as team_send_and_wait).
         // Phase 1: bounded by the deadline (default 15 min / batch budget) —
         // the user's final exit when a member is stuck (e.g. the compaction-
         // timeout black hole). 0 = unlimited (status quo).
-        waitDiag = await waitForAllIdle(
+        waitDiag = await waitForAllMembersStopped(
           memberOpsStates,
+          quiescence,
           resolveWaitIdleDeadlineMs(deps.getSettings)
         );
       }
@@ -1110,6 +1134,24 @@ export async function waitForAllIdle(
   });
 }
 
+/**
+ * 统一「全员停下」等待（阶段 2，决策 #57）。
+ *
+ * 注入 `quiescence`（成员运行生命周期）时走事件驱动门控：立即判定一次，
+ * 每次「已停」翻转立即重判，1 秒兜底复查，探针只在事件缺失时介入。
+ * 未注入时维持既有的 4×3s 轮询（既有断言与兜底行为不变）。
+ * 返回结构一致，调用点无需区分路径。
+ */
+async function waitForAllMembersStopped(
+  memberOpsStates: Map<string, MemberOperationalState>,
+  quiescence: QuiescenceSignal | undefined,
+  deadlineMs: number
+): Promise<WaitForAllIdleResult> {
+  if (!quiescence) return waitForAllIdle(memberOpsStates, deadlineMs);
+  const result = await waitForQuiescence(memberOpsStates, quiescence, deadlineMs);
+  return { timedOut: result.timedOut, stuckMembers: result.stuckMembers };
+}
+
 interface SendAndWaitCtx {
   responseWaiter: ResponseWaiter;
   memberOpsStates: Map<string, MemberOperationalState>;
@@ -1136,6 +1178,13 @@ interface SendAndWaitCtx {
   getSleepDisposition?: (name: string) => MemberDisposition;
   /** 唤醒（单飞）。Absent = 不唤醒（按旧行为拒绝）。 */
   ensureAwake?: (name: string, options?: { manual?: boolean }) => Promise<WakeOutcome>;
+  /**
+   * 事件驱动的「已停」信号（阶段 2）。Absent = 旧 4×3s 轮询路径。
+   * 门控后对未回复目标取用代回复，避免「已停但没走回复工具」的答案丢失。
+   */
+  quiescence?: QuiescenceSignal;
+  /** 取用未回复成员的待发代回复文本（阶段 2）；null = 没有待发回复。 */
+  flushAutoReply?: (name: string) => string | null;
 }
 
 // ── Batch alignment barrier (phase 3) ──────────────────────
@@ -1534,10 +1583,17 @@ async function waitWithAllIdleCheck(
   ctx.tlWaitGate?.beginWait();
   let idleResult: WaitForAllIdleResult;
   try {
-    idleResult = await waitForAllIdle(
+    // 阶段 2：派发还没落地时绝不能判定「已停」——入队用 queueMicrotask 延迟派发，
+    // 先排空队列，保证「任务真的发出去了」再开始停判定。
+    await ctx.messageQueue.drain();
+    idleResult = await waitForAllMembersStopped(
       memberOpsStates,
+      ctx.quiescence,
       resolveWaitIdleDeadlineMs(ctx.getSettings)
     );
+    // 阶段 2：门控打开后再次排空——成员的回复可能刚到达、还在队列里，
+    // 晚一个微任务就漏会使结果误报「未收到回复」。
+    await ctx.messageQueue.drain();
   } finally {
     ctx.tlWaitGate?.endWait();
   }
@@ -1550,6 +1606,23 @@ async function waitWithAllIdleCheck(
   // abort-break 之前就已 push 已完成的工具结果（agent-loop.js
   // executeToolCallsSequential 实读），含缓冲消息的结果照常落上下文。
   const buffered = ctx.tlWaitGate?.drain() ?? [];
+
+  // 阶段 2：代回复取用。门控正常打开（非超时）时，未回复目标可能没调
+  // team_send_message，但最后一段 assistant 文本就是答案。旧路径靠 3 秒定时器
+  // 在 9–12 秒窗口内兜底；门控缩短后定时器还没到点，必须显式取用（并取消定时器），
+  // 否则回答会丢、还会被标成「未收到回复」。超时分支不取用：成员可能仍在跑，
+  // 那段文本不是最终答案（留给既有兜底与诊断）。
+  const autoReplies = new Map<string, string>();
+  if (!idleResult.timedOut && ctx.flushAutoReply) {
+    for (const t of tasks) {
+      if (results.get(t.to)?.status === "response") continue;
+      if (autoReplies.has(t.to)) continue;
+      const text = ctx.flushAutoReply(t.to);
+      // null = 没有待发回复（绝不凭空造）；空串是成员的合法输出，交由阶段 3 统一
+      // 处理，这里先如实呈现。
+      if (text !== null) autoReplies.set(t.to, text);
+    }
+  }
 
   // CorrId cleanup: resolved waits clear the lastPending registry; the rest
   // are cancelled so they don't leak in the waiter's pending map.
@@ -1595,6 +1668,9 @@ async function waitWithAllIdleCheck(
     } else if (r && r.status === "cancelled") {
       allReplied = false;
       parts.push(`[${t.to}] ⚠️ 等待被取消`);
+    } else if (autoReplies.has(t.to)) {
+      // 代回复 = 该成员的最终答复：与正常回复同格式，不进入 partial。
+      parts.push(`[${t.to} reply] ${autoReplies.get(t.to)}`);
     } else {
       allReplied = false;
       parts.push(`[${t.to}] ⚠️ 未收到回复（成员可能已停止或崩溃）`);

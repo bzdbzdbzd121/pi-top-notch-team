@@ -94,7 +94,7 @@ const SETTLED: MemberRunSnapshot = Object.freeze({
  * 观察者隔离（对齐 N4）：订阅者抛错绝不冒泡回成员事件处理器，也不阻断其它订阅者。
  * 先提交状态再通知，所以回调看到的一定是已生效的新状态。
  */
-function notifySubscribers(subscribers: Set<() => void>): void {
+function notifyEach(subscribers: Iterable<() => void>): void {
   for (const cb of subscribers) {
     try {
       cb();
@@ -108,6 +108,27 @@ export function createMemberRunTracker(): MemberRunTracker {
   const states = new Map<string, MemberRunSnapshot>();
   const subscribers = new Set<() => void>();
 
+  // 重入保护（review 建议）：订阅者可能在回调里再次触发状态迁移（嵌套通知）。
+  // 不递归，而是记下「还要再通知一轮」并在当前轮结束后补发——避免栈递归，
+  // 也避免嵌套通知被丢弃。`[...subscribers]` 快照让回调里的退订不影响本轮。
+  let notifying = false;
+  let notifyAgain = false;
+  function notify(): void {
+    if (notifying) {
+      notifyAgain = true;
+      return;
+    }
+    notifying = true;
+    try {
+      do {
+        notifyAgain = false;
+        notifyEach([...subscribers]);
+      } while (notifyAgain);
+    } finally {
+      notifying = false;
+    }
+  }
+
   /** 已停判定（唯一实现）：无记录 = 无运行证据。 */
   const quiescent = (state: MemberRunSnapshot | undefined): boolean =>
     state === undefined || !state.runActive || state.postAnswerCompaction;
@@ -118,7 +139,7 @@ export function createMemberRunTracker(): MemberRunTracker {
     if (before === next) return;
     if (next === undefined) states.delete(name);
     else states.set(name, next);
-    if (quiescent(before) !== quiescent(next)) notifySubscribers(subscribers);
+    if (quiescent(before) !== quiescent(next)) notify();
   }
 
   return {
@@ -180,10 +201,12 @@ export function createMemberRunTracker(): MemberRunTracker {
         }
       }
       states.clear();
-      if (flipped) notifySubscribers(subscribers);
+      if (flipped) notify();
     },
 
     subscribe(cb) {
+      // Set 语义：同一个回调重复订阅只算一次，一次退订即移除（等待门控每次
+      // 等待都创建独立的 check 闭包，不依赖重复订阅语义）。
       subscribers.add(cb);
       let active = true;
       return () => {
@@ -194,7 +217,9 @@ export function createMemberRunTracker(): MemberRunTracker {
     },
 
     stats() {
-      const out: Record<string, MemberRunSnapshot> = {};
+      // 空原型：成员名 "__proto__" / "constructor" 不得改写结果对象的原型，
+      // 也不能把它们从快照里弄丢。
+      const out: Record<string, MemberRunSnapshot> = Object.create(null);
       for (const [name, state] of states) out[name] = state;
       return out;
     },

@@ -95,6 +95,7 @@ import {
   createActivityTracker,
   type ActivityTracker,
 } from "./src/channel/activity-tracker";
+import { createMemberRunTracker } from "./src/channel/member-run-tracker";
 
 /**
  * Team-tool names that leave durable traces in the conversation history when
@@ -239,6 +240,13 @@ export default function (pi: ExtensionAPI) {
   const perTurnReplied = new Set<string>();
   // Auto-reply tracking: pending setTimeout refs for scheduled auto-replies
   const pendingAutoReplies = new Map<string, NodeJS.Timeout>();
+
+  // ── Member run-lifecycle tracker (decision #57, stage 2) ──
+  // 「这个成员还会不会自己产出新东西」的纯状态来源：agent_start 起、
+  // agent_settled 止；回合后的阈值压缩算已停（不产生新回答）。等待门控用它
+  // 把「4 次 × 3 秒轮询」换成事件驱动的停判定。会话结束清空，成员重启动
+  // 由 agent_start 重建（process_exit 先清零）。
+  const memberRunTracker = createMemberRunTracker();
 
   // ── Fine-grained activity display layer (phase 1/2) ─────────
   // Per-member activity tracker feeding the team-status widget's live phases
@@ -494,6 +502,9 @@ export default function (pi: ExtensionAPI) {
     memberWakeService?.clearAll();
     sleepRegistry.clearAll();
     lastPendingCorrId.clear();
+    // 停判定不再被旧的运行痕迹阻塞：成员退出事件到达时无需再等 agent_settled
+    // （进程已经没了，settle 可能永远不会来）。
+    memberRunTracker.clearAll();
   };
 
   // (delegated to src/setup/member-lifecycle.ts via registerTlTools below)
@@ -517,6 +528,11 @@ export default function (pi: ExtensionAPI) {
     // S1 (阶段 2): 共享 coalescer 转发给 event handler（agent_end flush /
     // compaction_end flush / process-exit drain）。
     coalescer,
+    // 阶段 2：主处理器之后的原始事件观察者——喂成员运行生命周期跟踪器
+    // （等待门控的「已停」信号）。必须在主处理器之后注册（构造函数内保证）。
+    onMemberRawEvent: (memberName: string, event: any) => {
+      memberRunTracker.onEvent(memberName, event);
+    },
     onMemberActivity: (memberName: string, event: any) => {
       // Multi-cast to all activity consumers with PER-CONSUMER isolation (N4):
       // a throwing observer must never break the other observers — and the
@@ -582,6 +598,11 @@ export default function (pi: ExtensionAPI) {
       ...memberLifecycleDeps,
       onMemberActivity: (name, event) => {
         if (isCurrent()) memberLifecycleDeps.onMemberActivity(name, event);
+      },
+      // Same session/handle scoping for the run tracker: a late event from a
+      // previous session's child must not mark a same-named new member busy.
+      onMemberRawEvent: (name, event) => {
+        if (isCurrent()) memberLifecycleDeps.onMemberRawEvent?.(name, event);
       },
     });
     const start = handle.start.bind(handle);
@@ -776,6 +797,30 @@ export default function (pi: ExtensionAPI) {
       sleepRegistry.clearReleased(name);
     },
     getSleepReleasedAt: (name: string) => sleepRegistry.releasedAt(name),
+    // 阶段 2（决策 #57）：事件驱动的「已停」信号。isQuiescent/subscribe 直连
+    // 跟踪器；探针兜底在事件缺失时（状态已非活跃、运行仍标记活跃超 5 秒）
+    // 向成员问一次 get_state —— 句柄不存在 = 不可运行（已停），查询失败
+    // （null）= 无法确认（继续等，预算兜底）。
+    quiescence: {
+      isQuiescent: (name: string) => memberRunTracker.isQuiescent(name),
+      subscribe: (cb: () => void) => memberRunTracker.subscribe(cb),
+      probe: async (name: string): Promise<boolean | null> => {
+        const handle = teamCtx.getHandle(name);
+        if (!handle) return true; // 无句柄 = 不可运行
+        const probe = await queryMemberRuntimeState(handle, 3000);
+        return probe ? !probe.isStreaming : null;
+      },
+    },
+    // 阶段 2：门控打开时取用代回复。只在确实有**待发**定时器（= 该成员在本次
+    // 等待的 corr 下还没走回复工具）时取用；没有定时器就返回 null，绝不凭空
+    // 造回答（已回复的成员走 waiter 结果，根本不应到达这里）。
+    flushAutoReply: (name: string) => {
+      const timer = pendingAutoReplies.get(name);
+      if (!timer) return null;
+      clearTimeout(timer);
+      pendingAutoReplies.delete(name);
+      return lastAssistantTexts.get(name) || "（任务完成，未生成报告）";
+    },
   };
 
   // ── Session-only tools: register on-demand, never at extension load ──
@@ -1107,6 +1152,7 @@ export default function (pi: ExtensionAPI) {
     // 团队会话条件内（无团队会话时同样要清，防止跨 /new 泄漏）。
     clearSessionSettingsMemory();
     clearOverview();
+    memberRunTracker.clearAll();
     const _session = getSessionState();
     if (_session.active) {
       const isDynamic = teamCtx.isDynamicSession;
@@ -1424,6 +1470,9 @@ export default function (pi: ExtensionAPI) {
     memberWakeService?.clearAll();
     sleepRegistry.clearAll();
     lastPendingCorrId.clear();
+    // 会话结束清空运行跟踪表（/team stop、session_shutdown、陈旧会话清理
+    // 三条路径都经此钩子；teardown 开头另有一次提前清理以释放在飞等待）。
+    memberRunTracker.clearAll();
 
     if (teamStatusWidget) {
       teamStatusWidget.uninstall();

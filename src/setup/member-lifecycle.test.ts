@@ -552,6 +552,61 @@ describe("createAndRegisterMember", () => {
 
     createAndRegisterMember(pi as any, config, deps as any);
     expect(mockHandle.onEvent).toHaveBeenCalledWith(expect.any(Function));
+    // 未注入观察者时只挂主处理器（既有注册顺序/数量不变）。
+    expect(mockHandle.onEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it("阶段 2：onMemberRawEvent 在主处理器之后追加运行生命周期观察者（喂事件 → 跟踪器状态变化）", async () => {
+    const { createAndRegisterMember } = await loadModule();
+    const { createMemberRunTracker } = await import("../channel/member-run-tracker");
+    const tracker = createMemberRunTracker();
+
+    // 捕获全部注册的处理器（主处理器 + 观察者）。
+    const handlers: Array<(event: any) => void> = [];
+    mockCreateMemberProcess.mockReturnValue(
+      createMockHandle({
+        onEvent: vi.fn((handler: (event: any) => void) => {
+          handlers.push(handler);
+        }),
+      })
+    );
+
+    const config: MemberProcessConfig = {
+      name: "worker",
+      role: "worker",
+      roleLabel: "编码员",
+      teamName: "test-team",
+      teamMembers: [],
+      memberDescription: "",
+      sessionDir: "/fake/sessions/test-team/worker",
+      memberExtensionPath: "/path/to/member.ts",
+      cwd: "/fake/project",
+    };
+    const deps = {
+      pi: pi as any,
+      memberOpsStates,
+      messageQueue,
+      responseWaiter,
+      lastPendingCorrId,
+      recentlyProcessedMessages,
+      onMemberRawEvent: (name: string, event: any) => tracker.onEvent(name, event),
+    };
+
+    createAndRegisterMember(pi as any, config, deps as any);
+
+    // 主处理器在前、观察者在后。
+    expect(handlers).toHaveLength(2);
+    expect(tracker.isQuiescent("worker")).toBe(true);
+
+    handlers[1]({ type: "agent_start" });
+    expect(tracker.isQuiescent("worker")).toBe(false);
+
+    // 回束结束后的阈值压缩仍算已停，settle 也恢复已停。
+    handlers[1]({ type: "agent_end" });
+    handlers[1]({ type: "compaction_start", reason: "threshold" });
+    expect(tracker.isQuiescent("worker")).toBe(true);
+    handlers[1]({ type: "agent_settled" });
+    expect(tracker.isQuiescent("worker")).toBe(true);
   });
 
   // ── 阶段 1（方案 §3.1.2 第二层 / 不变式 E7）：结构性重复启动守卫 ──
