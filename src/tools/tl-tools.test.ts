@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { Compile } from "typebox/compile";
-import { registerTlTools, WAIT_IDLE_CHECK_INTERVAL_MS, WAIT_IDLE_REQUIRED_CONSECUTIVE, prepareTeamSendAndWaitArgs } from "./tl-tools";
+import { registerTlTools, WAIT_IDLE_CHECK_INTERVAL_MS, WAIT_IDLE_REQUIRED_CONSECUTIVE, prepareTeamSendAndWaitArgs, describeUnrepliedReason } from "./tl-tools";
 import { createTlWaitGate } from "../channel/tl-wait-gate";
 import { startSession, endSession, markSharedContextWritten } from "../session/state";
 import { DEFAULT_SETTINGS } from "../settings/settings";
@@ -2304,6 +2304,50 @@ describe("registerTlTools", () => {
 
       const result = await getToolDef("wait_and_get_member_status").execute("call-1", {});
       expect(result.content[0].text).toContain("✅ worker: idle");
+    });
+
+    // ── 阶段 3：未收到回复文案按状态区分 ──────────────────
+    it.each([
+      ["idle", "成员已结束但未通过 team_send_message 回复，可用 get_member_log 查看"],
+      ["crashed", "成员可能已停止或崩溃"],
+      ["stopped", "成员可能已停止或崩溃"],
+    ] as const)("状态 %s → 未收到回复原因：%s", async (state, reason) => {
+      memberOpsStates.set("worker", state);
+      responseWaiter.waitForResponse = vi.fn(() => pendingReply());
+      callRegisterTlTools({
+        quiescence: createFakeQuiescence(),
+        flushAutoReply: vi.fn(() => null),
+      });
+
+      const result = await executeSendAndWait();
+      // 前缀保留（模型与既有断言依赖），仅括号内原因按状态区分。
+      expect(result.content[0].text).toContain(`⚠️ 未收到回复（${reason}）`);
+      expect(result.content[0].text).not.toContain("（任务完成，未生成报告）");
+    });
+
+    it("空文本不凭空造回答、不误报崩溃：已停成员如实说明没走回复工具", async () => {
+      memberOpsStates.set("worker", "idle");
+      responseWaiter.waitForResponse = vi.fn(() => pendingReply());
+      // index.ts 已将空文本归一为 null（flushAutoReply 不产生占位回复）。
+      callRegisterTlTools({
+        quiescence: createFakeQuiescence(),
+        flushAutoReply: vi.fn(() => null),
+      });
+
+      const result = await executeSendAndWait();
+      const text = result.content[0].text;
+      expect(text).toContain(
+        "未收到回复（成员已结束但未通过 team_send_message 回复，可用 get_member_log 查看）"
+      );
+      expect(text).not.toContain("成员可能已停止或崩溃");
+      expect(text).not.toContain("（任务完成，未生成报告）");
+      expect(result.details.partial).toBe(true);
+    });
+
+    it("describeUnrepliedReason：超时仍在运行的成员如实说明（并不谎称已结束）", () => {
+      expect(describeUnrepliedReason("working")).toContain("仍在运行");
+      expect(describeUnrepliedReason("compacting")).toContain("仍在运行");
+      expect(describeUnrepliedReason(undefined)).toBe("成员可能已停止或崩溃");
     });
   });
 });

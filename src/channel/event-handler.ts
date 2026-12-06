@@ -200,6 +200,30 @@ function cancelPendingAutoReply(memberName: string, deps: EventHandlerDeps): voi
 }
 
 /**
+ * 代回复触发条件（阶段 3，纯函数）：只有「非重试性回合结束 + 有未结算的 corr
+ * + 本轮未用回复工具」才排代回复。
+ *
+ * `willRetry === true` 的 agent_end 之后 pi 会退避重跑本轮，此时最后一段文本
+ * 是错误响应，绝不能当答案；下一次成功回合的 agent_end 会重新判定。
+ */
+export function shouldScheduleAutoReply(input: {
+  willRetry?: boolean;
+  hasPendingCorrId: boolean;
+  hasReplied: boolean;
+}): boolean {
+  return input.willRetry !== true && input.hasPendingCorrId && !input.hasReplied;
+}
+
+/**
+ * 代回复文本守卫（阶段 3，纯函数）：只有非空（含非全空白）文本才能作为回答。
+ * 空白文本不产生任何回复（不凭空造占位文案），由等待结果的「未收到回复」
+ * 如实呈现。
+ */
+export function hasAutoReplyText(text: string | undefined): text is string {
+  return typeof text === "string" && text.trim().length > 0;
+}
+
+/**
  * Schedule an auto-reply for a member that has a pending TL request
  * but hasn't called team_send_message. The reply uses the last assistant
  * text captured at message_end.
@@ -215,12 +239,17 @@ function scheduleAutoReply(memberName: string, deps: EventHandlerDeps): void {
     const pendingCorrId = deps.lastPendingCorrId.get(memberName);
     if (!pendingCorrId) return;
 
+    // 阶段 3：空文本不产生代回复（不凭空造占位文案）。不 resolve 该 corr，
+    // 等待门控会以「未收到回复」如实呈现。
+    const text = deps.lastAssistantTexts?.get(memberName);
+    if (!hasAutoReplyText(text)) return;
+
     // Check if responseWaiter still has this corrId pending
     // resolveIfWaiting returns false if not found (already resolved or never existed)
     const resolved = deps.responseWaiter.resolveIfWaiting(
       pendingCorrId,
       memberName,
-      deps.lastAssistantTexts?.get(memberName) ?? "（任务完成，未生成报告）"
+      text
     );
     if (resolved) {
       deps.lastPendingCorrId.delete(memberName);
@@ -409,13 +438,21 @@ export function createMemberEventHandler(
       }
 
       // Agent turn ended. If member has a pending TL request and didn't
-      // call team_send_message this turn, schedule an auto-reply.
+      // call team_send_message this turn, schedule an auto-reply — but NEVER
+      // for a retry terminal (willRetry: the last text is an error response;
+      // the next successful turn re-evaluates).
       // The timeout is cancelled by:
       //   - next agent_start (more turns coming), OR
       //   - team_send_message tool execution (member replied properly)
       const pendingCorrId = lpc.get(memberName);
       const hasReplied = deps.perTurnReplied?.has(memberName);
-      if (pendingCorrId && !hasReplied) {
+      if (
+        shouldScheduleAutoReply({
+          willRetry: event.willRetry === true,
+          hasPendingCorrId: !!pendingCorrId,
+          hasReplied: hasReplied === true,
+        })
+      ) {
         scheduleAutoReply(memberName, deps);
       }
 

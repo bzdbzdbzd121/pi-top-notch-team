@@ -2762,3 +2762,118 @@ describe("createSendToMember S1 coalescer (场景 A/B/D/E/F/G/I)", () => {
     expect(lastCall.content).not.toContain("合并包含");
   });
 });
+
+// ── Auto-reply guard (阶段 3) ──────────────────────────────
+// A retry-terminal agent_end (willRetry) must NOT schedule an auto-reply: the
+// last assistant text is the error response, and pi is about to re-run the
+// turn. Blank/missing text must not fabricate a reply either — the wait result
+// reports "未收到回复" with an honest reason instead.
+
+describe("member auto-reply guard (阶段 3)", () => {
+  function createAutoReplyDeps(overrides?: Record<string, any>): any {
+    return createMockDeps({
+      lastPendingCorrId: new Map([["worker", "corr-auto-1"]]),
+      perTurnReplied: new Set<string>(),
+      lastAssistantTexts: new Map([["worker", "错误响应文本"]]),
+      pendingAutoReplies: new Map<string, NodeJS.Timeout>(),
+      ...overrides,
+    });
+  }
+
+  it("判定纯函数矩阵：willRetry / 无 corr / 已回复 都不排代回复", async () => {
+    const { shouldScheduleAutoReply, hasAutoReplyText } = await loadModule();
+
+    expect(
+      shouldScheduleAutoReply({ willRetry: true, hasPendingCorrId: true, hasReplied: false })
+    ).toBe(false);
+    expect(
+      shouldScheduleAutoReply({ willRetry: false, hasPendingCorrId: true, hasReplied: false })
+    ).toBe(true);
+    expect(
+      shouldScheduleAutoReply({ hasPendingCorrId: false, hasReplied: false })
+    ).toBe(false);
+    expect(
+      shouldScheduleAutoReply({ hasPendingCorrId: true, hasReplied: true })
+    ).toBe(false);
+
+    expect(hasAutoReplyText("答案")).toBe(true);
+    expect(hasAutoReplyText("")).toBe(false);
+    expect(hasAutoReplyText("   \n\t ")).toBe(false);
+    expect(hasAutoReplyText(undefined)).toBe(false);
+  });
+
+  it("agent_end{willRetry:true} 后 3 秒内不产生代回复（错误文本不会被当答案）", async () => {
+    const { createMemberEventHandler } = await loadModule();
+    const deps = createAutoReplyDeps();
+    const handler = createMemberEventHandler("worker", deps as any);
+
+    vi.useFakeTimers();
+    try {
+      handler({ type: "agent_end", willRetry: true });
+      expect(deps.pendingAutoReplies.size).toBe(0);
+
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(deps.responseWaiter.resolveIfWaiting).not.toHaveBeenCalled();
+      // The corr stays unsettled: the wait gate / next turn owns the outcome.
+      expect(deps.lastPendingCorrId.get("worker")).toBe("corr-auto-1");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("willRetry 后重试成功：代回复使用成功回合的真答案，不用错误文本", async () => {
+    const { createMemberEventHandler } = await loadModule();
+    const deps = createAutoReplyDeps();
+    const handler = createMemberEventHandler("worker", deps as any);
+
+    vi.useFakeTimers();
+    try {
+      // Round 1: error response, pi will retry → no auto-reply.
+      handler({ type: "agent_end", willRetry: true });
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(deps.responseWaiter.resolveIfWaiting).not.toHaveBeenCalled();
+
+      // Round 2 (retry) succeeds and produces a real answer.
+      handler({ type: "agent_start" });
+      handler({
+        type: "message_end",
+        message: { role: "assistant", content: "真答案" },
+      });
+      handler({ type: "agent_end" });
+
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(deps.responseWaiter.resolveIfWaiting).toHaveBeenCalledWith(
+        "corr-auto-1",
+        "worker",
+        "真答案"
+      );
+      // The error text never reached the waiter.
+      expect(
+        deps.responseWaiter.resolveIfWaiting.mock.calls.every(
+          (call: any[]) => call[2] !== "错误响应文本"
+        )
+      ).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("空文本不凭空造回答：代回复不 resolve，也不出现占位文案", async () => {
+    const { createMemberEventHandler } = await loadModule();
+    const deps = createAutoReplyDeps({
+      lastAssistantTexts: new Map([["worker", ""]]),
+    });
+    const handler = createMemberEventHandler("worker", deps as any);
+
+    vi.useFakeTimers();
+    try {
+      handler({ type: "agent_end" });
+      expect(deps.pendingAutoReplies.size).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(deps.responseWaiter.resolveIfWaiting).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

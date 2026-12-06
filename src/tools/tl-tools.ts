@@ -1135,6 +1135,23 @@ export async function waitForAllIdle(
 }
 
 /**
+ * 「未收到回复」的括号原因（阶段 3，文案细化，纯函数）。
+ *
+ * `⚠️ 未收到回复` 前缀保留不变（模型靠它识别失败形态，既有断言也依赖它），
+ * 只按成员当前状态区分括号内的原因：
+ *   - idle（回合已彻底结束）→ 如实说明「没有通过 team_send_message 回复」；
+ *   - crashed / stopped / 无状态 → 保留现有「可能已停止或崩溃」措辞；
+ *   - working / compacting → 只可能出现在等待超时分支，如实说明仍在运行。
+ */
+export function describeUnrepliedReason(state?: MemberOperationalState): string {
+  if (state === "working" || state === "compacting") return "等待超时，成员仍在运行";
+  if (state === "crashed" || state === "stopped" || state === undefined) {
+    return "成员可能已停止或崩溃";
+  }
+  return "成员已结束但未通过 team_send_message 回复，可用 get_member_log 查看";
+}
+
+/**
  * 状态表的一次即时判定（旧门控路径的「预算已耗尽」出口）：
  * 不轮询、不等待，直接把当前 busy 成员当作卡死名单返回。
  * 与 waitForAllIdle 的 busy 定义保持一致（仅 working / compacting）。
@@ -1746,7 +1763,9 @@ async function waitWithAllIdleCheck(
       parts.push(`[${t.to} reply] ${autoReplies.get(t.to)}`);
     } else {
       allReplied = false;
-      parts.push(`[${t.to}] ⚠️ 未收到回复（成员可能已停止或崩溃）`);
+      parts.push(
+        `[${t.to}] ⚠️ 未收到回复（${describeUnrepliedReason(memberOpsStates.get(t.to))}）`
+      );
     }
   }
   // 等待期到达的非回复消息：追加在回复之后、下一步计划之前，与
