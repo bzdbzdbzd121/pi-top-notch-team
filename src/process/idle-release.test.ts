@@ -420,6 +420,48 @@ describe("idle-release — 事件驱动的空闲计时（阶段 2 前置修正�
     }
   });
 
+  it("RPC 响应（轮询 get_state/get_session_stats 的回执）不清零空闲计时", () => {
+    const h = makeHarness();
+    const service = createIdleReleaseService(h.deps);
+    const before = h.registry.idleSince("coder");
+    for (const command of [
+      "get_session_stats",
+      "get_state",
+      "get_messages",
+      "compact",
+      "prompt",
+    ]) {
+      service.onMemberEvent("coder", { type: "response", command, success: true, id: "req-1" });
+      expect(h.registry.idleSince("coder"), command).toBe(before);
+    }
+  });
+
+  it("回归：状态栏周期轮询 + 扫描不能再把空闲计时永久重置（阈值必须能到达）", async () => {
+    // 复现缺陷：widget 每 15–30 秒发一次 get_session_stats，响应事件进入
+    // onMemberEvent；若把响应当活动清零，扫描每次盖的新章立刻被清，
+    // now - since 永远小于阈值 → 永不释放。
+    const h = makeHarness({ getSettings: () => enabledSettings(1) });
+    h.registry.clearIdle("coder");
+    const service = createIdleReleaseService(h.deps);
+
+    service.onMemberEvent("coder", { type: "agent_end" }); // 回合结束：t=NOW 盖章
+    expect(h.registry.idleSince("coder")).toBe(NOW);
+
+    for (const dt of [15_000, 30_000, 45_000, 59_000]) {
+      service.onMemberEvent("coder", {
+        type: "response",
+        command: "get_session_stats",
+        success: true,
+        id: `req-${dt}`,
+      });
+      expect(h.registry.idleSince("coder"), `t+${dt}`).toBe(NOW);
+    }
+
+    const result = await service.runOnce(NOW + 61_000);
+    expect(result.released).toEqual(["coder"]);
+    expect(h.handle.stop).toHaveBeenCalledTimes(1);
+  });
+
   it("重复 agent_end 不重置已经开始的计时（不把空闲起点往后推）", () => {
     const h = makeHarness();
     const service = createIdleReleaseService(h.deps);

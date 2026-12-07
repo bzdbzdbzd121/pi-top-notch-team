@@ -423,6 +423,12 @@ export function createIdleReleaseService(deps: IdleReleaseDeps): IdleReleaseServ
 
     onMemberEvent(name: string, event: any) {
       if (!event || typeof event !== "object") return;
+      // RPC 响应（get_state / get_session_stats / get_messages 等）不是成员活动。
+      // 状态栏 widget 每 15–30 秒轮询 get_session_stats，Inspector 也会查询 stats；
+      // 这些响应会经 member-process 的事件多播进入这里。若按「活动」清零空闲计时，
+      // 计时会被每个轮询周期重置一次（扫描盖的章随即被清掉），阈值永远达不到——
+      // 实测症状就是「到时间也不自动休眠」。响应是查询回执，不代表成员在干活。
+      if (event.type === "response") return;
       const now = deps.now?.() ?? Date.now();
       if (event.type === "agent_end") {
         deps.registry.stampIdle(name, now);
