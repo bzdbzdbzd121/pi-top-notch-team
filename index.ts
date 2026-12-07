@@ -677,6 +677,24 @@ export default function (pi: ExtensionAPI) {
   // 置位/清除（标记是状态，这里是文案素材）。
   let interruptedHintCandidates: readonly HintCandidate[] = [];
   let interruptedHintDetectedAt = 0;
+  // 底栏「团队会话未恢复」提示是否当前呈现。呈现点只有一个（session_start 的
+  // setFooter）；消费点在 before_agent_start——用户开启一轮对话即说明不打算恢复。
+  let interruptedHintFooterShown = false;
+  /**
+   * 摘掉底栏「团队会话未恢复」提示（幂等）：UI 上无条件清一次，同时复位
+   * 「已呈现」标记，保证下一回合不会重复发清除。UI 缺失 / 抛错一律 fail-open
+   * （底栏只是提示，失败不得拖垮调用方）。
+   */
+  const clearInterruptedHintFooter = (ui?: {
+    setStatus?: (key: string, text?: string) => void;
+  } | null) => {
+    interruptedHintFooterShown = false;
+    try {
+      (ui ?? sessionUiRef)?.setStatus?.(TEAM_RESUME_HINT_STATUS_KEY, undefined);
+    } catch {
+      /* fail-open */
+    }
+  };
   const clearInterruptedNotice = () => {
     teamCtx.interruptedNoticePending = false;
     interruptedHintCandidates = [];
@@ -1149,7 +1167,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_shutdown", () => {
     // 中断团队会话提示：无团队会话时底栏也可能存在（正是「未恢复」场景），
     // 所以清理必须无条件执行、不得包进下方 if (_session.active) 团队会话条件内。
-    sessionUiRef?.setStatus(TEAM_RESUME_HINT_STATUS_KEY, undefined);
+    clearInterruptedHintFooter(sessionUiRef);
     // 模型侧一次性提示同样失效（进程退出后由下次启动重新检测）
     clearInterruptedNotice();
 
@@ -1268,7 +1286,10 @@ export default function (pi: ExtensionAPI) {
         listTeamDirs: () => listTeamDirsUnderSessions(getRootDir()),
         isAlive: isPidAlive,
         now: Date.now(),
-        setFooter: (text) => ctx.ui.setStatus(TEAM_RESUME_HINT_STATUS_KEY, text),
+        setFooter: (text) => {
+          interruptedHintFooterShown = text !== undefined;
+          ctx.ui.setStatus(TEAM_RESUME_HINT_STATUS_KEY, text);
+        },
         appendEntry: (customType, data) => pi.appendEntry(customType, data),
         // 阶段 4：同一份检测结果顺带武装/清除模型侧一次性提示
         onDetected: (candidates, detectedAt) => {
@@ -1394,7 +1415,7 @@ export default function (pi: ExtensionAPI) {
   teamCtx.onSessionStart = (ui) => {
     // 中断团队会话提示底栏清掉：团队会话已开会/恢复，提示自然失效。
     // 必须在钩子开头（任何早退分支之前）：resume 路径也要清。
-    ui.setStatus(TEAM_RESUME_HINT_STATUS_KEY, undefined);
+    clearInterruptedHintFooter(ui);
     clearInterruptedNotice();
 
     // Per-session settings (临时设置) 写盘钩子（阶段 3）：团队会话活跃期间 overlay 变更
@@ -1500,7 +1521,7 @@ export default function (pi: ExtensionAPI) {
     // Clear the inspector shortcut hint
     sessionUiRef?.setStatus("team-inspector-hint", undefined);
     // Clear the interrupted-team-session hint (team session is no longer pending)
-    sessionUiRef?.setStatus(TEAM_RESUME_HINT_STATUS_KEY, undefined);
+    clearInterruptedHintFooter(sessionUiRef);
     clearInterruptedNotice();
 
     // Restore default editor border
@@ -1911,6 +1932,14 @@ ${TASK_DISPATCH_PROTOCOL_PROMPT}
       teamCtx.resumedFrom = null;
       teamCtx.entryNoticeTurnsRemaining = 0;
     }
+
+    // ── 底栏「团队会话未恢复」提示的一次性寿命（决策 #56 底栏寿命）──
+    // 它是启动时的提醒，不是常驻徽标：用户开启一轮对话就说明不打算恢复（或者
+    // 已经看到了）——否则提示会一直挂在底栏，因为除了团队会话开始/结束与 pi
+    // 退出之外没有任何清除点。只在确实呈现过时清一次：每次 setStatus 都会触发
+    // 一次底栏重绘，没有提示时不该每回合白付一次。
+    // 历史里的记录条目保留：那是记录，不是催促（也确实删不掉）。
+    if (interruptedHintFooterShown) clearInterruptedHintFooter(_ctx.ui);
 
     // ── One-shot "interrupted team session" notice (resume-hint stage 4) ──
     // Armed by session_start detection (src/session/interrupted-hint.ts). Without

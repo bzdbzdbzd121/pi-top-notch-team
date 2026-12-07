@@ -418,4 +418,42 @@ describe("中断团队会话提示 — 启动接线（阶段 3）", () => {
     shutdown();
     expect(statusCalls(shutdownCtx).at(-1)).toEqual([TEAM_RESUME_HINT_STATUS_KEY, undefined]);
   });
+
+  // 用户现场：团队会话中断后重开 pi，底栏提示会一直挂着——用户既不恢复、也没有
+  // 任何事件去清它。提示是启动时的一次性提醒，不是常驻徽标：用户开启一轮对话
+  // 就说明不打算恢复（或已经看过），此时必须消失。
+  it("first user turn drops the footer hint (once, and the history entry stays)", async () => {
+    writeManifest({ piSessionId: PI_SESSION });
+    const sessionStart = getHandler("session_start");
+    const ctx = ctxFor({ entries: [linkEntry()] });
+    await sessionStart({ type: "session_start", reason: "startup" }, ctx);
+    expect(statusCalls(ctx)).toHaveLength(1); // 启动时呈现
+
+    // 用户发起一轮对话 → 底栏提示消失
+    const beforeAgentStart = getHandler("before_agent_start");
+    await beforeAgentStart({ systemPrompt: "BASE" }, ctx);
+    expect(statusCalls(ctx).at(-1)).toEqual([TEAM_RESUME_HINT_STATUS_KEY, undefined]);
+
+    // 只在「呈现过」时清一次：后续回合不再重复发 setStatus（每次都会重绘底栏）
+    const callsAfterFirstTurn = statusCalls(ctx).length;
+    await beforeAgentStart({ systemPrompt: "BASE" }, ctx);
+    expect(statusCalls(ctx)).toHaveLength(callsAfterFirstTurn);
+
+    // 历史里的记录条目是记录而不是催促，保留
+    const hintEntries = (pi.appendEntry as ReturnType<typeof vi.fn>).mock.calls.filter(
+      ([type]: any[]) => type === TEAM_RESUME_HINT_CUSTOM_TYPE
+    );
+    expect(hintEntries).toHaveLength(1);
+  });
+
+  it("a turn without the hint emits no footer clear (zero extra UI work)", async () => {
+    // 无指针 → session_start 只做残留清理（不再呈现），随后回合不应再发清除
+    const sessionStart = getHandler("session_start");
+    const ctx = ctxFor({ entries: [] });
+    await sessionStart({ type: "session_start", reason: "startup" }, ctx);
+    expect(statusCalls(ctx)).toEqual([[TEAM_RESUME_HINT_STATUS_KEY, undefined]]);
+    const beforeAgentStart = getHandler("before_agent_start");
+    await beforeAgentStart({ systemPrompt: "BASE" }, ctx);
+    expect(statusCalls(ctx)).toHaveLength(1);
+  });
 });

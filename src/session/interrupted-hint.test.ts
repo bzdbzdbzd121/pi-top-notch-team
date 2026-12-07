@@ -258,7 +258,7 @@ describe("buildHintEntry / buildFooterText", () => {
     expect(text).toContain("上次已启动 3 个");
     expect(text).toContain(formatTimestamp(T1));
     expect(text).toContain(formatTimestamp(NOW));
-    expect(text).toContain("以底部状态栏为准");
+    expect(text).toContain("不会随之后的恢复而更新");
     // 措辞纪律：不说崩溃/意外终止，不承诺恢复完整上下文，不断言成员已停止
     for (const forbidden of ["崩溃", "意外终止", "已完整恢复", "成员进程已停止"]) {
       expect(text).not.toContain(forbidden);

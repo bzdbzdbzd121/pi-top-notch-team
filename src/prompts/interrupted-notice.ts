@@ -64,7 +64,7 @@ ${command}
 - 需要团队能力时，把上面的命令告诉用户（或让用户用 /team resume --all 打开列表）；
 - 普通问答、需求讨论与只读分析可以照常进行，不要让用户等恢复才开始。
 
-（检测时间：${formatTimestamp(input.detectedAt)}；本条只出现一次。当前状态以底部状态栏为准。）
+（检测时间：${formatTimestamp(input.detectedAt)}；本条只出现一次，之后不再提醒。）
 `;
 
   return {

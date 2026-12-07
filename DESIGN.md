@@ -3315,13 +3315,17 @@ TOP_NOTCH_TEAM_IDLE_RELEASE_DEBUG=1 pi -e ./index.ts   # stderr 每次决策一�
 | 时机 | 动作 |
 |---|---|
 | `session_start`（reason ∈ {startup, resume}） | 检测 → 写底栏 + 记录条目（同签名去重）；武装/清除 `interruptedNoticePending` |
-| `before_agent_start` | 消费一次性标记（一次即清） |
+| `before_agent_start` | 消费一次性标记（一次即清）；底栏提示若仍呈现，本回合摘掉（见下「底栏寿命」） |
 | `/team start`、`/team dynamic`、`start_team_session`、`/team resume`（`onSessionStart`） | 清底栏 + 清标记（团队会话已开会/恢复） |
 | teardown（`/team stop`、`stop_team_session`，`onSessionEnd`） | 同上 |
 | `session_shutdown`（含 `/reload`） | 同上（无团队会话时底栏也可能存在，所以必须无条件清） |
 | 检测为空 | 清底栏 + 清标记（顺手清掉上一会话的残留） |
 
-**去重基准是 `buildContextEntries()` 而不是 `getEntries()`**：被压缩挤掉的条目应该允许补写，否则用户在一次压缩之后就再也看不到提示；底栏每次重新判断（它是「现在仍有效」的实时信号，记录条目是历史留痕）。
+**去重基准是 `buildContextEntries()` 而不是 `getEntries()`**：被压缩挤掉的条目应该允许补写，否则用户在一次压缩之后就再也看不到提示。
+
+**底栏寿命（一次性提醒，用户回合即失效）**：底栏是启动时的提醒，不是常驻徽标。用户开启一轮对话就说明不打算恢复这个团队会话（或已经看过提示），因此 `before_agent_start` 在呈现过之后的第一回合把它摘掉——否则「确实不恢复」的用户除了执行 `/team stop`（会话都没在跑，用户不会想到）或退出 pi 之外没有别的清除通道，提示会永久挂在底栏。实现用模块级「已呈现」标记：呈现点只有 `session_start` 的 `setFooter`，清除统一经 `clearInterruptedHintFooter`；只有确实呈现过才发一次 `setStatus(key, undefined)`（每次调用都触发一次底栏重绘，没有提示的普通回合不该白付一次）。历史里的记录条目保留——那是记录，不是催促（也确实删不掉）。
+
+**记录条目与底栏的分工**：底栏是「现在还能恢复」的实时信号，随当前判定呈现/清除，且寿命到用户开始新对话为止；记录条目是历史留痕，只做同签名去重、被压缩挤掉后允许补写。
 
 **不设进程级一次性开关**：同一进程内先 `/resume` 到会话 X（提示）、再 `/resume` 到会话 Y（也中断了），一次性开关会让 Y 静默。
 
@@ -3353,7 +3357,7 @@ TOP_NOTCH_TEAM_IDLE_RELEASE_DEBUG=1 pi -e ./index.ts   # stderr 每次决策一�
 | 清单（阶段 1） | 写入 / `/team stop` 后保留 / 跨会话覆盖 / `resetManifestRuntimeContext` 不清 / 无 id 时缺省且不回退 / 旧清单读取；接线级：`session_start` → 清单带 id、shutdown 后再开会话仍带 |
 | 指针（阶段 2） | 真实 `SessionManager.appendCustomEntry` 往返（`type:"custom"` + `data`）/ 抛错 fail-open / 空 id no-op / 两形状 / 最新在前去重 / 上限 5 / `v!==1` 丢弃 / `role:"custom"` 与纯文本不误认；四写点各「恰好一条且 sessionId 与会话目录一致」 |
 | 判定与文案（阶段 3） | 判定表 5 行 / 指针解析 5 形态（含 32 目录上界、跳过不占配额、命中即停）/ 存活探测 / 文案（命令、未命名团队、3 条上限 + 另有 N 个、存活告警、禁词）/ 签名顺序无关 / NaN 时间 |
-| 接线（阶段 3） | startup/resume 提示；`new`/`fork`/`reload`/`-p`/已开会/`stopped`/所有权不匹配 → 零提示；无指针时 `readManifestFile`+`listSessionManifests` **0 次调用**；同签名只写一条 / 压缩挤掉后补写；`appendEntry`/`buildContextEntries` 抛错不影响启动；四处清底栏；性能护栏（不调全量列表、中位数 < 20 ms） |
+| 接线（阶段 3） | startup/resume 提示；`new`/`fork`/`reload`/`-p`/已开会/`stopped`/所有权不匹配 → 零提示；无指针时 `readManifestFile`+`listSessionManifests` **0 次调用**；同签名只写一条 / 压缩挤掉后补写；`appendEntry`/`buildContextEntries` 抛错不影响启动；五处清底栏（团队会话开始 / 结束 / shutdown / 无候选时的残留清理 / 首回合消费）；首回合只清一次、后续回合零额外 `setStatus`；性能护栏（不调全量列表、中位数 < 20 ms） |
 | 模型通知（阶段 4） | 首回合注入一次 / 次回合不新增；先 `/team resume` 不注入且清标记；两标记并存只注入退场横幅；无痕迹不注入；痕迹集合未扩项；请求级（真实 AgentSession）注入前 **0 次模型请求** |
 | 请求级（阶段 3） | 恢复带指针 + active 清单的会话：**0 次模型请求**、条目落盘、不进下一次出站 `messages` |
 
@@ -3364,7 +3368,7 @@ TOP_NOTCH_TEAM_IDLE_RELEASE_DEBUG=1 pi -e ./index.ts   # stderr 每次决策一�
 1. 行为变化：再次打开「没执行 `/team stop` 就中断」的 pi 会话时，底部状态栏会出现 `⚠️ 团队会话未恢复 — /team resume --all`，会话记录里追加一条带精确命令的提示块；TL 下一回合会被告知「团队会话没有恢复、团队工具当前不可用」。
 2. **升级后请重启 `pi` 进程**——扩展是 TypeScript 源码，`/reload` 能否重新加载改动的 TS 未经本版本验证。
 
-**真机验收（发布前逐项过）**：① `pi --session <中断会话>`（reason `startup`）→ 底栏 + 记录条目可见、命令可直接执行；② 进程内 `/resume` → 同上，条目在历史末尾；③ `/new`、`/fork`、`/reload`、`-p` → 零底栏、零条目、零异常；④ `stopped`、清单缺失、所有权不匹配 → 不提示；⑤ 跨会话迁移：A 中断 → B `/team resume` → 打开 A 不提示；⑥ 无指针旧会话 → 零提示且不读盘；⑦ 同组会话重复启动只有一条记录（压缩掉后会补一条）；⑧ 有存活成员时多一行警告，成员全部休眠时不加该行、也不声称「已停止」；⑨ `-p` 模式下不出现任何提示文本；⑩ TL 第一回合的回复改为「团队会话没有恢复」而不是继续扮演 Team Lead。
+**真机验收（发布前逐项过）**：① `pi --session <中断会话>`（reason `startup`）→ 底栏 + 记录条目可见、命令可直接执行；② 进程内 `/resume` → 同上，条目在历史末尾；③ `/new`、`/fork`、`/reload`、`-p` → 零底栏、零条目、零异常；④ `stopped`、清单缺失、所有权不匹配 → 不提示；⑤ 跨会话迁移：A 中断 → B `/team resume` → 打开 A 不提示；⑥ 无指针旧会话 → 零提示且不读盘；⑦ 同组会话重复启动只有一条记录（压缩掉后会补一条）；⑧ 有存活成员时多一行警告，成员全部休眠时不加该行、也不声称「已停止」；⑨ `-p` 模式下不出现任何提示文本；⑩ TL 第一回合的回复改为「团队会话没有恢复」而不是继续扮演 Team Lead；⑪ 提示出现后随便发一条消息 → 底栏提示消失、记录条目仍在，之后各回合不再出现该底栏提示。
 
 ## 40. 等待门控：事件驱动「全员停下」（决策 #57，阶段 1–4）
 
