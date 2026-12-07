@@ -633,18 +633,49 @@ describe("session entry notice — request-level (real AgentSession)", () => {
       expect(messageText(requests[3].messages.at(-1))).toContain("当前任务：Team Lead");
       expect(messageText(requests[requests.length - 2].messages.at(-1))).toContain("当前是普通模式");
 
-      // 每个状态变化各存一份完整快照消息（hash 去重：同一状态不重复追加）。
-      // 最后一份对应改名后的团队（名册与团队名都是状态的一部分）。
+      // 每个状态变化各存一份完整快照消息。这里只锁与快照**大小**无关的事实：
+      //   · 改名后的团队状态有自己的一份，且只一份（名册与团队名都是状态的一部分）；
+      //   · 相邻两份 hash 互不相同（同一状态不会被连续追加两次）；
+      //   · 退出后模型拿得到**完整**普通状态（含参数定义），且它在改名状态之后。
+      // 不锁「退出后不再追加快照」：那取决于普通模式快照是否放得进工具结果的
+      // 字节预算（RESULT_INLINE_BYTE_BUDGET，决策 #55）。放得下时 hash 随
+      // stop_team_session 的工具结果回来，退场横幅单独作为消息；放不下时（团队
+      // 模式一直如此，普通模式描述变长后也会如此）完整快照改由下一回合的消息送达。
+      // 两条路都只追加消息，前缀不变——2026-12-08 加长 start_team_session 描述
+      // 时才发现旧断言锁的是尺寸而非契约（旧断言：最后一份快照必然是改名后的）。
       const snapshotEntries = harness.sessionManager
         .buildContextEntries()
         .filter((entry: any) => entry.type === "custom_message" && entry.customType === "team-mode-snapshot");
       expect(snapshotEntries.length).toBeGreaterThanOrEqual(2);
-      expect(String((snapshotEntries.at(-1) as any)?.content)).toContain("当前团队：renamed-team");
-      // 同一状态只存一份：各快照的 hash 必须互不相同（复核 P8：旧断言被放宽后
-      // 丢了这条守卫）。
+      const snapshotTexts = snapshotEntries.map((entry: any) => String(entry.content));
+      expect(snapshotTexts.filter((text: string) => text.includes("当前团队：renamed-team")).length).toBe(1);
+      // 相邻不重复：同一状态连续两轮不会各存一份（复核 P8 的守卫，按相邻而非全局
+      // 比较——A→B→A 时必须再声明一次 A，否则历史里最新的状态是 B）。
       const hashes = snapshotEntries.map((entry: any) => entry.details?.experimentalTeamModeHash);
-      expect(new Set(hashes).size).toBe(hashes.length);
-      // 退出后回到开局那份普通模式状态（哈希一致，不重复追加），只发退场横幅。
+      for (let i = 1; i < hashes.length; i++) {
+        expect(hashes[i]).not.toBe(hashes[i - 1]);
+      }
+      // 退出后的权威状态是普通模式：它在最后一个请求里必须出现在改名状态之后。
+      const finalTexts = requests[requests.length - 1].messages.map((m: any) => messageText(m));
+      const lastRenamed = finalTexts.map((t: string) => t.includes("当前团队：renamed-team")).lastIndexOf(true);
+      // 只“看到普通模式”还不够：紧凑状态行也含这句话。模型真正需要的是**完整**状态
+      // （完整快照独有「参数定义：」，紧凑行只有参数名）——否则它只知道模式变了，
+      // 却不知道普通模式下还能调什么、参数怎么填。
+      const lastNormalFull = finalTexts
+        .map((t: string) => t.includes("当前是普通模式") && t.includes("参数定义："))
+        .lastIndexOf(true);
+      expect(lastNormalFull).toBeGreaterThan(lastRenamed);
+      // 完整状态走哪条通道是尺寸相关的：放得下随 stop_team_session 的工具结果回来
+      // （details.experimentalTeamModeHash），放不下必须由下一回合的快照消息送达。
+      // 后者若不成立，退场后模型只剩紧凑操作表 —— 那就是下面这条断言要抓的回归
+      // （复核 P3：只断言“普通模式出现”时，即使把退场快照消息整段丢掉也仍然全绿）。
+      const stopDetails = (stopped as any)?.details as Record<string, unknown> | undefined;
+      const carriedByToolResult = typeof stopDetails?.experimentalTeamModeHash === "string";
+      if (!carriedByToolResult) {
+        expect(snapshotTexts.at(-1)).toContain("当前是普通模式");
+        expect(snapshotTexts.at(-1)).toContain("参数定义：");
+      }
+      // 退场横幅必须真的送到模型（而不是只写进会话记录）。
       expect(messageText(requests[requests.length - 1].messages.at(-1))).toContain("团队会话已结束");
     });
   });

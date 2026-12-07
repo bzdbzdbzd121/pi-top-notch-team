@@ -15,6 +15,7 @@ import { endSession, getSessionState, startSession } from "../session/state";
 import { getGoalState, resetGoal } from "./goal-tools";
 import { TEAM_SESSION_LINK_CUSTOM_TYPE } from "../session/team-link";
 import { DEFAULT_SETTINGS, type TeamSettings } from "../settings/settings";
+import { MEMBER_REPLY_MAX_CHARS } from "../prompts/member-collab-rules";
 import type { TeamContext } from "../session/context";
 
 function createTeamContext(): TeamContext {
@@ -502,5 +503,51 @@ describe("start_team_session execute 门控 (L2 正确性硬闸门, 阶段②)",
 
     const result = await tool.execute("id", {}, undefined, undefined, createMockContext());
     expect(result.content[0].text).toContain("无活跃团队会话");
+  });
+});
+
+/**
+ * 描述契约（独立复核可发现性，2026-12-08）。
+ *
+ * 现场：second-opinion 技能要求「创建一个独立子会话」，而本工具的描述把
+ * 「小任务」一概劝退（"Do NOT use for small, single-step tasks"）。模型据此认为
+ * 一次复核不配开团队，转而用 pi -p 子进程。描述需要同时表达两件事：
+ * ① 单成员团队在「要独立上下文」时合法；② 长报告走文件 + 短摘要（成员回复有
+ * 600 字符上限）。否则模型要么不开团队，要么开了拿不到报告。
+ */
+describe("start_team_session 描述契约：独立复核既不被劝退，也不被误用", () => {
+  const register = () => {
+    const pi = createMockExtensionAPI();
+    const teamCtx = createTeamContext();
+    registerStartTeamSessionTool({ pi, teamCtx });
+    return getRegisteredTool(pi, START_TEAM_SESSION_TOOL_NAME);
+  };
+
+  it("描述给出单成员团队的合法场景（独立复核/second opinion）", () => {
+    const tool = register();
+    expect(tool.description).toContain("one-member team");
+    expect(tool.description).toContain("独立复核");
+    expect(tool.description).toContain("independent context");
+  });
+
+  it("劝退范围收窄：只排除「自己能做且不需要独立一方」的小任务", () => {
+    const tool = register();
+    expect(tool.description).toContain("need no independent party");
+    // 旧的无条件否定措辞不得回归：它会把任何单步任务（含复核）一律劝退。
+    expect(tool.description).not.toContain("Do NOT use for small, single-step tasks you can complete directly —");
+  });
+
+  it("长报告路径写清：成员写文件 + 回复给路径与摘要（上限单一事实来源）", () => {
+    const tool = register();
+    // 上限必须从 member-collab-rules 插值，而不是写死一个数字（改了常量会漏改描述）。
+    expect(tool.description).toContain(`capped at ${MEMBER_REPLY_MAX_CHARS} characters`);
+    expect(tool.promptGuidelines.join("\n")).toContain("write the full report to a file");
+    expect(tool.promptGuidelines.join("\n")).toContain(`≤${MEMBER_REPLY_MAX_CHARS}-character summary`);
+  });
+
+  it("首条 guideline 承认「独立审查者」也是开团队的正当理由", () => {
+    const tool = register();
+    expect(tool.promptGuidelines[0]).toContain("independent reviewer that is not you");
+    expect(tool.promptGuidelines[0]).toContain("multi-deliverable");
   });
 });

@@ -2285,7 +2285,7 @@ export function loadEffectiveSettings(rootDir: string): TeamSettings {
 
 ### 29.3 L1 可见性门控（阶段③，禁用语义完备性层）
 
-- **F2 证据（D1 裁决依据）**：pi 0.83.0 dist 实读——`_rebuildSystemPrompt` 仅按 activeTools 收集 promptSnippet/promptGuidelines。execute-only（无 L1）下禁用态系统提示每回合仍注入「Delegate complex multi-part tasks…」邀请函与 5 条委派 guidelines——系统提示教 LLM 委派而调用被拒，是禁用语义的完备性缺陷。L1 使 disabled 时工具与 prompt 表面**同步消失，无残渣**。
+- **F2 证据（D1 裁决依据）**：pi 0.83.0 dist 实读——`_rebuildSystemPrompt` 仅按 activeTools 收集 promptSnippet/promptGuidelines。execute-only（无 L1）下禁用态系统提示每回合仍注入「Delegate complex multi-part tasks…」邀请函与 5 条委派 guidelines（2026-12-08 起 snippet 为「Delegate multi-part or independent-review tasks…」，guidelines 6 条）——系统提示教 LLM 委派而调用被拒，是禁用语义的完备性缺陷。L1 使 disabled 时工具与 prompt 表面**同步消失，无残渣**。
 - `SessionToolVisibilityDeps` 新增 `startTeamSessionVisible?: boolean`（D8 裁决：具体入参非泛型——无第二个 policy-gated 工具时泛型是负资产，YAGNI 一致性；缺省/undefined/true = 可见 fail-open）。index.ts 调用点传 `resolveAgentSessionAllowed(getEffectiveSettings())`（before_agent_start 每回合实时求值，字面 boolean）。
 - **D3 统一不变式**：可见性 ⇔ 开关值、与会话状态无关——
   - disabled ⇒ 两个分支（session-active / no-session）结束时该工具均不在 activeTools（发现即移除，与 SESSION_TOOL_NAMES leaked 处理同路；陈旧列表重注入 → 下回合边界再移除）；
@@ -2666,6 +2666,14 @@ Pi 侧只注册一个固定的 `team({action, args})`；原团队操作在扩展
 - 用户发起的模式变化在下一轮追加 `custom_message`；同一回合内，工具引发的状态变化随工具结果保存（`createTeamGateway` 的 execute 包装：状态哈希变了就把新快照拼到结果 `content` 末尾）。扩展按会话标识和状态内容计算摘要，只在压缩后保留的上下文中查重，不用完整历史。快照被压缩掉时，手动压缩完成即补存一条；自动压缩等当前回合结算再补存，不额外启动模型回合。结算前若 Pi 已重试，`context` 只给当前请求临时补足状态。恢复已压缩的对话时，首轮也按同一规则查漏补存。已有相同快照时不追加，不改写旧消息。
 
 **工具结果的字节预算（重要）**：完整快照动辄几十 KB（实测入口快照 51 679 B：团队提示词 37.7 KB + 操作表 14 KB），而宿主的上下文压缩会把超过阈值的**工具结果**整段换成指针（本机 context-mode `REPLACE_TRIGGER_BYTES = 4096`）——直接塞进去等于什么都看不到。因此 execute 包装先算字节数：`结果文本 + 完整快照 ≤ RESULT_INLINE_BYTE_BUDGET(3600)` → 拼完整快照并记 `experimentalTeamModeHash`；否则只拼**紧凑状态行**（当前模式 + `action(参数名)` 操作表 + 「完整状态与规则：下一回合的状态通知」）并记 `teamModeCompactHash`。两个键分工：`context` 处理器用 `latestTeamModeStateHash`（含紧凑）判断「本请求已知状态」以免临时补快照（那会直接丢前缀缓存）；`before_agent_start` 只用 `latestTeamModeHash`（仅完整快照），所以下一回合仍会把完整快照作为**消息**补上（消息不受工具结果预算限制）。
+
+**可发现性（2026-12-08 补）**：网关把 12 个团队工具收敛成一个入口后，模型要「创建一个独立子会话」时只看得到一个说 `Run a team operation` 的黑盒——`start_team_session` 的说明只活在**消息**里（状态快照），不在工具定义里。实测后果：调用 `second-opinion` 技能要求独立子会话时，一个会话花 8 次工具调用去 grep 源码才找到入口（`locate team.md` → `grep start_team_session`），另外几次直接改用 `pi -p` 子进程、根本不开团。修复放在**工具定义**这一格：`team` 的 `description`/`promptSnippet` 现在点名本网关承载 `start_team_session`（启动团队会话，成员由 `start_member` 逐一拉起——不能写成「一次调用即起进程」）。这段文本模式无关（授权差异仍只走追加的快照），因此不违反前缀不变式；`team-gateway.test.ts` 用「授权全开 vs 全关两种网关的 description/snippet/guidelines 逐字节相同」锁住这一点，**并要求夹具真的注册一个虚拟工具**——否则授权差异不产生不同操作表，等值断言是空断言（复核 P4 实测：把 action 名拼进描述的实现也能通过无夹具版本）。
+
+**归因限度（复核 P1）**：网关转默认（11-30 19:31）与成员回复 600 字符上限（12-02 01:04）落在同一个观测窗口；样本里开团率从 17/19 降到 1/3（n=3），但模型自己的拒绝理由写的是「团队太重」和「600 太短」，不是「找不到入口」。所以这里的因果表述只能是「可发现性是一个可复现的机制」，不能写成「下降的实测根因」；两条原因并存（见决策 #55 与 AGENTS.md #54）。
+
+**静态描述的代价（复核 P7）**：`team` 的描述模式无关，因此禁用自主开团或处于手动团队会话时它仍提到 `start_team_session`；L1 只移除虚拟工具的 prompt 面与 activeTools，不改 `team` 自身描述。模型可能照描述尝试一次并被 L2 拒绝（零副作用）。这是换取前缀不变式的既定取舍。
+
+同时暴露一个**尺寸耦合**：普通模式快照加长后越过 3600 B，`stop_team_session` 的工具结果不再内联完整快照，退场那一回合改由 `before_agent_start` 把「普通模式快照 + 退场横幅」作为**消息**送达。两条路都只追加消息、前缀逐字节不变，且消息不受宿主替换工具结果的影响，属预期降级（`latestTeamModeHash` 用「最新」而非「任意历史出现」是刻意的：A→B→A 时必须再声明一次 A，否则历史里最新的状态仍是 B）。原先的请求级断言「最后一份快照必然是改名后的团队」实际锁的是这个尺寸边界，已改为锁契约：改名状态恰好出现一次、相邻快照 hash 不同、最后请求里「当前是普通模式」出现在改名状态之后。
 - 固定入口不是授权。调用先校验当前模式、会话来源、全局/临时自主开团设置和原工具参数，再经过原有 TL 守卫（`tool_call` 把 `team` 解析回原工具名）并调用原实现；不执行模型提供的任意工具名。常规工具不经此入口。
 - **限制**：其他扩展在外部只看到 `team`，不能按原工具名单独筛选（`getAllTools` 只对本扩展的 Proxy 暴露虚拟工具）；工具定义、模型、压缩或其他扩展主动改写前缀均可能使缓存失效；模式状态块仍占用 token，尤其是多次进出团队时。
 - **测试形态**：整套测试经 `vitest.config.ts` 的 `setupFiles`（`src/test/setup-env.ts`）固定 `TOP_NOTCH_TEAM_TEAM_GATEWAY=0`，继续覆盖受支持的直连路径；网关路径由 `team-gateway-mode.test.ts`（开关解析）、`index.test.ts`「team gateway default」（接线：默认只注册 `team`）与 `index-session-entry.agent-session.test.ts`（请求级：跨模式与自主会话生命周期 0 断裂）覆盖。
