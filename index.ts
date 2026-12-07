@@ -681,18 +681,21 @@ export default function (pi: ExtensionAPI) {
   // setFooter）；消费点在 before_agent_start——用户开启一轮对话即说明不打算恢复。
   let interruptedHintFooterShown = false;
   /**
-   * 摘掉底栏「团队会话未恢复」提示（幂等）：UI 上无条件清一次，同时复位
-   * 「已呈现」标记，保证下一回合不会重复发清除。UI 缺失 / 抛错一律 fail-open
-   * （底栏只是提示，失败不得拖垮调用方）。
+   * 摘掉底栏「团队会话未恢复」提示（幂等）：UI 上清一次并复位「已呈现」标记。
+   * **清除方向取悲观**：`setStatus` 成功才复位标记（失败保留标记，下一回合重试）。
+   * 反过来写（先复位）会让用户报告的「提示不消失」在本进程内永久复发——
+   * 那时只剩团队会话开始/结束/退出三个兜底点。
+   * 注意呈现方向相反（取乐观，见 session_start 的 setFooter）：两个方向的不对称
+   * 是故意的，两边都指向同一个目标——宁可多清一次，不可放弃清。
    */
   const clearInterruptedHintFooter = (ui?: {
     setStatus?: (key: string, text?: string) => void;
   } | null) => {
-    interruptedHintFooterShown = false;
     try {
       (ui ?? sessionUiRef)?.setStatus?.(TEAM_RESUME_HINT_STATUS_KEY, undefined);
+      interruptedHintFooterShown = false;
     } catch {
-      /* fail-open */
+      /* fail-open：标记保留，下一回合重试 */
     }
   };
   const clearInterruptedNotice = () => {
@@ -1287,7 +1290,15 @@ export default function (pi: ExtensionAPI) {
         isAlive: isPidAlive,
         now: Date.now(),
         setFooter: (text) => {
-          interruptedHintFooterShown = text !== undefined;
+          // 呈现取乐观方向、清除取悲观方向（与 clearInterruptedHintFooter 对称相反）：
+          // pi 的 setStatus 是「先改 footer 状态、再 requestRender」，后者抛错时
+          // 提示其实已经呈现——“先置标记”才能保证它下一回合被清掉；反之清不掉。
+          if (text === undefined) {
+            ctx.ui.setStatus(TEAM_RESUME_HINT_STATUS_KEY, undefined);
+            interruptedHintFooterShown = false;
+            return;
+          }
+          interruptedHintFooterShown = true;
           ctx.ui.setStatus(TEAM_RESUME_HINT_STATUS_KEY, text);
         },
         appendEntry: (customType, data) => pi.appendEntry(customType, data),
@@ -1939,7 +1950,16 @@ ${TASK_DISPATCH_PROTOCOL_PROMPT}
     // 退出之外没有任何清除点。只在确实呈现过时清一次：每次 setStatus 都会触发
     // 一次底栏重绘，没有提示时不该每回合白付一次。
     // 历史里的记录条目保留：那是记录，不是催促（也确实删不掉）。
-    if (interruptedHintFooterShown) clearInterruptedHintFooter(_ctx.ui);
+    // 防御性 try：`_ctx.ui` 是 getter（stale ctx 上 runner.assertActive 会抛），
+    // 求值本身也可能抛。当前没有已知可达路径（本事件的 ctx 是每次新建的），
+    // 所以这里只是“不因意外把本行炸成回合中断”，不承诺保住后续的上下文 getter。
+    if (interruptedHintFooterShown) {
+      try {
+        clearInterruptedHintFooter(_ctx.ui);
+      } catch {
+        /* fail-open：标记保留，下一回合重试 */
+      }
+    }
 
     // ── One-shot "interrupted team session" notice (resume-hint stage 4) ──
     // Armed by session_start detection (src/session/interrupted-hint.ts). Without
