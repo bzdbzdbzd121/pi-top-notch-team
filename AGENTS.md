@@ -642,6 +642,14 @@ src/
     - **阶段 3 补丁**：`agent_end{willRetry:true}` 不排代回复（最后一段文本是错误响应，下一次成功回合重新判定）；空文本不产生代回复（不凭空造占位内容），由「未收到回复」如实呈现；未回复原因按「是否超时 + 成员状态」区分（超时优先「等待超时，成员仍在运行」；idle →「已结束但未通过 team_send_message 回复」；crashed/stopped/无状态 → 保留「可能已停止或崩溃」）。
     - **明确不做（D3）**：不加等待调试开关（方案原稿有此条，用户裁决不实现；环境变量表也不新增任何等待调试项）。
 
+58. **团队会话允许 TL 使用 codemode（决策 #58）** — 用户裁决：团队会话期间 TL 可以使用 `codemode`（pi 内置的 JS 脚本工具），**设计阶段与执行阶段都允许**。此前两个阶段的白名单都没有它，`tool_call` 守卫直接 block。完整语义、证据与边界见 DESIGN.md §41。
+    - **放行不构成绕过**：脚本里每次 `tools.<name>()` 都经 `ctx.executeTool()`，而嵌套调用会再走一遍同一批 `tool_call` 处理器（pi 1.7+ 均有该机制；1.8.0 实读 `_executeNestedToolCall` → `runToolCall(..., beforeToolCall: (context) => this._beforeToolCall(context, parentId))`；`nested-tool-calls.js` / `codemode/tool.js` 注释均明写 hooks「apply exactly as for direct calls」）。因此白名单对嵌套调用**逐次**生效：设计阶段脚本内 `tools.bash` / `tools.edit` 照样被拦，执行阶段 `tools.ctx_execute` / `mcp` 照样被拦，`.md` 扩展名检查与 `.shared-context.md` 重定向照旧；沙箱无 fs / 网络 / 定时器，脚本不能再开脚本。
+    - **拦截的两层语义（独立复核修正）**：扩展 API 层被 block **不 reject**，返回 `isError: true`；但 codemode 的 `toScriptValue()` 把它转成脚本内**抛错**（`execute.js`），未捕获即**中断整个脚本**（已执行调用不回滚）。所以脚本里的「被拦后继续」必须自己 `try/catch` / `Promise.allSettled`，设计阶段「第 4 次 read 被拦→再调一次即放行」在脚本内需重跑脚本或脚本内重试。
+    - **不豁免预派发预算**：`codemode` 不进 `MANAGEMENT_TOOLS`——脚本里读代码/跑命令就是「亲自分析」，与直接调用同等计数；嵌套调用本身也逐次计数（设计阶段 read 软提醒同理），一个脚本不会变成免检通道。派发（含脚本内调用 `team_send_and_wait`）后照常解锁。
+    - **提示词只改设计阶段**：设计阶段提示词的「你只能做的操作」清单逐条列举本阶段允许的工具，加 `✅ codemode` 一行：脚本定位是「过滤/汇总输出、减少往返」与「每次调用同过白名单、绕不过本阶段限制」，并写明**被拦的调用会抛错**（与运行时事实一致）；**不写「批量 read」**（独立复核修正：那正是 read 软限制要抑制的行为，且第 4 次嵌套 read 会抛错中断脚本）。执行阶段提示词不列举通用工具，因此不加，也不推广脚本化分析。
+    - **已知边界**：`models.classify` / `models.generateImages` 不经工具调用，白名单管不到（只把脚本内容发往已配置凭证的 provider，不读写项目文件）；codemode 需在 pi 侧启用（`defaultTools` / `--tools +codemode`），未启用时条目惰性；旧运行时（pi 0.83.0）没有 codemode，白名单条目惰性；`codemode.mode:"only"` 下团队工具只能脚本调用，脚本内派发同样解锁。
+    - **测试**：`src/index.test.ts` 两阶段 × 嵌套调用 × 预算/sticky 6 例；`src/session/tl-read-guard.test.ts` 豁免矩阵（codemode 不豁免）；`src/prompts/dynamic-mode.test.ts` 设计阶段清单、抛错说明与「无批量 read」负例。**覆盖结构**：删白名单两条后 3 红 3 绿——绿的三例锁「嵌套与直接同判」不变式；pi 层路由无仓库测试可覆盖（devDep 0.83.0），只能靠一次性探针与 dist 实读。
+
 
 ## Dependency Injection Pattern
 
@@ -888,6 +896,7 @@ get_member_log, wait_and_get_member_status, team_send_and_wait,
 set_goal, finish_goal, write_shared_context,
 start_team_session, stop_team_session,   ← ADR-0003（重入报错/放弃委派）
 ask_user_question, todo,                 ← 第三方编排辅助（决策 #44）：不写项目文件，白名单放行；提示词不列举
+codemode,                                ← 决策 #58：脚本内嵌套调用同样逐次过白名单（见 Key points）
 read (unrestricted),
 write (only .md files — checked per-call)   ← 仅约束 user 来源会话；agent 来源早退旁路（ADR-0003 修订，见决策 #22)
 ```
@@ -900,6 +909,7 @@ set_goal, finish_goal, add_dynamic_member, write_shared_context,
 start_team_session, stop_team_session,   ← ADR-0003
 ask_user_question, todo,                 ← 第三方编排辅助（决策 #44）：不写项目文件，白名单放行；提示词不列举
 read, bash, web_search, fetch_content, get_search_content,
+codemode,                                ← 决策 #58：嵌套调用同样逐次判定，不构成绕过
 write, edit (both only .md files — checked per-call)   ← 仅约束 user 来源会话；agent 来源早退旁路（ADR-0003 修订，见决策 #22）
 ctx_search, ctx_stats, ctx_doctor, ctx_insight,
 ctx_index, ctx_fetch_and_index,
@@ -912,6 +922,7 @@ true_sight_diff_impact, true_sight_verify_evidence
 
 Key points:
 - **No more blocklist gaps** — tools like `ctx_execute`, `ctx_execute_file`, `ctx_batch_execute`, `mcp`, `ctx_upgrade` are NOT on either whitelist, so they're automatically blocked. No need to manually track every tool that could write files.
+- **codemode 放行不构成绕过（决策 #58）** — `codemode` 在**两个阶段**白名单内（动态设计阶段同样放行），但脚本里的每次 `tools.<name>()` 都会再走一遍同一批 `tool_call` 处理器（pi 1.7+：`ctx.executeTool` → `_beforeToolCall(context, parentToolCallId)`），所以白名单对嵌套调用逐次生效：设计阶段脚本内 `tools.bash` / `tools.edit` 照样被拦，执行阶段 `tools.ctx_execute` / `mcp` 照样被拦，`.md` 检查与 `.shared-context.md` 重定向也照旧。注意脚本侧被拦是**抛错**（未捕获即中断脚本）。它**不豁免**预派发预算（嵌套调用同样计数）。详见 DESIGN.md §41。
 - **`write`/`edit` are on both whitelists** — but an additional per-call check restricts them to `.md` files only. **仅 user 来源会话**：agent 来源会话早退旁路白名单与扩展名检查（ADR-0003 修订，见决策 #22）。
 - **`.shared-context.md` 专属拦截** — `write`/`edit` 的目标若是 `.shared-context.md`，无论哪个阶段都会被 block 并重定向到 `write_shared_context` 工具（保证 start_member 门控标记准确）。
 - **TL 预派发守卫（执行阶段，可配置）** — `read`/`bash`/`web_search` 等虽在白名单中，但 `src/session/tl-read-guard.ts` 会对"turn 内未派发任务且**除 `.md` 读取外的**非管理工具调用超过阈值"的情况**持续拦截**（sticky block）：派发前每次此类调用都被 block（首次含用户可见通知），直到 `team_send_and_wait` 发生。防止 TL 亲自分析代码而不派发，且无法用 grep/rg 绕过。**阈值默认 3，可在 `/team setting →「TL 亲自分析限制」` 调成整数 ≥ 2 或整体关闭（决策 #48）；配置在回合边界注入，下一回合生效，关闭后不计数不拦截**。详见 DESIGN.md §10 / §35。**仅 `origin: "user"` 会话生效**——自主会话（ADR-0003 修订）移除此守卫、设计阶段 read 软限制**与代码写入守卫**（读与分析自由、可自由编辑任意文件，写纪律见系统提示词）。
@@ -931,7 +942,7 @@ The design phase guard is active from the moment `/team dynamic` is entered. It 
   → 激活 TL 工具 + 设计阶段严格守卫 + widget（显示"设计阶段"）
   → 注入设计阶段提示词
 
-═══ 设计阶段（TL 被阻断：仅允许管理工具 + read（软限制）+ .md 写入，其余工具被白名单拦截）═══
+═══ 设计阶段（TL 被阻断：仅允许管理工具 + read（软限制）+ .md 写入 + codemode（脚本内嵌套调用同样过白名单），其余工具被白名单拦截）═══
 
 TL 按编排方法论 Playbook（orchestration-playbook.md，注入设计阶段提示词）推进六阶段：
   A. 需求对齐 — grilling 式逐个问题深挖（目标/范围/验收标准/约束/非目标）
@@ -1012,4 +1023,4 @@ TL: 监控进展、协调异常、write_shared_context 更新共享上下文（�
 
 ## Design Document
 
-See [DESIGN.md](./DESIGN.md) for the full design specification (40 sections), including the Goal reminder lifecycle, the TL self-work limit（§35：可配置 + 可关闭、排障判别表、发布检查清单）, dynamic/agent team naming（§36：命名规则、设计期改名事务、恢复自愈）, the flowing border（§37：边框着色与心跳、成本预算、生命周期、关闭方式、待真机验收清单）, idle member release（§38：自动休眠与派发时唤醒的 11 条判定、释放/唤醒流程、四处休眠词面、设置与手工验收）, interrupted team session hints（§39：指针定位、所有权判定、双通道呈现、32 目录回退上界、发布口径）, wait gate（§40：运行生命周期、阈值压缩豁免、代回复取用点、探针兜底、延迟预算与升级检查项）and release verification checklists.
+See [DESIGN.md](./DESIGN.md) for the full design specification (41 sections), including the Goal reminder lifecycle, the TL self-work limit（§35：可配置 + 可关闭、排障判别表、发布检查清单）, dynamic/agent team naming（§36：命名规则、设计期改名事务、恢复自愈）, the flowing border（§37：边框着色与心跳、成本预算、生命周期、关闭方式、待真机验收清单）, idle member release（§38：自动休眠与派发时唤醒的 11 条判定、释放/唤醒流程、四处休眠词面、设置与手工验收）, interrupted team session hints（§39：指针定位、所有权判定、双通道呈现、32 目录回退上界、发布口径）, wait gate（§40：运行生命周期、阈值压缩豁免、代回复取用点、探针兜底、延迟预算与升级检查项）, codemode 放行（§41：嵌套调用白名单语义与证据、预算计数、提示词与版本边界）and release verification checklists.

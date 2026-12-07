@@ -941,18 +941,18 @@ Strict 模式的注入结构相同，但标题为「严格模式 ⚡ — 必须�
 > **白名单仅约束 `origin: "user"` 会话**（ADR-0003 修订）：`origin: "agent"`（start_team_session）在 `tool_call` 守卫中早退旁路白名单与扩展名检查（设计+执行两阶段同权，工具面与普通模式一致），唯一保留 `.shared-context.md` → `write_shared_context` 重定向（机制契约，所有 origin 生效）。user 来源会话（`/team start`、`/team dynamic`）行为不变。
 
 **设计阶段白名单（`DESIGN_PHASE_WHITELIST`）：**
-- 仅允许：`add_dynamic_member`、`start_member`、`stop_member`、`list_members`、`get_member_log`、`wait_and_get_member_status`、`team_send_and_wait`、`set_goal`、`finish_goal`、`write_shared_context`、`read`（不受限）、`write`（仅 `.md` 文件）、`ask_user_question`/`todo`（第三方编排辅助，决策 #44——白名单放行，不写项目文件；提示词不列举）
+- 仅允许：`add_dynamic_member`、`start_member`、`stop_member`、`list_members`、`get_member_log`、`wait_and_get_member_status`、`team_send_and_wait`、`set_goal`、`finish_goal`、`write_shared_context`、`read`（不受限）、`codemode`（决策 #58——脚本内嵌套调用同样逐次过白名单，见 §41）、`write`（仅 `.md` 文件）、`ask_user_question`/`todo`（第三方编排辅助，决策 #44——白名单放行，不写项目文件；提示词不列举）
 - 其他工具全部被阻断（包括 `bash`、`edit`、`web_search` 等），TL 只能讨论方案、有限度读取文件、写入共享上下文。
 - **设计阶段 read 软限制**（`src/session/tl-read-guard.ts` 的 `createDesignReadGuard`）：read 是允许的（了解项目以设计方案是合法设计工作），但非 `.md` 读取每 4 次会被**拦截一次并提醒**「是否真的需要 read」——若确实需要，再次调用 read 即可放行（单次提醒、不持续拦截，与执行阶段的 sticky 拦截不同：设计阶段没有可派发的 Member）。`.md` 读取不计数、不拦截；首次拦截带 `firstBlock` 标记触发用户可见通知与状态栏警示；`agent_start` 重置每轮计数。**节奏固定 4 次**（`DESIGN_READ_GUARD_THRESHOLD`，提示词插值同源），**只随总开关启用/停用**、不随执行阶段次数变化；关闭后直接放行且不计数（决策 #48，见 §35）。
 
 **执行阶段白名单（`EXECUTION_PHASE_WHITELIST`）：**
-- 团队管理工具 + 第三方编排辅助工具（`ask_user_question`、`todo`，决策 #44——仅白名单放行；提示词不列举）+ 只读分析工具（`read`、`bash`、`web_search`、`fetch_content`、`ctx_search`、`true_sight_*` 等）+ `write`/`edit`（仅 `.md` 文件）
-- `ctx_execute`、`ctx_execute_file`、`ctx_batch_execute`、`mcp` 等具有文件写入能力的工具不在白名单中，自动被阻断。
+- 团队管理工具 + 第三方编排辅助工具（`ask_user_question`、`todo`，决策 #44——仅白名单放行；提示词不列举）+ 只读分析工具（`read`、`bash`、`web_search`、`fetch_content`、`ctx_search`、`true_sight_*` 等）+ `codemode`（决策 #58——脚本内嵌套调用逐次判定，不构成绕过）+ `write`/`edit`（仅 `.md` 文件）
+- `ctx_execute`、`ctx_execute_file`、`ctx_batch_execute`、`mcp` 等具有文件写入能力的工具不在白名单中，自动被阻断——**在 codemode 脚本里调用它们同样被阻断**（嵌套调用走同一批 `tool_call` 处理器，见 §41）。
 - 设计阶段的阻断在首次 `start_member` 成功后自动解除（同时 `dynamicPhase` 切换至 `"execution"`）
 
 **TL 亲自分析的运行时软纠偏（`src/session/tl-read-guard.ts`）：**
 - 问题：执行阶段白名单放行了 `read`/`bash`（TL 监控协调所需），提示词中的"铁律"是纯软约束，TL 仍可能亲自埋头分析代码而不派发任务。
-- 机制：以 `agent_start` 为 turn 边界重置计数；每个 turn 内未发生 `team_send_and_wait` 派发时，TL 对**除 `.md` 读取外的非管理工具**（read、bash、web_search、ctx_execute 等——不只 `read`，否则可用 bash grep/rg/cat 绕过）的调用计数，超过阈值即进入**持续拦截模式**：派发前每次此类工具调用都会被 block，reason 中包含纠偏指引。**阈值默认 3，可在 `/team setting →「TL 亲自分析限制」` 调成整数 ≥ 2 或整体关闭**（决策 #48；配置在回合边界注入，**下一回合生效**；关闭后不计数、不拦截、不弹通知、不留状态栏）。**次数只作用于执行阶段**：设计阶段 read 提醒节奏固定 4 次，只随同一个总开关启停。
+- 机制：以 `agent_start` 为 turn 边界重置计数；每个 turn 内未发生 `team_send_and_wait` 派发时，TL 对**除 `.md` 读取外的非管理工具**（read、bash、web_search、ctx_execute 等——不只 `read`，否则可用 bash grep/rg/cat 绕过）的调用计数，超过阈值即进入**持续拦截模式**：派发前每次此类工具调用都会被 block，reason 中包含纠偏指引。**`codemode` 同样计数，脚本内的嵌套工具调用也逐次计数**（决策 #58——脚本不是免检通道；派发后照常解锁）。**阈值默认 3，可在 `/team setting →「TL 亲自分析限制」` 调成整数 ≥ 2 或整体关闭**（决策 #48；配置在回合边界注入，**下一回合生效**；关闭后不计数、不拦截、不弹通知、不留状态栏）。**次数只作用于执行阶段**：设计阶段 read 提醒节奏固定 4 次，只随同一个总开关启停。
 - 设计属性：
   - **持续拦截（sticky）**：阈值触发后不是 block 一次就放行——一次性的软提醒实测可被模型无视（看到一次错误后继续用下一个工具分析）。现在派发前除 `.md` 读取外的非管理工具调用持续被拦截，TL 唯一出路是 `team_send_and_wait` 派发任务或直接回复用户。首次拦截带 `firstBlock` 标记，供 UI 弹通知/状态栏警示；派发（`team_send_and_wait`）后立即解锁，后续工具调用全部放行。
   - **fail-open**：`.md` 读取不计数（文档工作是 TL 本职）；管理工具（start/stop/list_members、team_send_and_wait、write_shared_context、write/edit 等）与编排辅助工具（`ask_user_question`、`todo`，决策 #44——不消耗预算、sticky 期间仍可用）永不拦截（解锁通道永远畅通）；`write_shared_context` 必须在豁免清单内（决策 #47）：它是第一动作协议的第 1 步，且 `start_member` 在共享上下文写入前被硬拦截，若它也被计数，粘滞态下协议的三步会互相锁死；派发后不再拦截（派发后的 read 视为协调/审阅）；设计阶段不启用本守卫（无 Member 可派发），取而代之的是**设计阶段 read 软限制**（`createDesignReadGuard`，见上）：非 `.md` read 每 4 次拦截一次提醒，确需读取时再次调用即放行。**异常方向（决策 #48）**：回合边界解析设置失败时回默认「开启 + 3」而不保留上一次配置——上一次若是关闭，保留等于异常期间约束保持关闭，与 resolver 的「异常保持约束」相反。
@@ -3505,3 +3505,64 @@ pre-gate drain、门控、post-gate drain 共用**一份** `waitTimeoutMinutes`�
 - `index.test.ts`：跟踪器与探针生产接线（`agent_start → agent_settled`、真实 `get_state`、非 running 句柄）、空文本不凭空造回答。
 
 **覆盖说明（不得省略）**：既有 5 个测试文件里 30 处 `WAIT_IDLE_*` 用例走的是「未注入信号」的兜底路径——它们保持绿只证明**旧路径没退化**，不证明生产路径。生产路径由门控用例 + 两条接线用例覆盖。
+
+## 41. 团队会话允许 TL 使用 codemode（决策 #58）
+
+**需求**：团队会话期间 TL 无法调用 `codemode`（pi 内置的 JS 脚本工具）——两个阶段的白名单都没有它，`tool_call` 守卫直接 block。用户裁决：**设计阶段与执行阶段都允许**（动态团队的设计阶段同样放行）。
+
+### 41.1 为什么安全：嵌套调用走同一批 `tool_call` 处理器
+
+codemode 的每次 `tools.<name>()` 都不自己执行工具，而是调用 `ctx.executeTool()`（`dist/extensions/codemode/execute.js`）。pi 的 `ExtensionToolContext.executeTool()` 文档与实现都写明它经过「same validation, hooks, and permission checks as model-issued calls」：
+
+- `AgentSession._executeNestedToolCall()` 用 `runToolCall(..., beforeToolCall: (context) => this._beforeToolCall(context, parentId))` 执行嵌套调用，`_beforeToolCall` 就是 `tool_call` 事件的派发点（`dist/core/agent-session.js`）。
+- `dist/core/nested-tool-calls.js` 与 `dist/extensions/codemode/tool.js` 的注释同样明写：嵌套调用「emits `tool_execution_*` events with `parentToolCallId`」「`tool_call`/`tool_result` hooks … apply exactly as for direct calls」。
+- **拦截的两层语义（不要混写）**：
+  - 扩展 API 层：被 block 时 `executeTool` **不 reject**，返回 `isError: true` + 拦截文案（契约：unknown tools / validation errors / blocked calls 均以此形态返回）。
+  - 脚本层：codemode 的 `toScriptValue()` 把 `isError` 转成脚本内 **抛错**（`dist/extensions/codemode/execute.js`）——未捕获即中断整个脚本（已执行的调用不回滚）。需要「被拦后继续」时只能由脚本自己 `try/catch` 或 `Promise.allSettled`。
+
+因此白名单对嵌套调用**逐个**生效：
+
+| 脚本里的调用 | 设计阶段 | 执行阶段 |
+|---|---|---|
+| `tools.read`（含非 `.md`） | 放行（计入 read 软提醒节奏 4） | 放行（计入派发预算） |
+| `tools.bash` | ❌ 白名单拦截 | 放行 |
+| `tools.edit` | ❌ 拦截（`edit` 不在设计阶段白名单） | ❌ 拦截（仅 `.md`） |
+| `tools.write`（非 `.md`） | ❌ 拦截（设计阶段只允许写 `.md`） | ❌ 拦截（仅 `.md`） |
+| `tools.write`（`.shared-context.md`） | ❌ 重定向到 `write_shared_context` | 同左 |
+| `tools.ctx_execute` / `mcp` | ❌ 拦截 | ❌ 拦截 |
+| `tools.team({action,args})`（网关形态） | 同直接调用（解析 → 白名单 → 授权） | 同左 |
+
+沙箱本身没有 fs / 网络 / 定时器，脚本也不能再启动别的脚本（pi 的 `codemode` 文档明写）。所以放行 codemode **不新增能力**，只是把「本阶段已允许的工具」按脚本组合（过滤/汇总输出、`Promise.allSettled` 并发以减少往返）。
+
+范围：这条规则只影响 `origin: "user"` 会话（`/team start`、`/team dynamic`）——agent 自主会话（ADR-0003）一直早退旁路白名单，codemode 在那里本来就是放开的。
+
+**实测（一次性验证，不入仓库测试）**：在 1.8.0 的真实 `AgentSession` + 假 provider 里加载**真实 `codemode` 工具**，并注册一个与团队守卫同机制的 `tool_call` 处理器（拦 `bash`、放行 `read`）：顶层 `codemode` 事件 `parentToolCallId` 为空；嵌套 `bash` / `read` 事件带 `parentToolCallId`；脚本内 `tools.bash` 被拦后**在脚本里抛错**、命令确实未执行（标记文件不存在），`tools.read` 正常返回文件正文。同一管线另用 stub 工具复验过。仓库 devDependency 是 pi 0.83.0（无 codemode、无 `ctx.executeTool`），所以这条行为由运行时 pi（1.7+ 均有该机制；运行验证在 1.8.0）提供；仓库测试只能在处理器层锁定「内层调用与直接调用同等判定」。
+
+### 41.2 与 TL 亲自分析限制的关系
+
+- `codemode` **不**进 `MANAGEMENT_TOOLS`：脚本里读代码/跑命令就是「亲自分析」，与直接调用同等消耗每回合预算。
+- 嵌套调用本身也逐次计数（`tool_call` 处理器对每个嵌套调用都会执行），所以「一个脚本」不会变成一次性的免检通道；设计阶段的 read 软提醒同理（每 4 次非 `.md` read 拦一次）。**脚本内的软提醒有差异**：被拦的嵌套 read 在脚本里是抛错并中断脚本，「再次调用即放行」需要重跑脚本或在脚本内重试，不是同一脚本内的自动续跑（见 §41.1 两层语义）。
+- 派发（`team_send_and_wait`，包括在脚本内调用）后照常解锁——解锁通道不因 codemode 变窄。
+
+### 41.3 提示词
+
+- **设计阶段提示词**（`src/prompts/dynamic-mode.ts`）：「你只能做的操作」清单**逐条**列举本阶段允许的工具，漏掉一个仍在白名单里的工具会让提示词与运行时不符（决策 #48 的「提示词说的 = 运行时做的」）。因此加一行 `✅ codemode — 写 JS 脚本调用本阶段已允许的工具（过滤/汇总输出、减少往返；被拦的调用会抛错，未捕获即中断整个脚本）。脚本只用于编排与过滤，不是绕过本阶段限制或批量分析代码的通道：脚本里每次工具调用都走同一份白名单，tools.bash / tools.edit / tools.write（非 .md）照样被拦，脚本绕不过本阶段的限制。`
+  - **不把「批量 read」当卖点**（独立复核修正）：那正是 read 软限制要抑制的行为，而且脚本内第 4 次 read 会被拦并抛错中断脚本——写了也是错。脚本的定位是「过滤/汇总已允许工具的产出」与「减少往返」，不是扩大读取面。
+  - **休眠句保留**：「你的代码能力在此阶段处于休眠状态——你不能分析或修改项目代码」是阶段意图（分析留给执行阶段的 Member），不改写；新行用「不是批量分析代码的通道」与它对齐，而不是把休眠句改成「可以只读查证」。
+- **执行阶段提示词不加**：该段不列举通用工具（`read`/`bash`/`ctx_search` 同样不列举），发现性由 pi 的工具声明自身承担；也不在提示词里推广脚本化分析——那会与「铁律：不做 Member 能做的事」冲突。
+
+### 41.4 已知边界
+
+1. `models.classify` / `models.generateImages` 不经工具调用，白名单管不到（它们只把脚本提供的内容发往已配置凭证的 provider，不读写项目文件）。在意这类出网需另行设计，本决策未做。
+2. **codemode 需在 pi 侧启用**（`~/.pi/agent/settings.json` 的 `defaultTools` 加入 `codemode`，或启动时 `--tools +codemode`）；未启用时工具根本不在工具面上，白名单条目惰性无行为——放行不等于自动开启。
+3. **代价面**：codemode 自身的输出预算（pi 的 `max_output_tokens`，默认 10000）与本扩展的工具结果预算（决策 #55）无关——两者互不替代。另有**声明体积**：1.8.0 实测 codemode 的工具描述 1406 字符（`codemode.mode:"on"` 时还会把已声明工具的脚本调用说明并入描述，`codemode.inlineBudget` 默认 3000 token 估计）——团队会话本就长，本决策未为此做取舍。
+4. 网关形态（决策 #54）下脚本内调团队工具必须写 `tools.team({ action, args })`；网关的解析/授权在 `tool_call` 处理器里执行，与直接调用完全同一条路径（网关内部用 `def.execute()` 直接执行目标，不经 `ctx.executeTool`，不会二次计数）。
+5. **`codemode.mode: "only"`**：其他工具不再直接声明，团队工具只能经脚本调用（`tools.team(...)`）。白名单判定不变；且 `recordDispatch()` 在 `tool_call` 处理器里先于白名单判定执行，所以脚本内调 `team_send_and_wait` 同样能解锁派发前预算。
+6. 旧运行时（pi 0.83.0）没有 codemode，白名单条目惰性无行为；机制本身在 pi 1.7.0 已存在（`dist/extensions/codemode`、`executeTool`、`parentToolCallId` 均有，能力盘查），运行验证在 1.8.0 完成。
+
+### 41.5 测试
+
+- `src/index.test.ts`「codemode in the team whitelist (decision #58)」6 例：两阶段放行；执行阶段嵌套调用逐条判定（`read`/`bash`/`write(.md)` 放行，`ctx_execute`/非 `.md` 写入/`.shared-context.md` 拦截）；预算消耗与 sticky；设计阶段嵌套 `bash`/`edit`/非 `.md` 写入仍被拦；设计阶段嵌套 `read` 计入软提醒节奏。
+  - **覆盖结构（独立复核修正，不得高估）**：删掉两条 `"codemode",` 后实测 **3 红 3 绿**——红的是「执行阶段放行」「预算消耗」「设计阶段放行」，随白名单条目变化；绿的三例锁的是「处理器不因 `parentToolCallId` 区别对待」这一不变式（与条目无关）。**pi 层路由（嵌套调用是否真走 `tool_call`）没有任何仓库测试能覆盖**（devDep 0.83.0 无此管线），只能靠 §41.1 的一次性探针与 dist 实读。
+- `src/session/tl-read-guard.test.ts`：豁免矩阵新增用例锁定「codemode 不豁免、派发后解锁」。
+- `src/prompts/dynamic-mode.test.ts`：设计阶段「你只能做的操作」清单含 `✅ codemode`、嵌套白名单说明、抛错说明，并以负例锁定「不得写批量 read」。

@@ -1105,6 +1105,148 @@ describe("design-phase read limiter in tool_call handler", () => {
   });
 });
 
+// ── codemode in the team whitelist (decision #58) ─────────────────────
+//
+// codemode（pi 内置 JS 脚本工具）在团队会话两个阶段都放行。安全性来自 pi 的嵌套
+// 调用管线：脚本里的每次 tools.<name>() 都会再走一遍本 tool_call 处理器
+// （pi 1.8.0：ctx.executeTool → _beforeToolCall(context, parentToolCallId)，
+// dist/core/nested-tool-calls.js 与 dist/extensions/codemode/tool.js 的注释均明写
+// 「tool_call/tool_result hooks … apply exactly as for direct calls」），所以白名单
+// 对内层调用依然生效。本组把「内层调用与直接调用同等判定」写成可执行断言——
+// 处理器不读 parentToolCallId，因此带不带它结果必须完全一致。
+
+describe("codemode in the team whitelist (decision #58)", () => {
+  let pi: ExtensionAPI;
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    vi.resetModules();
+    delete process.env.TEAM_ROLE;
+    tmpDir = mkdtempSync(join(tmpdir(), "codemode-whitelist-"));
+    process.env.TOP_NOTCH_TEAM_ROOT = tmpDir;
+    pi = createMockPi();
+    const mod = await import("../index");
+    mod.default(pi);
+  });
+
+  afterEach(() => {
+    delete process.env.TOP_NOTCH_TEAM_ROOT;
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  function getHandler(name: string): Function {
+    const onCalls = (pi.on as ReturnType<typeof vi.fn>).mock.calls;
+    return onCalls.find((c: any) => c[0] === name)![1];
+  }
+
+  async function startPredefinedSession() {
+    const { startSession, endSession } = await import("./session/state");
+    endSession();
+    startSession({
+      name: "test-team",
+      description: "Test",
+      members: [{ name: "worker", systemPrompt: "do work" }],
+    });
+  }
+
+  async function enterDesignPhase() {
+    // 真实进入动态设计阶段（/team dynamic），不直接改写内部状态。
+    const { endSession } = await import("./session/state");
+    endSession();
+    const cmdDef = (pi.registerCommand as ReturnType<typeof vi.fn>).mock.calls[0][1];
+    await cmdDef.handler("dynamic", createMockContext());
+  }
+
+  it("execution phase: codemode itself is allowed", async () => {
+    await startPredefinedSession();
+    const toolCall = getHandler("tool_call");
+    expect(toolCall({ toolName: "codemode", input: { code: "return 1" } })).toBeUndefined();
+    expect(
+      toolCall({ toolName: "codemode", input: { code: "return 2" }, parentToolCallId: "call-7" })
+    ).toBeUndefined();
+  });
+
+  it("execution phase: nested calls get the same verdict as direct calls", async () => {
+    await startPredefinedSession();
+    const toolCall = getHandler("tool_call");
+    const nested = (toolName: string, input: unknown) =>
+      toolCall({ toolName, toolCallId: "call-1/1", parentToolCallId: "call-1", input });
+
+    // 白名单内：与直接调用一致放行
+    expect(nested("read", { path: "src/a.ts" })).toBeUndefined();
+    expect(nested("bash", { command: "ls" })).toBeUndefined();
+    expect(nested("write", { path: "notes.md", content: "# n" })).toBeUndefined();
+    // 白名单外：仍被拦（脚本不是绕过白名单的通道）
+    expect(nested("ctx_execute", { language: "shell", code: "ls" })).toEqual(
+      expect.objectContaining({ block: true })
+    );
+    // 逐调用检查同样生效：非 .md 写入 / 共享上下文重定向
+    expect(nested("write", { path: "src/a.ts", content: "x" })).toEqual(
+      expect.objectContaining({ block: true })
+    );
+    const shared = nested("edit", { path: ".shared-context.md", edits: [] });
+    expect(shared).toEqual(expect.objectContaining({ block: true }));
+    expect(shared.reason).toContain("write_shared_context");
+  });
+
+  it("execution phase: codemode consumes the self-work budget like any non-management call", async () => {
+    await startPredefinedSession();
+    const toolCall = getHandler("tool_call");
+    // threshold = 3（默认）：2 reads + 1 codemode = 3 → 放行
+    expect(toolCall({ toolName: "read", input: { path: "src/a.ts" } })).toBeUndefined();
+    expect(toolCall({ toolName: "read", input: { path: "src/b.ts" } })).toBeUndefined();
+    expect(toolCall({ toolName: "codemode", input: { code: "return 1" } })).toBeUndefined();
+    // 第 4 次非管理调用 → 首次拦截（sticky）；handler 只回 block+reason，firstBlock
+    // 只在内部驱动通知，不出现在返回值上（见 pre-dispatch guard 单元测试）。
+    const blocked = toolCall({ toolName: "codemode", input: { code: "return 2" } });
+    expect(blocked).toEqual(expect.objectContaining({ block: true }));
+    expect(blocked.reason).toContain("team_send_and_wait");
+    // sticky：codemode 也持续被拦，直到派发
+    expect(toolCall({ toolName: "codemode", input: { code: "return 3" } })).toEqual(
+      expect.objectContaining({ block: true })
+    );
+    toolCall({ toolName: "team_send_and_wait", input: { tasks: [{ to: "worker", content: "go" }] } });
+    expect(toolCall({ toolName: "codemode", input: { code: "return 4" } })).toBeUndefined();
+  });
+
+  it("design phase: codemode itself is allowed (decision: both phases)", async () => {
+    await enterDesignPhase();
+    const toolCall = getHandler("tool_call");
+    expect(toolCall({ toolName: "codemode", input: { code: "return 1" } })).toBeUndefined();
+  });
+
+  it("design phase: nested calls keep the design-phase restrictions", async () => {
+    await enterDesignPhase();
+    const toolCall = getHandler("tool_call");
+    const nested = (toolName: string, input: unknown) =>
+      toolCall({ toolName, toolCallId: "call-1/1", parentToolCallId: "call-1", input });
+
+    expect(nested("read", { path: "README.md" })).toBeUndefined();
+    const bash = nested("bash", { command: "ls" });
+    expect(bash).toEqual(expect.objectContaining({ block: true }));
+    expect(bash.reason).toContain("设计阶段");
+    // edit 不在设计阶段白名单内；write 在白名单内但受 .md 检查约束
+    expect(nested("edit", { path: "src/a.ts", edits: [] })).toEqual(
+      expect.objectContaining({ block: true })
+    );
+    const nonMd = nested("write", { path: "src/a.ts", content: "x" });
+    expect(nonMd).toEqual(expect.objectContaining({ block: true }));
+    expect(nonMd.reason).toContain("设计阶段");
+  });
+
+  it("design phase: nested reads count toward the read limiter like direct reads", async () => {
+    await enterDesignPhase();
+    const toolCall = getHandler("tool_call");
+    const nestedRead = (p: string) =>
+      toolCall({ toolName: "read", input: { path: p }, toolCallId: "call-1/1", parentToolCallId: "call-1" });
+    // 节奏固定 4 次：脚本不能把「批量 read」变成免提醒通道
+    expect(nestedRead("src/a.ts")).toBeUndefined();
+    expect(nestedRead("src/b.ts")).toBeUndefined();
+    expect(nestedRead("src/c.ts")).toBeUndefined();
+    expect(nestedRead("src/d.ts")).toEqual(expect.objectContaining({ block: true }));
+  });
+});
+
 // ── write_shared_context gate: whitelist + direct-write interception ────
 
 describe("write_shared_context in tool_call guard", () => {
