@@ -82,6 +82,6 @@
 - `src/index.test.ts`「team gateway default」— 默认只注册 `team`；`=0` 时只注册 `start_team_session`。
 - `src/index-session-entry.agent-session.test.ts` — 请求级：跨模式（含 `/team resume`）
   与自主会话全生命周期（进入 → 名册 → 改名 → 退出）tools/systemPrompt 逐字节不变、
-  messages 严格追加、快照单份。
+  messages 严格追加、改名状态快照恰好一份（相邻快照 hash 不同；退场回到既有普通状态时会再声明一次，属预期——去重按「最新」而非「任意历史出现」，否则 A→B→A 后模型会把 B 当现状）。
 - 整套测试经 `vitest.config.ts` 的 `setupFiles` 固定 `TOP_NOTCH_TEAM_TEAM_GATEWAY=0`，
   继续覆盖受支持的直连路径。

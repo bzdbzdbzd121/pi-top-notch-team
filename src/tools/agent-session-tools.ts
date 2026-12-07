@@ -8,6 +8,7 @@ import { setManifestRuntimeContext, syncActiveManifest } from "../session/manife
 import { START_TEAM_SESSION_TOOL_NAME, STOP_TEAM_SESSION_TOOL_NAME } from "./agent-session-tool-names";
 import type { TeamSettings } from "../settings/settings";
 import { resolveAgentSessionAllowed } from "../settings/resolve-agent-session";
+import { MEMBER_REPLY_MAX_CHARS } from "../prompts/member-collab-rules";
 
 /**
  * Agent-initiated team session tools (ADR-0003).
@@ -87,16 +88,25 @@ export function registerStartTeamSessionTool(deps: AgentSessionToolsDeps): void 
       "Parameters: task (mission statement describing what the team should accomplish, including verifiable acceptance criteria), " +
       "teamName (optional short name for the team, e.g. 订单并发重构; letters/digits/CJK, '-' and '_', at most 20 display columns). " +
       "Use this when a task is large, decomposable into parallel or staged subtasks, or benefits from multiple specialized roles " +
-      "(e.g. analysis + implementation + review). Do NOT use for small, single-step tasks you can complete directly — a team session spawns multiple agent processes and costs significantly more tokens.",
+      "(e.g. analysis + implementation + review). " +
+      "A one-member team is also legitimate when the point is an independent context rather than parallelism — e.g. 独立复核 / " +
+      "second opinion / adversarial review of your own conclusion, where the reviewer must not be the original author and must " +
+      "verify claims against evidence itself. " +
+      "Do NOT use it for small, single-step tasks that you can complete directly and that need no independent party — a team " +
+      "session spawns one or more member agent processes and costs significantly more tokens. " +
+      "When the deliverable is a long report, instruct the member to write it to a file and reply with the path plus a short " +
+      `summary: team members' replies to the Team Lead are capped at ${MEMBER_REPLY_MAX_CHARS} characters.`,
     promptGuidelines: [
-      "Call start_team_session only after judging that the task genuinely warrants a team (multi-deliverable, parallelizable, or staged pipeline work).",
+      "Call start_team_session only after judging that the task genuinely warrants a team (multi-deliverable, parallelizable, staged pipeline work, or an independent reviewer that is not you). A team of one member is a valid size when independence is the point.",
       "Write a clear, self-contained `task`: it becomes the session goal and the mission statement for team design. Include acceptance criteria.",
       "Pass `teamName` when you can summarize the mission in a short name — it becomes the session directory and the name shown in the status bar / `/team status` / `/team resume`. An invalid or already-taken name never blocks the session: the system falls back to an internal name and the result explains why.",
       "After the session starts you are in the design phase: read freely to ground your plan, then add_dynamic_member → write_shared_context → start_member.",
       "When the task is done: report the result to the user, call finish_goal, then stop_team_session (unless you anticipate immediate follow-up delegation — then say the team is still running).",
       "If a team session is already active, do NOT call start_team_session again — reuse the running session or stop it first.",
+      "For review-style deliverables, have the member write the full report to a file and reply with the path and a " +
+      `≤${MEMBER_REPLY_MAX_CHARS}-character summary (member replies to the Team Lead are length-capped); then read the file yourself and verify each finding before accepting it.`,
     ],
-    promptSnippet: "Delegate complex multi-part tasks to an autonomously designed agent team",
+    promptSnippet: "Delegate multi-part or independent-review tasks to an autonomously designed agent team",
     parameters: {
       type: "object",
       properties: {

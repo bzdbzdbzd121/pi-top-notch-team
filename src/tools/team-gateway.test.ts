@@ -160,3 +160,57 @@ describe("team gateway snapshot budget", () => {
     expect(latestTeamModeStateHash([toolResultEntry])).toBe(currentHash);
   });
 });
+
+/**
+ * 可发现性（2026-12-08）。
+ *
+ * 现场：网关把 12 个团队工具藏进一个固定入口后，模型要「创建独立子会话」时只看
+ * 得到一个说“Run a team operation”的黑盒，于是去 grep 源码找 start_team_session，
+ * 或干脆不用团队。修复靠**描述**：固定文本里点名这个入口承载「启动子 agent」的
+ * 能力，让能力回到模型扫工具列表时就能看到的地方。
+ *
+ * 关键约束（决策 #54）：这段文本模式无关——模式相关的操作表只能进追加的消息
+ * 快照（describeActions），否则进出团队会改写系统提示词、打断前缀缓存。
+ */
+describe("team gateway 工具表面的可发现性", () => {
+  /**
+   * 夹具必须**真的**产生授权差异，否则「描述恒定」会变成空断言：上一版此处没注册
+   * 任何虚拟工具，`definitions` 为空 → 授权全开与全关的 `describeActions()` 都是空串，
+   * 一个把**操作表**拼进 description（读 `definitions`）的实现也能通过（复核 P4；
+   * 已用两种注入反例验证：字面量随授权变 → 红，惰性 getter 读操作表 → 红）。
+   */
+  const gatewayTool = (allowed: (name: string) => boolean) => {
+    const pi = createMockPi();
+    const gateway = createTeamGateway(pi, new Set(["start_member"]), allowed, () => buildTeamModeSnapshot(null, "snapshot"));
+    gateway.api.registerTool({
+      name: "start_member",
+      label: "Start",
+      description: "MARKER_ACTION_TABLE",
+      parameters: { type: "object", properties: { name: { type: "string" } }, required: ["name"] },
+      execute: async () => ({ content: [{ type: "text", text: "ok" }], details: {} }),
+    } as any);
+    const tool = (pi.registerTool as any).mock.calls.find((c: any[]) => c[0].name === TEAM_GATEWAY)![0];
+    return { tool, gateway };
+  };
+
+  it("描述与 snippet 点名 start_team_session（启动子 agent 的网关入口）", () => {
+    const { tool } = gatewayTool(() => false);
+    expect(tool.description).toContain("start_team_session");
+    expect(tool.description).toContain("sub-agent");
+    expect(tool.promptSnippet).toContain("sub-agent team session");
+  });
+
+  it("描述与授权无关地恒定（模式差异只走快照，不改工具定义）", () => {
+    const disabled = gatewayTool(() => false);
+    const enabled = gatewayTool(() => true);
+    // 夹具自检：授权差异确实产生不同的操作表，下面三条等值断言才有意义。
+    expect(enabled.gateway.describeActions()).toContain("MARKER_ACTION_TABLE");
+    expect(disabled.gateway.describeActions()).toBe("");
+    expect(disabled.tool.description).toBe(enabled.tool.description);
+    expect(disabled.tool.promptSnippet).toBe(enabled.tool.promptSnippet);
+    expect(disabled.tool.promptGuidelines).toEqual(enabled.tool.promptGuidelines);
+    // 且操作表内容绝不能渗进工具定义（那会随模式切换改写系统提示词）。
+    expect(enabled.tool.description).not.toContain("MARKER_ACTION_TABLE");
+    expect(enabled.tool.promptSnippet).not.toContain("MARKER_ACTION_TABLE");
+  });
+});
