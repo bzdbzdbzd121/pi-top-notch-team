@@ -125,6 +125,7 @@ function designPhasePrompt(
 你只能做的操作：
   ✅ 与用户对话讨论需求
   ✅ read — 可以读取文件（**不限制 .md 文档**，如 README/ADR/需求文档）。${readFreqNote}优先读 .md 文档，代码分析留给执行阶段的 Member。
+  ✅ codemode — 写 JS 脚本调用**本阶段已允许的工具**（过滤/汇总输出、减少往返；被拦的调用会抛错，未捕获即中断整个脚本）。脚本只用于编排与过滤，不是绕过本阶段限制或批量分析代码的通道：脚本里每次工具调用都走同一份白名单，tools.bash / tools.edit / tools.write（非 .md）照样被拦，脚本绕不过本阶段的限制。
   ✅ set_team_name — 给团队起一个有辨识度的名字（**建议**，不是开工条件；成员启动后不能再改名，所以要在启动成员前完成）
   ✅ add_dynamic_member — 注册成员
   ✅ write_shared_context — 写入共享上下文（启动成员的必经步骤，未写入时 start_member 会被拦截）

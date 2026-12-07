@@ -922,6 +922,18 @@ export default function (pi: ExtensionAPI) {
     // read/write: read unrestricted, write restricted to .md files (checked separately)
     "read",
     "write",
+    // codemode（pi 内置的 JS 脚本工具，决策 #58）：脚本里每一次工具调用都会再走
+    // 一遍本 tool_call 处理器——pi 1.7+（1.8.0 实读）的 ctx.executeTool →
+    // _beforeToolCall(context, parentToolCallId)，与直接调用同一条管线
+    // （dist/core/nested-tool-calls.js 注释与 dist/extensions/codemode/tool.js 均明写
+    // 「tool_call/tool_result hooks … apply exactly as for direct calls」）。所以白名单
+    // 对嵌套调用依然生效：设计阶段脚本里 tools.bash / tools.edit 照样被拦，执行阶段
+    // tools.ctx_execute / mcp 照样被拦。
+    // 沙箱本身没有 fs、网络、定时器，脚本也不能再启动别的脚本，因此它不新增能力，
+    // 只是把「本阶段已允许的工具」按脚本组合（过滤/汇总输出、减少往返）。
+    // 注意：被拦的嵌套调用在脚本侧是抛错（codemode 的 toScriptValue 把 isError
+    // 转成 throw），未捕获即中断整个脚本——脚本内不能假定「拦了还能继续」。
+    "codemode",
     // Third-party orchestration aids (rpiv-ask-user-question / rpiv-todo):
     // structured user questionnaire + in-memory task list. Neither writes
     // project files, so both stay available in the design phase as well.
@@ -950,6 +962,10 @@ export default function (pi: ExtensionAPI) {
     "write", "edit",
     // Third-party orchestration aids (see design-phase note, decision #44).
     "ask_user_question", "todo",
+    // codemode（决策 #58）：嵌套调用的白名单语义见设计阶段白名单处的说明。
+    // 它不计入管理工具豁免——脚本里读代码/跑命令就是「亲自分析」，与直接调用
+    // 同等消耗 TL 亲自分析预算（嵌套调用同样逐次计数）。
+    "codemode",
     // Context-mode read-only / indexing
     "ctx_search", "ctx_stats", "ctx_doctor", "ctx_insight",
     "ctx_index", "ctx_fetch_and_index",

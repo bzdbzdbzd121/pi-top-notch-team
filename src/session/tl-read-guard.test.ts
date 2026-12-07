@@ -163,6 +163,19 @@ describe("createTlReadGuard", () => {
     expect(g.preDispatchCalls).toBe(1); // only bash counted
   });
 
+  it("codemode is NOT exempt: scripted analysis consumes the budget like a direct call", () => {
+    // 决策 #58：codemode 在团队会话白名单内，但它不新增豁免——用它读代码/跑命令就是
+    // 「亲自分析」，必须与直接调用同等计数（否则每个脚本都变成一次性的免检通道）。
+    const g = createTlReadGuard({ threshold: 1 });
+    expect(g.checkToolCall("codemode", undefined).block).toBe(false);
+    expect(g.preDispatchCalls).toBe(1);
+    // 下一次非管理调用（包括再一次 codemode）触发粘滞
+    expect(g.checkToolCall("codemode", undefined).block).toBe(true);
+    // 派发后照常解锁
+    g.recordDispatch();
+    expect(g.checkToolCall("codemode", undefined).block).toBe(false);
+  });
+
   it("write_shared_context is exempt: it is step 1 of the first-action protocol", () => {
     // Regression: the guard counted write_shared_context as a non-management
     // call, so a TL past the threshold could not write the shared context —

@@ -136,6 +136,23 @@ describe("buildDynamicModePrompt — design phase", () => {
     expect(ops).toContain("启动成员前完成");
   });
 
+  it("只能做的操作清单里包含 codemode，并写明脚本内嵌套调用同样过白名单（决策 #58）", () => {
+    const ops = prompt.slice(
+      prompt.indexOf("你只能做的操作"),
+      prompt.indexOf("### 设计流程")
+    );
+    expect(ops).toContain("✅ codemode");
+    // 提示词不得暗示脚本能绕开本阶段的限制（与运行时事实一致）
+    expect(ops).toContain("工具调用都走同一份白名单");
+    expect(ops).toContain("绕不过本阶段的限制");
+    // 独立复核修正（问题 A）：「批量 read」不得作为卖点——那正是 read 软限制要抑制的
+    // 行为，而且脚本内第 4 次 read 会被拦（问题 B：抛错中断整脚本）。
+    expect(ops).not.toContain("批量 read");
+    // 独立复核修正（问题 B）：脚本侧被拦是抛错（toScriptValue 把 isError 转成 throw），
+    // 未捕获即中断整脚本——提示词必须与运行时事实一致。
+    expect(ops).toContain("被拦的调用会抛错");
+  });
+
   it("命名不是硬门控（负例锁）：无「必须命名」「不命名会被拦」类措辞", () => {
     expect(prompt).not.toContain("必须命名");
     expect(prompt).not.toContain("不命名");
