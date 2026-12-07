@@ -267,8 +267,8 @@ src/
 ├── index-session-entry.agent-session.test.ts ← 会话切换请求级断言（决策 #47）：真实 pi AgentSession 夹具——通知在出站请求中位于用户消息之后、系统提示含团队块、持久化为 custom_message、/team start 零模型请求
 ├── index-guard-fallback.test.ts ← 决策 #48 回归：`vi.mock` 注入设置读取抛错 → agent_start 不抛（无 Extension failed）且回落「开启 + 默认次数」；再下一回合恢复文件配置（回落非粘性）
 ├── index-editor-wiring.test.ts ← 边框心跳接线（决策 #51，`TeamModeEditor` 整模块替身）：`/team start` 后的编辑器被 `setTeamMode(true)`；`/team stop` 先 `setTeamMode(false)` 再 `setEditorComponent(undefined)`（顺序断言）；`session_shutdown`（含 `/reload`）停表；普通 `session_start` 不动编辑器
-├── index-resume-hint.test.ts ← 中断团队会话提示的接线（决策 #56）：startup/resume 提示、new/fork/reload/-p/已开会/stopped/所有权不匹配零提示、无指针时 `readManifestFile`+`listSessionManifests` 均 0 次调用、同签名只写一条/压缩挤掉后补写、抛错不影响启动、四处清底栏、性能护栏
-├── index-resume-hint.agent-session.test.ts ← 请求级（真实 AgentSession）：恢复中断会话 0 次模型请求、提示条目不进出站 messages；阶段 4 首回合一 次注入、次回合不新增
+├── index-resume-hint.test.ts ← 中断团队会话提示的接线（决策 #56）：startup/resume 提示、new/fork/reload/-p/已开会/stopped/所有权不匹配零提示、无指针时 `readManifestFile`+`listSessionManifests` 均 0 次调用、同签名只写一条/压缩挤掉后补写、抛错不影响启动、五处清底栏（会话开始/结束/shutdown/无候选残留/首回合消费）、呈现抛错仍置位且清除抛错下回合重试、性能护栏
+├── index-resume-hint.agent-session.test.ts ← 请求级（真实 AgentSession）：恢复中断会话 0 次模型请求、提示条目不进出站 messages；阶段 4 首回合一 次注入、次回合不新增；真实 runner 下用户回合后底栏被摘除（含与一次性通知同回合共存）
 ├── index-interrupted-notice.test.ts ← 模型侧一次性提示接线（决策 #56）：注入一次/次回合不注入、先 /team resume 不注入且清标记、与退场横幅互斥（两标记并存只注退场横幅）、无痕迹不注入、三处清点、痕迹集合未扩项
 ├── static-scan-child-process.test.ts ← 阶段 5 静态守卫：child_process 白名单（sync/git-runner.ts + 三个成员进程模块），同步模块绕过统一 git 执行器 → 测试红；含 `src/sync/` 目录专项检查
 └── test/fixtures/    ← Test YAML files + mock-extension-api.ts
@@ -623,6 +623,7 @@ src/
     - **所有权字段（阶段 1）**：清单新增可选 `piSessionId`（`version` 保持 1）。两个实现纪律：①**不能**放进 `ManifestRuntimeContext`（`resetManifestRuntimeContext()` 整体重建该对象，`/team stop` → `/team start` 的第二个团队会话会丢身份），必须独立模块级变量；②写入用**当前值覆盖**，绝不回退旧值——否则「A 中断 → B `/team resume` → 再打开 A」会重新误报，而那条命令会 `SIGTERM` 掉 B 正在跑的成员。
     - **判定（阶段 3）**：`status !== "active"` → 不提示（用户主动结束过）；`piSessionId` 存在且 ≠ 当前 pi 会话 → 不提示（已被别的会话恢复走）；所有权缺失（旧清单）→ 提示（无法判断按可恢复处理）。触发点只挂 `session_start`，reason ∈ `{startup, resume}`——CLI 恢复（`pi --session`）的 reason 是 **`startup`**，只判 `resume` 会漏主场景；`new`/`fork`/`reload`/非 TUI（`-p`/json/rpc）一律零提示。**不设进程级一次性开关**（同一进程内先 `/resume` 到 X 再 `/resume` 到 Y 会漏），去重放在记录条目的签名上。
     - **呈现双通道**：底栏（键 `team-resume-hint`）只放最短且永远可执行的命令（`/team resume --all`，精确到会话号的命令只在条目里，避免窄终端截断后复制到坏命令）；记录条目是 `type:"custom"` + **加载期注册**的 `registerEntryRenderer`（在 `session_start` 里注册就晚了——启动历史回放已经画完），单条给 `/team resume <会话号> --all`，多条列 3 条 + 「另有 N 个更早的会话」（N=候选−3，只覆盖 5 条读取窗口）。文案纪律：说「没有执行 `/team stop` 就中断」，不说崩溃/意外终止；不承诺上下文完整恢复；不断言成员进程已停止；有存活成员 pid 时多加一句「另一个 pi 窗口」的警告。
+    - **底栏寿命 = 一次性提醒（用户回合即失效）**：底栏是启动时的提醒，不是常驻徽标——用户开启一轮对话（`before_agent_start`）就说明不打算恢复（或已看过），提示必须消失；否则不恢复的用户除了 `/team stop`（会话都没在跑，想不到）与退出 pi 之外没有清除通道（`/reload` 会连扩展 UI 状态一起重置，但属开发动作），会一直挂在底栏。实现：`session_start` 的 `setFooter` 置模块级「已呈现」标记，清除统一经 `clearInterruptedHintFooter`（复用给 `onSessionStart` / `onSessionEnd` / `session_shutdown` 三处无条件清点），只在确实呈现过时发一次 `setStatus(key, undefined)`（每次调用都触发底栏重绘，普通回合不该白付）。**清除顺序是先清 UI、后复位标记**：`setStatus` 抛错时标记保留，下一回合重试——失败方向必须是「多清一次」而不是「放弃清」；呈现方向相反（先置标记再写 UI：`setStatus` 先改状态再渲染，渲染抛错时提示已呈现，标记必须为 true 才会被下回合清掉）。历史记录条目保留——那是记录，不是催促。
     - **成本口径**：主路径 1 次直读；改名回退最多列 **32** 个团队目录且命中即停（最坏 1+32 次小 json，实测 <1 ms；本机 696 目录全扫约 9.5 ms/指针，与「启动不扫目录」矛盾）。读上限 `MAX_HINT_POINTERS_READ = 5`，展示上限 `MAX_LISTED_SESSIONS = 3`，两个数刻意不合并。
     - **模型侧一次性通知（阶段 4）**：`session_start` 的检测经 `onDetected` 旁路回调武装 `teamCtx.interruptedNoticePending`（同一份检测、零额外读盘）；`before_agent_start` 优先级链 **退场横幅 → 中断提示 → 恢复横幅 → 进场通知**：退场横幅或中断提示命中时会**清掉后续标记**（`interruptedNoticePending` / `resumedFrom` / `entryNoticeTurnsRemaining`）；进场通知不走标记清理，而是由 `decideEntryNotice` 的 `hasResumeBanner` 在本回合抑制（恢复横幅在场则不叠加）。中断提示注入三条件同时满足（标记仍在 ∧ 此刻真不活跃 ∧ 历史确有团队痕迹）。`display:false`，不进 `TEAM_TRACE_CUSTOM_TYPES`（否则给退场横幅多开一个触发源）。文案首行声明来源 + 「不要回复本条」，不写死任何错误字符串（网关与直连报错形态不同）。
     - **失败方向全 fail-open**：清单读不到/损坏、指针读不到、渲染失败、`appendEntry` 抛错、检测整体抛错（`session_start` 有外层 try/catch，抛错会打断 pi 的会话初始化链）都只等于「这次不提示」。
@@ -809,7 +810,7 @@ printf '' | timeout 10 ./node_modules/.bin/pi --mode json --no-tools -e ./index.
 | `/team dynamic` | Dynamic team mode — TL designs team on the fly based on user requirements |
 | `/team edit <name>` | Natural language team modification via TL dialogue; installs edit-mode widget (⟳ `onEditStart`/`onEditEnd` hooks) |
 | `/team start <name>` | Start team session with a pre-defined YAML team, activate TL tools |
-| `/team resume [标识\|--all]` | 恢复中断或已停止的团队会话：按 session.json 清单重建状态，成员以 `--continue` 带完整上下文重启。默认仅列当前目录（cwd）的会话，`--all` 显示全部（ADR-0004）。**中断后的启动提示**（决策 #56）：再次打开一个「没执行 `/team stop` 就中断」的 pi 会话时，底部状态栏显示 `⚠️ 团队会话未恢复 — /team resume --all`，会话记录里追加一条带精确命令（`/team resume <会话号> --all`）的提示块；已 `stopped`、已被别的 pi 会话恢复走、`/new`/`/fork`/`/reload` 与非 TUI 模式一律不提示。 |
+| `/team resume [标识\|--all]` | 恢复中断或已停止的团队会话：按 session.json 清单重建状态，成员以 `--continue` 带完整上下文重启。默认仅列当前目录（cwd）的会话，`--all` 显示全部（ADR-0004）。**中断后的启动提示**（决策 #56）：再次打开一个「没执行 `/team stop` 就中断」的 pi 会话时，底部状态栏显示 `⚠️ 团队会话未恢复 — /team resume --all`，会话记录里追加一条带精确命令（`/team resume <会话号> --all`）的提示块；已 `stopped`、已被别的 pi 会话恢复走、`/new`/`/fork`/`/reload` 与非 TUI 模式一律不提示。底栏提示是**一次性提醒**：用户开启下一轮对话即消失（历史记录条目保留）。 |
 | `/team stop` | Stop all members, deactivate TL tools（会话目录保留并标记 stopped，可用 /team resume 恢复；`/team delete` 以 YAML 团队定义为入口，不清理动态会话目录） |
 | `/team list` | List all team definitions |
 | `/team show <name>` | Display team definition details |

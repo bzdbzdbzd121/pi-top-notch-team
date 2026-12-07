@@ -266,7 +266,7 @@ export function formatHintEntryText(
   }
 
   lines.push(
-    `- 本条是 ${formatTimestamp(detectedAt)} 检测到的记录。当前是否仍未恢复，以底部状态栏为准；`,
+    `- 本条是 ${formatTimestamp(detectedAt)} 检测到的记录，不会随之后的恢复而更新；`,
     "  不需要时忽略即可，它不会自动恢复任何东西。"
   );
 

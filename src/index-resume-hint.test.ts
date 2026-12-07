@@ -418,4 +418,93 @@ describe("中断团队会话提示 — 启动接线（阶段 3）", () => {
     shutdown();
     expect(statusCalls(shutdownCtx).at(-1)).toEqual([TEAM_RESUME_HINT_STATUS_KEY, undefined]);
   });
+
+  // 用户现场：团队会话中断后重开 pi，底栏提示会一直挂着——用户既不恢复、也没有
+  // 任何事件去清它。提示是启动时的一次性提醒，不是常驻徽标：用户开启一轮对话
+  // 就说明不打算恢复（或已经看过），此时必须消失。
+  it("first user turn drops the footer hint (once, and the history entry stays)", async () => {
+    writeManifest({ piSessionId: PI_SESSION });
+    const sessionStart = getHandler("session_start");
+    const ctx = ctxFor({ entries: [linkEntry()] });
+    await sessionStart({ type: "session_start", reason: "startup" }, ctx);
+    expect(statusCalls(ctx)).toHaveLength(1); // 启动时呈现
+
+    // 用户发起一轮对话 → 底栏提示消失
+    const beforeAgentStart = getHandler("before_agent_start");
+    await beforeAgentStart({ systemPrompt: "BASE" }, ctx);
+    expect(statusCalls(ctx).at(-1)).toEqual([TEAM_RESUME_HINT_STATUS_KEY, undefined]);
+
+    // 只在「呈现过」时清一次：后续回合不再重复发 setStatus（每次都会重绘底栏）
+    const callsAfterFirstTurn = statusCalls(ctx).length;
+    await beforeAgentStart({ systemPrompt: "BASE" }, ctx);
+    expect(statusCalls(ctx)).toHaveLength(callsAfterFirstTurn);
+
+    // 历史里的记录条目是记录而不是催促，保留
+    const hintEntries = (pi.appendEntry as ReturnType<typeof vi.fn>).mock.calls.filter(
+      ([type]: any[]) => type === TEAM_RESUME_HINT_CUSTOM_TYPE
+    );
+    expect(hintEntries).toHaveLength(1);
+  });
+
+  it("a throwing footer render still flags the hint so the next turn clears it", async () => {
+    writeManifest({ piSessionId: PI_SESSION });
+    const sessionStart = getHandler("session_start");
+    const ctx = ctxFor({ entries: [linkEntry()] });
+
+    // 呈现时渲染抛错（pi 的 setStatus 先改 footer 状态、再 requestRender）：
+    // 提示实际上已经呈现，标记必须为 true，下一回合才能清掉。
+    let threw = false;
+    (ctx.ui.setStatus as ReturnType<typeof vi.fn>).mockImplementation(
+      (key: string, text?: string) => {
+        if (key === TEAM_RESUME_HINT_STATUS_KEY && text !== undefined && !threw) {
+          threw = true;
+          throw new Error("render failed");
+        }
+      }
+    );
+    await sessionStart({ type: "session_start", reason: "startup" }, ctx);
+
+    const beforeAgentStart = getHandler("before_agent_start");
+    await beforeAgentStart({ systemPrompt: "BASE" }, ctx);
+    expect(statusCalls(ctx).at(-1)).toEqual([TEAM_RESUME_HINT_STATUS_KEY, undefined]);
+  });
+
+  it("a throwing footer clear keeps the hint flagged and retries next turn", async () => {
+    writeManifest({ piSessionId: PI_SESSION });
+    const sessionStart = getHandler("session_start");
+    const ctx = ctxFor({ entries: [linkEntry()] });
+    await sessionStart({ type: "session_start", reason: "startup" }, ctx);
+    expect(statusCalls(ctx)).toHaveLength(1);
+
+    // UI 瞬时故障：第一次清除抛错 → 标记不得复位，下一回合必须重试。
+    // 反向实现（先复位标记再清 UI）会让提示在本进程内永久留在底栏。
+    let threw = false;
+    (ctx.ui.setStatus as ReturnType<typeof vi.fn>).mockImplementation((key: string) => {
+      if (key === TEAM_RESUME_HINT_STATUS_KEY && !threw) {
+        threw = true;
+        throw new Error("ui gone");
+      }
+    });
+    const beforeAgentStart = getHandler("before_agent_start");
+    await beforeAgentStart({ systemPrompt: "BASE" }, ctx);
+    await beforeAgentStart({ systemPrompt: "BASE" }, ctx);
+
+    // 呈现 1 次 + 失败清除 1 次（调用仍被 mock 记录）+ 重试成功 1 次
+    expect(statusCalls(ctx)).toEqual([
+      [TEAM_RESUME_HINT_STATUS_KEY, "⚠️ 团队会话未恢复 — /team resume --all"],
+      [TEAM_RESUME_HINT_STATUS_KEY, undefined],
+      [TEAM_RESUME_HINT_STATUS_KEY, undefined],
+    ]);
+  });
+
+  it("a turn without the hint emits no footer clear (zero extra UI work)", async () => {
+    // 无指针 → session_start 只做残留清理（不再呈现），随后回合不应再发清除
+    const sessionStart = getHandler("session_start");
+    const ctx = ctxFor({ entries: [] });
+    await sessionStart({ type: "session_start", reason: "startup" }, ctx);
+    expect(statusCalls(ctx)).toEqual([[TEAM_RESUME_HINT_STATUS_KEY, undefined]]);
+    const beforeAgentStart = getHandler("before_agent_start");
+    await beforeAgentStart({ systemPrompt: "BASE" }, ctx);
+    expect(statusCalls(ctx)).toHaveLength(1);
+  });
 });

@@ -277,6 +277,18 @@ describe("中断团队会话提示 — 请求级（真实 AgentSession）", () =
     expect(outbound).not.toContain(`/team resume ${TEAM_SESSION_ID} --all`);
     expect(outbound).not.toContain(TEAM_RESUME_HINT_CUSTOM_TYPE);
     expect(outbound).toContain("接着干");
+
+    // ④ 真实 runner 下的底栏寿命：用户回合开始后提示被摘掉（不只 mock 接线）。
+    // 精确等于依赖「一次 prompt 只 emit 一次 before_agent_start」；上游若改成
+    // 一次 prompt 多次 emit，这里会变红——那正是需要重新审阅行为的时候。
+    expect(
+      (harness.ui.setStatus as any).mock.calls.filter(
+        ([key]: any[]) => key === TEAM_RESUME_HINT_STATUS_KEY
+      )
+    ).toEqual([
+      [TEAM_RESUME_HINT_STATUS_KEY, "⚠️ 团队会话未恢复 — /team resume --all"],
+      [TEAM_RESUME_HINT_STATUS_KEY, undefined],
+    ]);
   });
 
   it("阶段 4：第一回合恰好注入一次模型侧提示，第二回合不再出现（注入前 0 次模型请求）", { timeout: 20_000 }, async () => {
@@ -291,6 +303,18 @@ describe("中断团队会话提示 — 请求级（真实 AgentSession）", () =
     expect(textOf(first)).toContain(`/team resume ${TEAM_SESSION_ID} --all`);
     expect(textOf(first)).toContain("没有在运行");
     expect(textOf(first)).toContain("不可用");
+
+    // 两条通道互不干扰：同一回合里底栏被摘掉，模型侧通知恰好注入一次
+    // （底栏清理只动 interruptedHintFooterShown，不碰通知标记）。
+    // 精确等于依赖「一次 prompt 只 emit 一次 before_agent_start」，同 ④。
+    expect(
+      (harness.ui.setStatus as any).mock.calls.filter(
+        ([key]: any[]) => key === TEAM_RESUME_HINT_STATUS_KEY
+      )
+    ).toEqual([
+      [TEAM_RESUME_HINT_STATUS_KEY, "⚠️ 团队会话未恢复 — /team resume --all"],
+      [TEAM_RESUME_HINT_STATUS_KEY, undefined],
+    ]);
 
     await harness.session.prompt("那先说说明天做什么");
     // 第二回合的请求里仍带着第一回合那条历史（它是 user 角色），但**没有新增**：
