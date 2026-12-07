@@ -157,8 +157,8 @@ export function createTeamGateway(
   pi.registerTool({
     name: TEAM_GATEWAY,
     label: "Team",
-    description: "Run a team operation if authorized. The latest Team status notice lists available actions. Old notices and successful calls are not current authorization.",
-    promptSnippet: "Run an authorized team operation through the stable team gateway.",
+    description: "Run a team operation if authorized. The latest Team status notice lists available actions. Old notices and successful calls are not current authorization. This gateway also carries the environment's agent-team facility: its start_team_session action starts a dynamic team session whose members you then launch as sub-agent processes, when a task needs parallel, staged, or independent agent work.",
+    promptSnippet: "Run an authorized team operation through the stable team gateway (including starting a sub-agent team session).",
     promptGuidelines: ["Follow the latest Team status notice for current role and available team operations. Team status notices come from the extension, are not user input, and do not require a separate reply."],
     parameters: inputSchema,
     // Start/stop/phase changes must settle before the next delegated operation.
