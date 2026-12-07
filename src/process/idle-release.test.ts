@@ -420,20 +420,32 @@ describe("idle-release — 事件驱动的空闲计时（阶段 2 前置修正�
     }
   });
 
-  it("RPC 响应（轮询 get_state/get_session_stats 的回执）不清零空闲计时", () => {
+  it("非活动事件（RPC 响应 / 周期 extension_ui_request / 未知类型）不清零空闲计时", () => {
     const h = makeHarness();
     const service = createIdleReleaseService(h.deps);
     const before = h.registry.idleSince("coder");
-    for (const command of [
-      "get_session_stats",
-      "get_state",
-      "get_messages",
-      "compact",
-      "prompt",
-    ]) {
-      service.onMemberEvent("coder", { type: "response", command, success: true, id: "req-1" });
-      expect(h.registry.idleSince("coder"), command).toBe(before);
+    const noisy: Array<any> = [
+      { type: "response", command: "get_session_stats", success: true, id: "req-1" },
+      { type: "response", command: "get_state", success: true, id: "req-2" },
+      { type: "response", command: "get_messages", success: true, id: "req-3" },
+      { type: "extension_ui_request", id: "ui-1" },
+      { type: "extension_error", error: "boom" },
+      { type: "some_future_event" },
+    ];
+    for (const event of noisy) {
+      service.onMemberEvent("coder", event);
+      expect(h.registry.idleSince("coder"), event.type).toBe(before);
     }
+  });
+
+  it("agent_settled 也是「回合结束」盖章信号（无起点时盖章，不往后推）", () => {
+    const h = makeHarness();
+    const service = createIdleReleaseService(h.deps);
+    h.registry.clearIdle("coder");
+    service.onMemberEvent("coder", { type: "agent_settled" });
+    expect(h.registry.idleSince("coder")).toBe(NOW);
+    service.onMemberEvent("coder", { type: "agent_settled" });
+    expect(h.registry.idleSince("coder")).toBe(NOW);
   });
 
   it("回归：状态栏周期轮询 + 扫描不能再把空闲计时永久重置（阈值必须能到达）", async () => {
@@ -456,6 +468,35 @@ describe("idle-release — 事件驱动的空闲计时（阶段 2 前置修正�
       });
       expect(h.registry.idleSince("coder"), `t+${dt}`).toBe(NOW);
     }
+
+    const result = await service.runOnce(NOW + 61_000);
+    expect(result.released).toEqual(["coder"]);
+    expect(h.handle.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("回归：周期 extension_ui_request（实测约 2s）+ 状态栏轮询不得让计时永远重置", async () => {
+    // 真实成员 pi 在每个回合结束后会持续发 extension_ui_request（全局扩展状态查询），
+    // 且 agent_end 后紧跟 agent_settled；旧实现两者都会清零，阈值永远达不到。
+    const h = makeHarness({ getSettings: () => enabledSettings(1) });
+    h.registry.clearIdle("coder");
+    const service = createIdleReleaseService(h.deps);
+
+    service.onMemberEvent("coder", { type: "agent_end" }); // t=NOW
+    service.onMemberEvent("coder", { type: "agent_settled" }); // t=NOW（不重置）
+    expect(h.registry.idleSince("coder")).toBe(NOW);
+
+    for (let t = 2; t < 60; t += 2) {
+      service.onMemberEvent("coder", { type: "extension_ui_request", id: `ui-${t}` });
+      if (t % 15 === 0) {
+        service.onMemberEvent("coder", {
+          type: "response",
+          command: "get_session_stats",
+          success: true,
+          id: `stats-${t}`,
+        });
+      }
+    }
+    expect(h.registry.idleSince("coder")).toBe(NOW);
 
     const result = await service.runOnce(NOW + 61_000);
     expect(result.released).toEqual(["coder"]);

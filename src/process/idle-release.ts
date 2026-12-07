@@ -95,6 +95,37 @@ export interface IdleReleaseService {
 const NORMAL_EXIT_CODES = new Set([0, 143]);
 
 /**
+ * 真正代表「成员在干活」的事件类型（白名单）。
+ *
+ * 不能用「除 agent_end 外全部清零」的黑名单：成员 pi 在被安装的扩展影响下会周期性发出
+ * 非活动事件，实测 `extension_ui_request` 约每 2 秒一次（全局扩展的状态查询），状态栏/浮窗
+ * 还会产生 `response`（get_session_stats / get_messages）。把这类事件当活动清零，
+ * `idleSince` 会被每秒级重置，阈值永远达不到——症状就是「到时间也不自动休眠」。
+ * 未知事件一律忽略：真正的误判由释放前的 ops/probe 双闸门兼底。
+ */
+const ACTIVITY_EVENT_TYPES = new Set([
+  "agent_start",
+  "turn_start",
+  "turn_end",
+  "message_start",
+  "message_update",
+  "message_end",
+  "tool_execution_start",
+  "tool_execution_update",
+  "tool_execution_end",
+  "compaction_start",
+  "compaction_started",
+  "compaction_end",
+  "auto_retry_start",
+  "auto_retry_end",
+  "queue_update",
+  "user_bash",
+  "process_started",
+  "process_exit",
+  "process_error",
+]);
+
+/**
  * 「这次停止是否是正常收尾」：本次 stop 发的 SIGTERM/SIGKILL 也算正常。
  * 已知限制（方案 §6.3）：外部 SIGKILL（如系统 OOM）与本次升级的 SIGKILL 不可区分，
  * 会被当作正常休眠——概率极低，影响仅少一条崩溃通知。
@@ -422,18 +453,18 @@ export function createIdleReleaseService(deps: IdleReleaseDeps): IdleReleaseServ
     },
 
     onMemberEvent(name: string, event: any) {
-      if (!event || typeof event !== "object") return;
-      // RPC 响应（get_state / get_session_stats / get_messages 等）不是成员活动。
-      // 状态栏 widget 每 15–30 秒轮询 get_session_stats，Inspector 也会查询 stats；
-      // 这些响应会经 member-process 的事件多播进入这里。若按「活动」清零空闲计时，
-      // 计时会被每个轮询周期重置一次（扫描盖的章随即被清掉），阈值永远达不到——
-      // 实测症状就是「到时间也不自动休眠」。响应是查询回执，不代表成员在干活。
-      if (event.type === "response") return;
+      if (!event || typeof event !== "object" || typeof event.type !== "string") return;
       const now = deps.now?.() ?? Date.now();
-      if (event.type === "agent_end") {
+      // 两个权威的「回合结束」信号都盖章。`agent_end` 之后 pi 还会发
+      // `agent_settled`（自动重试/压缩续跑均已结束），用它兼底更接近“真的闲了”。
+      // stampIdle 只在无起点时写入，重复盖章不会把计时往后推。
+      if (event.type === "agent_end" || event.type === "agent_settled") {
         deps.registry.stampIdle(name, now);
         return;
       }
+      // 只有真正的活动事件才清零。RPC 响应（get_state / get_session_stats / get_messages）、
+      // 周期性 extension_ui_request、extension_error 及未知事件都不算成员在干活。
+      if (!ACTIVITY_EVENT_TYPES.has(event.type)) return;
       deps.registry.clearIdle(name);
     },
 

@@ -2980,9 +2980,9 @@ TeamModeEditor.render(width)
 
 ### 38.2 空闲计时（事件驱动 + 扫描兜底）
 
-- `agent_end` → 从此刻重新计时空闲（回合真的结束了）。
-- 其它成员活动事件（`agent_start` / message / tool / compaction / `process_exit`）→ 清零。
-- **RPC 响应（`type === "response"`）不清零**：`get_session_stats`（状态栏 widget 每 15–30 秒轮询）、`get_messages`（Inspector）、`get_state`（本服务自己的权威探测）都只是查询回执，不代表成员在干活。曾把这些也当作「活动」清零，结果空闲计时被每个轮询周期重置一次、扫描每次重新盖章，`now - idleSince` 永远小于阈值——**实测症状就是「到时间也不自动休眠」**。回归用例锁定「轮询响应不清零 + 阈值可达」。
+- `agent_end` 与 `agent_settled` → 从此刻重新计时空闲（回合真的结束了；`stampIdle` 只在无起点时写入，重复盖章不会把计时往后推）。
+- **只有白名单内的真正活动事件才清零**（`agent_start` / `turn_start` / `turn_end` / message / tool_execution_* / compaction_* / auto_retry_* / `queue_update` / `user_bash` / `process_*`）。未知事件一律忽略。
+- **非活动事件不清零**：`response`（状态栏每 15–30 秒轮询 `get_session_stats`、Inspector 的 `get_messages`、本服务自己的 `get_state` 探测）、`extension_ui_request`（实测：成员 pi 空闲时约每 2 秒一次，来自全局扩展的状态查询）、`extension_error`。曾按「除 `agent_end` 外全部清零」处理，结果 `idleSince` 被每秒级重置、扫描每次重新盖章，`now - idleSince` 永远小于阈值——**实测症状就是「到时间也不自动休眠」**。回归用例锁定「周期 extension_ui_request + 轮询响应不清零 + 阈值可达」。
 - 每 60 秒一次扫描（`unref`，不持有事件循环）：状态不是 idle 就清零；首次观察到 idle 且无起点时盖章（兜底：从不产生事件的成员也能计时）。
 - 阈值判定：`now - idleSince >= idleMinutes * 60_000`。
 - **为一句话**：只靠 60s 扫描盖章时，「空闲超阈值 → 短任务 → 下一次扫描」之间旧起点不会被清，扫描会立刻释放刚干完活的成员。事件驱动把精度提到回合边界；扫描盖章保留为兜底，已知精度限制是「短于一个轮询周期的工作突发最多多算一个周期」（方向偏保守/偏早，其它前置条件仍会拦）。
