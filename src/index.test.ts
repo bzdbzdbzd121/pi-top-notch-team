@@ -2400,7 +2400,7 @@ describe("云同步启动检测挂载（阶段 3）", () => {
 
     expect(ctx.ui.notify).toHaveBeenCalledTimes(1);
     expect(String((ctx.ui.notify as any).mock.calls[0][0])).toBe(
-      "☁️ 云端有 3 个提交尚未同步到本机（运行 /team sync 查看并同步）"
+      "☁ 云端有 3 个提交尚未同步到本机（运行 /team sync 查看并同步）"
     );
     expect(calls.some((a) => a[0] === "ls-remote")).toBe(true);
     const callsAfterFirst = calls.length;

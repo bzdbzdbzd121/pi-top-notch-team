@@ -150,7 +150,7 @@ export function formatSyncResult(summary: ApplySummary): string {
       if (decision.importedName) {
         lines.push(`  - ${decision.path}：导为新团队 ${decision.importedName}${archive}`);
       } else if (decision.importError) {
-        lines.push(`  - ${decision.path}：⚠️ 未导入（${decision.importError}）仅留档${archive}`);
+        lines.push(`  - ${decision.path}：⚠ 未导入（${decision.importError}）仅留档${archive}`);
       } else {
         lines.push(`  - ${decision.path}：${decisionSummary(decision.shape, decision.choice, decision.importedName)}${archive}`);
       }
@@ -172,7 +172,7 @@ export function formatSyncResult(summary: ApplySummary): string {
     );
   }
   if (summary.ignored.unsafePaths && summary.ignored.unsafePaths.length > 0) {
-    lines.push(`⚠️ 已跳过危险路径（不落盘）：${summary.ignored.unsafePaths.join("、")}`);
+    lines.push(`⚠ 已跳过危险路径（不落盘）：${summary.ignored.unsafePaths.join("、")}`);
   }
   if (summary.ignored.nestedYaml.length > 0) {
     lines.push(`已忽略子目录 yaml：${summary.ignored.nestedYaml.length}（${summary.ignored.nestedYaml.join("、")}）`);
@@ -417,7 +417,7 @@ export async function handleSyncCommand(
     cleanupSyncResiduals(syncCtx, { now: now().getTime(), gitDir: repoState.gitDir || undefined });
     if (repoState.nestedInsideOtherRepo && !repoState.hasRepo) {
       ctx.ui.notify(
-        "⚠️ 检测到 teams/ 目录位于另一个 git 仓库内：同步会把 teams/ 变成嵌入式仓库，外层仓库将不再跟踪团队 YAML（团队定义改由云同步管理）。",
+        "⚠ 检测到 teams/ 目录位于另一个 git 仓库内：同步会把 teams/ 变成嵌入式仓库，外层仓库将不再跟踪团队 YAML（团队定义改由云同步管理）。",
         "warning"
       );
     }

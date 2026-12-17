@@ -38,7 +38,7 @@ const WAIT_WORDS: Record<SyncWaitKind, string> = {
   decision: "⏸ 等待你的决策",
 };
 
-const PREFIX = "☁️ 云同步：";
+const PREFIX = "☁ 云同步：";
 const TICK_MS = 1000;
 
 /**
@@ -51,7 +51,7 @@ function formatSeconds(elapsedMs: number): string {
   return `${seconds}s`;
 }
 
-/** 阶段文本：`☁️ 云同步：<阶段词>（<本阶段已用秒数>s）`（纯函数）。 */
+/** 阶段文本：`☁ 云同步：<阶段词>（<本阶段已用秒数>s）`（纯函数）。 */
 export function formatSyncStageText(stage: SyncStage, elapsedMs: number): string {
   return `${PREFIX}${STAGE_WORDS[stage]}（${formatSeconds(elapsedMs)}）`;
 }

@@ -33,7 +33,7 @@ function buildStubContent(team: TeamDefinition): string {
 
   return `# Shared Context — ${team.name}
 
-> ⚠️ 此文件由系统自动创建：TL 尚未写入共享上下文。
+> ⚠ 此文件由系统自动创建：TL 尚未写入共享上下文。
 > TL 应尽快用 write_shared_context 工具覆盖本文件，补充：项目背景与目标、工作流、协作规则、术语表与关键决策。
 > 注意：未调用 write_shared_context 之前，start_member 会被系统拦截。
 

@@ -261,7 +261,7 @@ describe("中断团队会话提示 — 请求级（真实 AgentSession）", () =
       ([key]: any[]) => key === TEAM_RESUME_HINT_STATUS_KEY
     );
     expect(statusCalls).toEqual([
-      [TEAM_RESUME_HINT_STATUS_KEY, "⚠️ 团队会话未恢复 — /team resume --all"],
+      [TEAM_RESUME_HINT_STATUS_KEY, "⚠ 团队会话未恢复 — /team resume --all"],
     ]);
     const hintEntries = harness.sessionManager
       .getEntries()
@@ -286,7 +286,7 @@ describe("中断团队会话提示 — 请求级（真实 AgentSession）", () =
         ([key]: any[]) => key === TEAM_RESUME_HINT_STATUS_KEY
       )
     ).toEqual([
-      [TEAM_RESUME_HINT_STATUS_KEY, "⚠️ 团队会话未恢复 — /team resume --all"],
+      [TEAM_RESUME_HINT_STATUS_KEY, "⚠ 团队会话未恢复 — /team resume --all"],
       [TEAM_RESUME_HINT_STATUS_KEY, undefined],
     ]);
   });
@@ -312,7 +312,7 @@ describe("中断团队会话提示 — 请求级（真实 AgentSession）", () =
         ([key]: any[]) => key === TEAM_RESUME_HINT_STATUS_KEY
       )
     ).toEqual([
-      [TEAM_RESUME_HINT_STATUS_KEY, "⚠️ 团队会话未恢复 — /team resume --all"],
+      [TEAM_RESUME_HINT_STATUS_KEY, "⚠ 团队会话未恢复 — /team resume --all"],
       [TEAM_RESUME_HINT_STATUS_KEY, undefined],
     ]);
 

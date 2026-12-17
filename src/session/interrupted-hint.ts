@@ -216,7 +216,7 @@ export function formatHintEntryText(
 ): string {
   if (candidates.length === 0) return "";
   const sorted = [...candidates].sort(byRecencyDesc);
-  const lines: string[] = ["⚠️ 团队会话没有正常结束", ""];
+  const lines: string[] = ["⚠ 团队会话没有正常结束", ""];
 
   if (sorted.length === 1) {
     const c = sorted[0];
@@ -260,7 +260,7 @@ export function formatHintEntryText(
   const live = totalLivePids(sorted);
   if (live > 0) {
     lines.push(
-      `- ⚠️ 成员进程看起来仍在运行（${live} 个）；若你还在另一个 pi 窗口中使用该团队会话，`,
+      `- ⚠ 成员进程看起来仍在运行（${live} 个）；若你还在另一个 pi 窗口中使用该团队会话，`,
       "  请先确认再恢复（恢复会先清理残留成员进程）。"
     );
   }
@@ -316,8 +316,8 @@ export interface TeamResumeHintData {
  */
 export function buildFooterText(candidates: readonly HintCandidate[]): string {
   if (candidates.length === 0) return "";
-  if (candidates.length === 1) return "⚠️ 团队会话未恢复 — /team resume --all";
-  return `⚠️ ${candidates.length} 个团队会话未恢复 — /team resume --all`;
+  if (candidates.length === 1) return "⚠ 团队会话未恢复 — /team resume --all";
+  return `⚠ ${candidates.length} 个团队会话未恢复 — /team resume --all`;
 }
 
 /** 条目去重签名：排序后的会话号集合（顺序无关）。 */

@@ -76,7 +76,7 @@ function legacyCollapseBlankLines(lines: string[]): string[] {
 // ── Corpus ────────────────────────────────────────────────────
 // ASCII / CJK / emoji (single-codepoint + ZWJ sequences) / tab /
 // over-long single lines / combining marks / ANSI / empty + blank lines.
-// NOTE: VS16-presentation emoji (e.g. "❤️") are deliberately EXCLUDED from
+// NOTE: VS16-presentation emoji (e.g. "\u2764\uFE0F") are deliberately EXCLUDED from
 // the equivalence corpus — see the "grapheme integrity" tests below.
 
 const corpus: string[] = [
@@ -119,7 +119,7 @@ const corpus: string[] = [
 // differ at width < grapheme width. At width >= grapheme width they agree;
 // the integrity tests assert both.
 const zjwFamily = "👨\u200d👩\u200d👧\u200d👦";
-const vs16Heart = "❤\uFE0F";
+const vs16Heart = "\u2764\uFE0F";
 
 const widths = [1, 2, 3, 4, 5, 8, 10, 16, 40, 80, 118, 200];
 
@@ -173,15 +173,15 @@ describe("P1-② collapseBlankLines 等价性", () => {
 describe("P1-② 字素完整性（VS16/ZWJ 不拆分，有意行为）", () => {
   it("truncateLine keeps VS16 emoji intact", () => {
     // legacy: "x❤…" (VS16 dropped); single-pass: whole emoji excluded
-    const out = truncateLine("x❤️y", 3);
+    const out = truncateLine("x" + vs16Heart + "y", 3);
     expect(out).toBe("x…");
     expect(visibleWidth(out)).toBeLessThanOrEqual(3);
   });
 
   it("wrapText does not split a VS16 grapheme across lines", () => {
-    const lines = wrapText("a❤️b", 2);
+    const lines = wrapText("a" + vs16Heart + "b", 2);
     // legacy: ["a❤", "\uFE0Fb"] — grapheme split; single-pass keeps it whole
-    expect(lines).toEqual(["a", "❤️", "b"]);
+    expect(lines).toEqual(["a", vs16Heart, "b"]);
     for (const l of lines) expect(visibleWidth(l)).toBeLessThanOrEqual(2);
   });
 

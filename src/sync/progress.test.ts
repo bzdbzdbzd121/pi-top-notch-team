@@ -104,8 +104,8 @@ describe("阶段 1 文案矩阵（§3.3 / §7.B）", () => {
   it("每个阶段的文本与关键词前置（关键词在截断时先保留）", () => {
     for (const { stage, word } of stages) {
       const text = formatSyncStageText(stage, 0);
-      expect(text).toBe(`☁️ 云同步：${word}（0s）`);
-      expect(text.startsWith("☁️ 云同步：")).toBe(true); // 关键词前置
+      expect(text).toBe(`☁ 云同步：${word}（0s）`);
+      expect(text.startsWith("☁ 云同步：")).toBe(true); // 关键词前置
     }
   });
 
@@ -126,12 +126,12 @@ describe("阶段 1 文案矩阵（§3.3 / §7.B）", () => {
   it("秒数极端入参：NaN / Infinity / 负数一律兜底 0s（不显示 NaNs）", () => {
     for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -1, -59_000]) {
       const text = formatSyncStageText("fetch", bad);
-      expect(text).toBe("☁️ 云同步：获取云端更新…（0s）");
+      expect(text).toBe("☁ 云同步：获取云端更新…（0s）");
     }
   });
 
   it("决策态计数越界/非法一律退化为无计数形态（不显示自相矛盾进度）", () => {
-    const base = "☁️ 云同步：⏸ 等待你的决策";
+    const base = "☁ 云同步：⏸ 等待你的决策";
     expect(formatSyncWaitText("decision", 1, 3)).toBe(`${base}（1/3）`);
     expect(formatSyncWaitText("decision", 3, 3)).toBe(`${base}（3/3）`);
     for (const [index, total] of [
@@ -148,10 +148,10 @@ describe("阶段 1 文案矩阵（§3.3 / §7.B）", () => {
   });
 
   it("等待态无秒数：确认 / 决策（含 i/n 计数）", () => {
-    expect(formatSyncWaitText("confirm")).toBe("☁️ 云同步：⏸ 等待你的确认");
-    expect(formatSyncWaitText("decision", 2, 3)).toBe("☁️ 云同步：⏸ 等待你的决策（2/3）");
+    expect(formatSyncWaitText("confirm")).toBe("☁ 云同步：⏸ 等待你的确认");
+    expect(formatSyncWaitText("decision", 2, 3)).toBe("☁ 云同步：⏸ 等待你的决策（2/3）");
     // 计数缺失时退化为无计数形态（不显示 `（undefined/undefined）`）
-    expect(formatSyncWaitText("decision")).toBe("☁️ 云同步：⏸ 等待你的决策");
+    expect(formatSyncWaitText("decision")).toBe("☁ 云同步：⏸ 等待你的决策");
     for (const text of [
       formatSyncWaitText("confirm"),
       formatSyncWaitText("decision", 1, 2),
@@ -172,7 +172,7 @@ describe("阶段 1 文案矩阵（§3.3 / §7.B）", () => {
     ]);
     const kinds: SyncWaitKind[] = ["confirm", "decision"];
     for (const kind of kinds) {
-      expect(formatSyncWaitText(kind)).toContain("☁️ 云同步");
+      expect(formatSyncWaitText(kind)).toContain("☁ 云同步");
     }
   });
 });
@@ -188,17 +188,17 @@ describe("阶段 1 生命周期（§3.6 出口闭合）", () => {
     expect(fake.calls).toHaveLength(1);
     expect(fake.calls[0].key).toBe(SYNC_PROGRESS_STATUS_KEY);
     expect(SYNC_PROGRESS_STATUS_KEY).toBe("cloud-sync");
-    expect(fake.calls[0].text).toBe("☁️ 云同步：准备中…（0s）");
+    expect(fake.calls[0].text).toBe("☁ 云同步：准备中…（0s）");
 
     progress.wait("confirm");
     expect(fake.calls).toHaveLength(2);
-    expect(textOf(fake)).toBe("☁️ 云同步：⏸ 等待你的确认");
+    expect(textOf(fake)).toBe("☁ 云同步：⏸ 等待你的确认");
 
     progress.stage("apply");
     expect(textOf(fake)).toContain("应用并推送…");
 
     progress.wait("decision", 2, 3);
-    expect(textOf(fake)).toBe("☁️ 云同步：⏸ 等待你的决策（2/3）");
+    expect(textOf(fake)).toBe("☁ 云同步：⏸ 等待你的决策（2/3）");
   });
 
   it("end() 写入空值（清除）；重复调用幂等（无额外写入）", () => {
@@ -265,24 +265,24 @@ describe("阶段 1 定时器纪律（§3.5）", () => {
     const { progress, timers } = makeProgress(fake.ui, { now: () => now });
 
     progress.stage("connect");
-    expect(textOf(fake)).toBe("☁️ 云同步：连接云端…（0s）");
+    expect(textOf(fake)).toBe("☁ 云同步：连接云端…（0s）");
 
     now += 1_500;
     timers.tick();
-    expect(textOf(fake)).toBe("☁️ 云同步：连接云端…（1s）");
+    expect(textOf(fake)).toBe("☁ 云同步：连接云端…（1s）");
 
     now += 58_000;
     timers.tick();
-    expect(textOf(fake)).toBe("☁️ 云同步：连接云端…（59s）");
+    expect(textOf(fake)).toBe("☁ 云同步：连接云端…（59s）");
 
     // 事件循环被阻塞 3 秒：一次 tick 直接跳到真实差值（不是 +1）
     now += 60_000;
     timers.tick();
-    expect(textOf(fake)).toBe("☁️ 云同步：连接云端…（119s）");
+    expect(textOf(fake)).toBe("☁ 云同步：连接云端…（119s）");
 
     // 进入新阶段：从 0 重新计
     progress.stage("apply");
-    expect(textOf(fake)).toBe("☁️ 云同步：应用并推送…（0s）");
+    expect(textOf(fake)).toBe("☁ 云同步：应用并推送…（0s）");
     expect(timers.activeCount()).toBe(1);
   });
 

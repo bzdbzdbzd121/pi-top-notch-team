@@ -277,7 +277,7 @@ export function createIdleReleaseService(deps: IdleReleaseDeps): IdleReleaseServ
       );
       safe(() =>
         deps.notifyTl(
-          `⚠️ 成员 "${name}" 在闲置释放过程中异常退出（退出码 ${String(outcome.exitCode)}，信号 ${String(outcome.exitSignal)}）。` +
+          `⚠ 成员 "${name}" 在闲置释放过程中异常退出（退出码 ${String(outcome.exitCode)}，信号 ${String(outcome.exitSignal)}）。` +
             `未标记为休眠；请检查该成员是否需要重启。`
         )
       );

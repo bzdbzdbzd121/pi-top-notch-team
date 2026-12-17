@@ -151,7 +151,7 @@ export function createTeamStatusWidget(options: {
   /**
    * 休眠成员判定（阶段 2 验收 10）：休眠是「插件为省内存临时退下、派发自动唤醒」，
    * 与用户主动停止不同 —— 图标 💤、不查询已死进程、不显示旧的上下文百分比。
-   * Absent = 全部按旧渲染（stopped 显示 ⏹️）。
+   * Absent = 全部按旧渲染（stopped 显示 ⏹）。
    */
   isReleased?: (name: string) => boolean;
 }): TeamStatusWidget {
@@ -219,11 +219,11 @@ export function createTeamStatusWidget(options: {
       let extraRaw = "";
 
       if (logicalState === "compacting") {
-        icon = "🗜️";
+        icon = "🗜";
         color = "accent";
       } else if (released) {
         // 休眠：与 stopped 一样不查 stats、不显示百分比，但图标必须区分
-        // （用户主动停的 ⏹️ vs 插件临时退下的 💤）。
+        // （用户主动停的 ⏹ vs 插件临时退下的 💤）。
         icon = "💤";
         color = "muted";
         extraRaw = " —";
@@ -232,7 +232,7 @@ export function createTeamStatusWidget(options: {
         color = "muted";
         extraRaw = " —";
       } else if (logicalState === "stopped") {
-        icon = "⏹️";
+        icon = "⏹";
         color = "muted";
         extraRaw = " —";
       } else {
@@ -265,8 +265,8 @@ export function createTeamStatusWidget(options: {
               color = "warning";
               break;
             case "output":
-              // v2.2: output uses ✏️ (U+270F+U+FE0F).
-              icon = "✏️";
+              // v2.2: output uses ✏ (U+270F, no VS16).
+              icon = "✏";
               color = "success";
               break;
             default:

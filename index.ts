@@ -419,7 +419,7 @@ export default function (pi: ExtensionAPI) {
         pi.sendMessage({
           customType: "team-route",
           content:
-            `⚠️ 成员 "${name}" 的待发消息已超过上限，最旧的一条被丢弃（来自 ${dropped.message.from}）。` +
+            `⚠ 成员 "${name}" 的待发消息已超过上限，最旧的一条被丢弃（来自 ${dropped.message.from}）。` +
             `唤醒可能持续失败，请检查该成员状态。`,
           display: true,
         });
@@ -547,7 +547,7 @@ export default function (pi: ExtensionAPI) {
         /* isolate */
       }
       // P3: process death clears the member's display state — an executing
-      // member that crashes would otherwise display ⚙️ forever (executing is
+      // member that crashes would otherwise display ⚙ forever (executing is
       // staleness-exempt). Auto-restart re-creates the entry on the next
       // agent_start.
       if (event?.type === "process_exit" || event?.type === "process_error") {
@@ -1100,12 +1100,12 @@ export default function (pi: ExtensionAPI) {
           if (verdict.firstBlock) {
             try {
               ctx?.ui?.notify?.(
-                `⚠️ 设计阶段已拦截第 ${designReadGuard.readCount} 次非文档 read — 若确需读取可再次调用 read（单次提醒，不持续拦截）`,
+                `⚠ 设计阶段已拦截第 ${designReadGuard.readCount} 次非文档 read — 若确需读取可再次调用 read（单次提醒，不持续拦截）`,
                 "warning"
               );
               ctx?.ui?.setStatus?.(
                 "tl-design-read-guard",
-                "⚠️ 设计阶段 read 频率提醒 — 确需读取可再次调用 read"
+                "⚠ 设计阶段 read 频率提醒 — 确需读取可再次调用 read"
               );
             } catch { /* fail-open */ }
           }
@@ -1126,10 +1126,10 @@ export default function (pi: ExtensionAPI) {
           if (verdict.firstBlock) {
             try {
               ctx?.ui?.notify?.(
-                `⚠️ 已拦截 TL 在未派发任务情况下的亲自分析（本回合第 ${tlReadGuard.preDispatchCalls} 次工具调用；上限 ${tlReadGuard.threshold} 次/回合，可在 /team setting →「TL 亲自分析限制」调整或关闭）— 请通过 team_send_and_wait 派发任务给 Member；write_shared_context、add_dynamic_member 等管理工具不受此限制`,
+                `⚠ 已拦截 TL 在未派发任务情况下的亲自分析（本回合第 ${tlReadGuard.preDispatchCalls} 次工具调用；上限 ${tlReadGuard.threshold} 次/回合，可在 /team setting →「TL 亲自分析限制」调整或关闭）— 请通过 team_send_and_wait 派发任务给 Member；write_shared_context、add_dynamic_member 等管理工具不受此限制`,
                 "warning"
               );
-              ctx?.ui?.setStatus?.("tl-pre-dispatch-guard", "⚠️ TL 未派发任务 — 亲自分析已被持续拦截，直到 team_send_and_wait");
+              ctx?.ui?.setStatus?.("tl-pre-dispatch-guard", "⚠ TL 未派发任务 — 亲自分析已被持续拦截，直到 team_send_and_wait");
             } catch { /* fail-open */ }
           }
           return { block: true, reason: verdict.reason };
@@ -1166,7 +1166,7 @@ export default function (pi: ExtensionAPI) {
 
     if (runningMembers.length > 0 && ctx.signal?.aborted) {
       // User interrupted via Escape — notify that members are still running
-      ctx.ui.setStatus("team-members-running", `\u26a0\ufe0f ${runningMembers.length} \u4e2a\u6210\u5458\u4ecd\u5728\u8fd0\u884c \u2014 \u4f7f\u7528 /team stop \u7ed3\u675f\u4f1a\u8bdd`);
+      ctx.ui.setStatus("team-members-running", `\u26a0 ${runningMembers.length} \u4e2a\u6210\u5458\u4ecd\u5728\u8fd0\u884c \u2014 \u4f7f\u7528 /team stop \u7ed3\u675f\u4f1a\u8bdd`);
       ctx.ui.notify(`\u6309 Esc \u53d6\u6d88\u4e86 TL\uff0c\u4f46\u6210\u5458\u8fdb\u7a0b\u4ecd\u5728\u8fd0\u884c\u3002\u4f7f\u7528 /team stop \u7ed3\u675f\u56e2\u961f\u4f1a\u8bdd\u3002`, "warning");
     }
 
@@ -1706,7 +1706,7 @@ ${team.description}
 ### 团队成员
 ${memberLines}
 ${workflowText}
-### ⚠️ 铁律：你绝不能自己做 Member 能做的事
+### ⚠ 铁律：你绝不能自己做 Member 能做的事
 
 你是 Team Lead（团队经理），不是执行者。你的核心工作是**分派任务和管理进度**，不是动手做事。
 
@@ -1934,7 +1934,7 @@ ${TASK_DISPATCH_PROTOCOL_PROMPT}
     if (!session.active && teamCtx.sessionEndedNotice) {
       teamCtx.sessionEndedNotice = false;
       if (historyHasTeamTraces(_ctx)) {
-        sessionEndedBanner = `## ⚠️ 团队会话已结束 —— 以本提示为准
+        sessionEndedBanner = `## ⚠ 团队会话已结束 —— 以本提示为准
 
 这是团队扩展的状态通知，不是用户输入。不要单独回复本条，请继续处理用户的消息。
 上一个团队会话已结束，你已回到**普通模式**。历史中的团队会话痕迹不代表团队现在仍活跃：

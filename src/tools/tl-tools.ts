@@ -165,7 +165,7 @@ export function formatStartSessionAnnotation(facts: StartSessionFacts): string[]
 
     if (archive && archive.failed.length > 0) {
       const reasons = [...new Set(archive.failed.map((failure) => failure.reason))].join("；");
-      const head = archive.moved.length > 0 ? "⚠️ 另有" : "⚠️ 会话：全新会话，但有";
+      const head = archive.moved.length > 0 ? "⚠ 另有" : "⚠ 会话：全新会话，但有";
       lines.push(
         `${head} ${archive.failed.length} 个旧会话文件未能归档（原因：${reasons}）。` +
           `如果本成员此后没有产生新的会话记录就退出，下次启动可能续接旧会话。` +
@@ -190,7 +190,7 @@ export function formatStartSessionAnnotation(facts: StartSessionFacts): string[]
     );
   } else {
     lines.push(
-      "⚠️ 会话：未续接（成员以全新会话启动）。可能原因：会话文件与当前工作目录不一致，" +
+      "⚠ 会话：未续接（成员以全新会话启动）。可能原因：会话文件与当前工作目录不一致，" +
         "或文件只在子目录里（pi 只扫目录顶层）。旧上下文不可用，请重新交代必要背景。"
     );
   }
@@ -454,7 +454,7 @@ export function registerTlTools(deps: TlToolsDeps): void {
         }
         const pid = deps.getHandle?.(params.name)?.getState().pid ?? null;
         const resumeNote = wake.contextLoss
-          ? "⚠️ 未能续接休眠前的会话（会话文件不匹配或消息条数减少），当前上下文可能不完整。"
+          ? "⚠ 未能续接休眠前的会话（会话文件不匹配或消息条数减少），当前上下文可能不完整。"
           : wake.resume === "session"
             ? "已按休眠前的会话文件续接。"
             : wake.resume === "continue"
@@ -853,7 +853,7 @@ export function registerTlTools(deps: TlToolsDeps): void {
     promptGuidelines: [
       "Use team_send_and_wait when you need a member result before continuing.",
       ...TASK_DISPATCH_GUIDELINES,
-      "⚠️ CRITICAL — tasks MUST be a raw JSON array, NOT a JSON-string-encoded array.",
+      "⚠ CRITICAL — tasks MUST be a raw JSON array, NOT a JSON-string-encoded array.",
       '   CORRECT: "tasks": [{ "to": "planner", "content": "..." }]',
       '   WRONG:   "tasks": "[{\"to\": \"planner\", ...}]"  ← Do NOT stringify. If you do, the system will auto-recover via JSON.parse.',
       // P3 防截断协议（长 content 是 team_send_and_wait 校验失败的首要诱因：
@@ -912,7 +912,7 @@ export function registerTlTools(deps: TlToolsDeps): void {
             },
           ],
           description:
-            "⚠️ 必须传原始 JSON 数组，不能传 JSON 编码过的字符串。"
+            "⚠ 必须传原始 JSON 数组，不能传 JSON 编码过的字符串。"
             + "正确示例: tasks: [{to: \"planner\", content: \"...\"}]\n"
             + "错误示例: tasks: \"[{to: 'planner', content: '...'}]\"（这是字符串，框架会自动放行并修复）\n"
             + "要发送的任务列表。单个成员也使用 tasks 数组（如 [{to: \"name\", content: \"...\"}]）。多个成员同时发送时并发执行。",
@@ -1017,10 +1017,10 @@ export function registerTlTools(deps: TlToolsDeps): void {
         // working 在 list_members 文本输出用 💦（D5 裁决，独立于状态栏——
         // v2.2 起状态栏 working 兜底为 💭，浮窗同步；此处保持 💦 不改）。
         const icon = state === "working" ? "💦"
-                   : state === "compacting" ? "🗜️"
+                   : state === "compacting" ? "🗜"
                    : state === "idle" ? "✅"
                    : state === "crashed" ? "💥"
-                   : "⏹️";
+                   : "⏹";
         return `  ${icon} ${name}: ${state}`;
       });
       let text = `团队成员操作状态：\n${lines.join("\n")}`;
@@ -1028,7 +1028,7 @@ export function registerTlTools(deps: TlToolsDeps): void {
         // Deadline expiry diagnostic — the user gets actionable advice
         // instead of an infinite hang.
         text +=
-          `\n\n⚠️ 等待超时（默认 15 分钟，可在 /team setting 的批等待预算调整）：` +
+          `\n\n⚠ 等待超时（默认 15 分钟，可在 /team setting 的批等待预算调整）：` +
           `以下成员在超时后仍处于活跃状态：${waitDiag.stuckMembers.join("、")}\n` +
           `建议：对该成员执行 stop_member，或 /team stop 后 /team resume 恢复会话。`;
       }
@@ -1137,7 +1137,7 @@ export async function waitForAllIdle(
 /**
  * 「未收到回复」的括号原因（阶段 3，纯函数；补丁：超时优先）。
  *
- * `⚠️ 未收到回复` 前缀保留不变（模型靠它识别失败形态，既有断言也依赖它），
+ * `⚠ 未收到回复` 前缀保留不变（模型靠它识别失败形态，既有断言也依赖它），
  * 只按「本次等待是否超时 + 成员当前状态」区分括号内的原因：
  *   - 超时（timedOut）优先用运行措辞：即使目标成员此刻瞬时 idle（仍在收尾）
  *     或已转 working（post-drain 又派发），本次等待确实超时了；
@@ -1764,14 +1764,14 @@ async function waitWithAllIdleCheck(
       }
     } else if (r && r.status === "cancelled") {
       allReplied = false;
-      parts.push(`[${t.to}] ⚠️ 等待被取消`);
+      parts.push(`[${t.to}] ⚠ 等待被取消`);
     } else if (autoReplies.has(t.to)) {
       // 代回复 = 该成员的最终答复：与正常回复同格式，不进入 partial。
       parts.push(`[${t.to} reply] ${autoReplies.get(t.to)}`);
     } else {
       allReplied = false;
       parts.push(
-        `[${t.to}] ⚠️ 未收到回复（${describeUnrepliedReason(
+        `[${t.to}] ⚠ 未收到回复（${describeUnrepliedReason(
           memberOpsStates.get(t.to),
           idleResult.timedOut
         )}）`
@@ -1789,7 +1789,7 @@ async function waitWithAllIdleCheck(
   // fired with members still active (stuck, not busy). The TL gets the
   // suspect list + actionable advice instead of a bare partial result.
   const timeoutNote = idleResult.timedOut
-    ? `\n\n⚠️ 等待超时：以下成员在超时后仍处于活跃状态：${idleResult.stuckMembers.join("、")}。\n` +
+    ? `\n\n⚠ 等待超时：以下成员在超时后仍处于活跃状态：${idleResult.stuckMembers.join("、")}。\n` +
       `建议：对该成员执行 stop_member，或 /team stop 后 /team resume 恢复会话。`
     : "";
   text += timeoutNote;
@@ -1811,7 +1811,7 @@ async function waitWithAllIdleCheck(
       replyArchive = archived;
       replyTruncated = true;
       const note =
-        `\n\nℹ️ 回复较长，内联内容已省略；完整回复（含全部字段）已写入 ${archived}` +
+        `\n\nℹ 回复较长，内联内容已省略；完整回复（含全部字段）已写入 ${archived}` +
         `（用 read 读取，可配合 offset/limit）。`;
       const separator = "\n\n---\n";
       const overhead =
@@ -2044,7 +2044,7 @@ function validateTaskArray(arr: unknown[]): ParsedTasks {
  */
 function buildDropRecoveryNote(droppedDetails: DroppedTaskDetail[]): string {
   if (droppedDetails.length === 0) return "";
-  const lines = [`⚠️ ${droppedDetails.length} 个任务条目无效已被丢弃。`];
+  const lines = [`⚠ ${droppedDetails.length} 个任务条目无效已被丢弃。`];
   const truncationSuspects = droppedDetails.filter((d) => d.missingTo);
   if (truncationSuspects.length > 0) {
     lines.push(
@@ -2135,7 +2135,7 @@ function parseTasks(raw: unknown): ParsedTasks {
       return {
         tasks,
         recoveryNote:
-          `⚠️ tasks 以字符串传入且不是合法 JSON${strictFailed ? "（解析失败）" : ""}，已尽力恢复 ${tasks.length} 个任务` +
+          `⚠ tasks 以字符串传入且不是合法 JSON${strictFailed ? "（解析失败）" : ""}，已尽力恢复 ${tasks.length} 个任务` +
           (dropped > 0 ? `，丢弃 ${dropped} 个不完整条目` : "") +
           "。请核对恢复出的任务是否完整；下次直接传原始数组可避免信息丢失。",
         droppedDetails: [],
@@ -2263,7 +2263,7 @@ async function sendAndWaitExecute(
       (d) => d.missingTo && d.contentLength > TRUNCATION_CONTENT_THRESHOLD
     );
     const truncationHint = truncationSuspect
-      ? "\n\n⚠️ 参数疑似在输出传输中被截断（常见于 content 过长）。请精简 content、拆分为多次调用，或将长文本写入共享上下文后引用。"
+      ? "\n\n⚠ 参数疑似在输出传输中被截断（常见于 content 过长）。请精简 content、拆分为多次调用，或将长文本写入共享上下文后引用。"
       : "";
     // S2：把逐条字段原因（recoveryNote）也拼入错误文本——仅 receivedPreview
     // 展示原始值无法让 TL 定位"为什么无效"。
@@ -2306,7 +2306,7 @@ async function sendAndWaitExecute(
       (t) => validNames.some((n) => n.startsWith(t.to) && n.length > t.to.length)
     );
     const truncationHint = truncationSuspects.length > 0
-      ? `\n\n⚠️ ${truncationSuspects.map((t) => `"${t.to}"`).join(", ")} 的 to 值可能被截断（内容不完整），请重发完整成员名。`
+      ? `\n\n⚠ ${truncationSuspects.map((t) => `"${t.to}"`).join(", ")} 的 to 值可能被截断（内容不完整），请重发完整成员名。`
       : "";
     return {
       details: {},

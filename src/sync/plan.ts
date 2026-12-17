@@ -792,21 +792,21 @@ export function formatPlanSummary(plan: SyncPlan): string {
         : ""
     }`
   );
-  if (plan.flags.firstAttach) lines.push("  ⚠️ 首次接入：将建立与云端的对应关系");
+  if (plan.flags.firstAttach) lines.push("  ⚠ 首次接入：将建立与云端的对应关系");
   if (plan.flags.emptyRemote) lines.push("  云端为空仓库：将创建首个提交");
   if (plan.ignored.unsafePaths && plan.ignored.unsafePaths.length > 0) {
-    lines.push(`  ⚠️ 已跳过危险路径（不落盘）：${plan.ignored.unsafePaths.join("、")}`);
+    lines.push(`  ⚠ 已跳过危险路径（不落盘）：${plan.ignored.unsafePaths.join("、")}`);
   }
   if (plan.ignored.nestedYaml.length > 0) {
     lines.push(`  子目录 yaml（透传、不决策）：${plan.ignored.nestedYaml.length}（${plan.ignored.nestedYaml.join("、")}）`);
   }
   if (plan.ignored.nonYamlLocalModified.length > 0) {
     lines.push(
-      `  ⚠️ 非团队文件本机改动不会被上传（云端为准）：${plan.ignored.nonYamlLocalModified.join("、")}`
+      `  ⚠ 非团队文件本机改动不会被上传（云端为准）：${plan.ignored.nonYamlLocalModified.join("、")}`
     );
   }
   if (plan.invalidLocalTeams.length > 0) {
-    lines.push(`  ⚠️ ${plan.invalidLocalTeams.length} 个团队文件校验失败（仍会同步，修复后可用）`);
+    lines.push(`  ⚠ ${plan.invalidLocalTeams.length} 个团队文件校验失败（仍会同步，修复后可用）`);
   }
   return lines.join("\n");
 }

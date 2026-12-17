@@ -180,7 +180,7 @@ export function registerStartTeamSessionTool(deps: AgentSessionToolsDeps): void 
       return textResult(
         `✅ 团队会话「${boot.teamName}」已启动（agent 自主模式，当前为设计阶段）。任务目标已自动设定为会话 Goal。\n` +
         `团队名：${boot.teamName}（${nameSource}）\n` +
-        (boot.nameIssue ? `⚠️ ${boot.nameIssue}\n` : "") +
+        (boot.nameIssue ? `⚠ ${boot.nameIssue}\n` : "") +
         `\n接下来按顺序推进（全程自主，无需等待用户确认）：\n` +
         `1. **任务拆分与团队设计** — 围绕 task 拆交付物、画依赖图；可自由 read 代码/文档做侦察（此模式下无读取频率限制），可自由编辑文件（写纪律见系统提示词）\n` +
         `2. **add_dynamic_member** — 逐个注册成员（name 英文小写标识符，label 中文，systemPrompt 写清职责与输出规范）\n` +

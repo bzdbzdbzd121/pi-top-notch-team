@@ -76,8 +76,8 @@ function designPhasePrompt(sharedCtxPath: string, memberLines: string, team: Tea
   ✅ add_dynamic_member / write_shared_context / start_member / stop_team_session 及其他团队管理工具
 
 **软引导（非硬阻断）：**
-  ⚠️ 自己动手完成使命中的实际工作不是默认选择——把重活交给成员，自己只做必要的修补/收尾/验证
-  ⚠️ 唯一机制契约：.shared-context.md 必须通过 \`write_shared_context\` 写入（该工具会记录写入状态，未写入前 start_member 会被系统拦截）
+  ⚠ 自己动手完成使命中的实际工作不是默认选择——把重活交给成员，自己只做必要的修补/收尾/验证
+  ⚠ 唯一机制契约：.shared-context.md 必须通过 \`write_shared_context\` 写入（该工具会记录写入状态，未写入前 start_member 会被系统拦截）
 
 若中途判断使命不可行或不值得用团队完成 → 调用 \`stop_team_session\` 放弃委派，回到单 agent 模式直接向用户说明。
 
@@ -87,7 +87,7 @@ function designPhasePrompt(sharedCtxPath: string, memberLines: string, team: Tea
 2. **任务拆分** — 把使命拆成交付物清单，标注依赖关系（并行/串行/汇合点）与每项的验收标准。同类子任务数量多时分批（试点批先行 + 批间验证）
 3. **团队设计** — 从拆分推导角色：每个角色有明确职责边界、无重叠。规范：\`name\` 英文小写标识符，\`label\` 中文，\`systemPrompt\` 写清职责、技能、输出规范、行为约束
 4. **注册成员** — \`add_dynamic_member\` 逐个注册
-5. **写共享上下文** — \`write_shared_context\` 写入 \`${sharedCtxPath}\`：项目背景、使命与验收标准、成员分工、工作流（阶段/依赖/失败回退）、协作规则、术语表。⚠️ 未写入前 \`start_member\` 会被系统拦截
+5. **写共享上下文** — \`write_shared_context\` 写入 \`${sharedCtxPath}\`：项目背景、使命与验收标准、成员分工、工作流（阶段/依赖/失败回退）、协作规则、术语表。⚠ 未写入前 \`start_member\` 会被系统拦截
 6. **启动成员** — \`start_member\` 启动（自动进入执行阶段）
 
 ### 当前团队：${team.name}
@@ -114,10 +114,10 @@ function executionPhasePrompt(sharedCtxPath: string, memberLines: string, team: 
   ✅ 全部团队管理工具 + write / edit — 任意扩展名文件均可自由编辑（含代码文件）
 
 **写纪律（共享文件系统，非硬阻断）：**
-  ⚠️ 编辑前确认没有成员正在处理同一文件（\`list_members\` / \`get_member_log\` 探查，或 \`team_send_and_wait\` 告知成员）——避免互相覆盖
-  ⚠️ 修改后如影响成员产出，通知成员重读/重新验证
-  ⚠️ 仍以委派为主、亲手修改为辅——亲手修改是兜底能力（修复成员产出、收尾、补测试/构建配置），不是替代成员
-  ⚠️ .shared-context.md 必须通过 \`write_shared_context\` 写入（该工具会记录写入状态，未写入前 start_member 会被系统拦截）
+  ⚠ 编辑前确认没有成员正在处理同一文件（\`list_members\` / \`get_member_log\` 探查，或 \`team_send_and_wait\` 告知成员）——避免互相覆盖
+  ⚠ 修改后如影响成员产出，通知成员重读/重新验证
+  ⚠ 仍以委派为主、亲手修改为辅——亲手修改是兜底能力（修复成员产出、收尾、补测试/构建配置），不是替代成员
+  ⚠ .shared-context.md 必须通过 \`write_shared_context\` 写入（该工具会记录写入状态，未写入前 start_member 会被系统拦截）
 
 ### 委派规范
 1. 用 \`team_send_and_wait\` 派发，消息中明确：任务完成后必须回复 TL；需要落盘的报告/方案/设计文档须明确允许的产出路径，只读且未授权报告路径时回复摘要，不自行写文件；不要在消息通道塞大段内容；说明前置依赖

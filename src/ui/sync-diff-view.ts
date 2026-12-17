@@ -170,7 +170,7 @@ export function syncDiffVisibleLines(state: SyncDiffViewState): string[] {
 
 export function formatSyncDiffHeader(state: SyncDiffViewState): string[] {
   const lines: string[] = [
-    `☁️ 冲突 ${state.index}/${state.total}：${state.path}`,
+    `☁ 冲突 ${state.index}/${state.total}：${state.path}`,
     ...state.summaryLines,
   ];
   if (state.displayLines.length === 0) {

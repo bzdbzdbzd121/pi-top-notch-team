@@ -598,7 +598,7 @@ function notifyReminderFailure(pi: ExtensionAPI, error: unknown): void {
     if (typeof sendMessage !== "function") return;
     const result = sendMessage.call(pi, {
       customType: "team-message",
-      content: `⚠️ 目标提醒提交失败（原因：${describeReminderFailure(error)}），已保留并将在下一次完全结算后重试。`,
+      content: `⚠ 目标提醒提交失败（原因：${describeReminderFailure(error)}），已保留并将在下一次完全结算后重试。`,
       display: true,
     });
     if (result && typeof (result as { then?: unknown }).then === "function") {
@@ -625,7 +625,7 @@ function notifyReminderUnconfirmed(pi: ExtensionAPI, error: unknown): void {
     const result = sendMessage.call(pi, {
       customType: "team-message",
       content:
-        `⚠️ 目标提醒未确认（原因：${describeReminderFailure(error)}）。` +
+        `⚠ 目标提醒未确认（原因：${describeReminderFailure(error)}）。` +
         "pi 当前版本不提供 sendUserMessage 的可观察结果，未将其他 agent_start 视为确认；在确认或会话/目标重置前不会再次提交该提醒。",
       display: true,
     });

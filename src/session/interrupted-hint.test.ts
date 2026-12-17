@@ -301,9 +301,9 @@ describe("buildHintEntry / buildFooterText", () => {
   });
 
   it("footer text: short while always executable", () => {
-    expect(buildFooterText([candidate()])).toBe("⚠️ 团队会话未恢复 — /team resume --all");
+    expect(buildFooterText([candidate()])).toBe("⚠ 团队会话未恢复 — /team resume --all");
     expect(buildFooterText([candidate(), candidate({ sessionId: "s2" })])).toBe(
-      "⚠️ 2 个团队会话未恢复 — /team resume --all"
+      "⚠ 2 个团队会话未恢复 — /team resume --all"
     );
   });
 
@@ -488,7 +488,7 @@ describe("maybeShowInterruptedHint — 接线判定", () => {
     const result = maybeShowInterruptedHint(deps);
 
     expect(result.appended).toBe(true);
-    expect(deps.setFooter).toHaveBeenCalledWith("⚠️ 团队会话未恢复 — /team resume --all");
+    expect(deps.setFooter).toHaveBeenCalledWith("⚠ 团队会话未恢复 — /team resume --all");
     expect(deps.appendEntry).toHaveBeenCalledTimes(1);
     const [customType, data] = (deps.appendEntry as any).mock.calls[0];
     expect(customType).toBe(TEAM_RESUME_HINT_CUSTOM_TYPE);
@@ -563,7 +563,7 @@ describe("maybeShowInterruptedHint — 接线判定", () => {
     const result = maybeShowInterruptedHint(deps);
     expect(result).toEqual({ candidates: 1, appended: false });
     // 底栏照常显示（它是「现在仍有效」的实时信号）
-    expect(deps.setFooter).toHaveBeenCalledWith("⚠️ 团队会话未恢复 — /team resume --all");
+    expect(deps.setFooter).toHaveBeenCalledWith("⚠ 团队会话未恢复 — /team resume --all");
     expect(deps.appendEntry).not.toHaveBeenCalled();
   });
 
