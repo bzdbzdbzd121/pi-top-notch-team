@@ -309,7 +309,7 @@ describe("阶段 3 启动检测：判定层", () => {
 describe("阶段 3 通知文案（§7.F）", () => {
   it("云端有更新 → 固定句式（不列团队名、不兼报本机未备份）", () => {
     expect(formatDetectNotification({ kind: "updates", behind: 2 })).toBe(
-      "☁️ 云端有 2 个提交尚未同步到本机（运行 /team sync 查看并同步）"
+      "☁ 云端有 2 个提交尚未同步到本机（运行 /team sync 查看并同步）"
     );
   });
 
@@ -326,7 +326,7 @@ describe("阶段 3 通知文案（§7.F）", () => {
       },
     });
     expect(text).toBe(
-      "☁️ 云同步暂不可用：认证失败或凭据缺失。配置 git 凭据（SSH key / credential helper）后重试（运行 /team sync status 查看详情）"
+      "☁ 云同步暂不可用：认证失败或凭据缺失。配置 git 凭据（SSH key / credential helper）后重试（运行 /team sync status 查看详情）"
     );
   });
 
@@ -337,7 +337,7 @@ describe("阶段 3 通知文案（§7.F）", () => {
         classification: { kind: "persistent", reason: "unknown", message: "未识别的 git 失败", fix: null },
       },
     });
-    expect(text).toBe("☁️ 云同步暂不可用：未识别的 git 失败（运行 /team sync status 查看详情）");
+    expect(text).toBe("☁ 云同步暂不可用：未识别的 git 失败（运行 /team sync status 查看详情）");
   });
 
   it("静默结果 → 无通知文案", () => {
@@ -360,7 +360,7 @@ describe("阶段 3 挂载层：scheduleCloudDetection", () => {
     expect(callsAfterFirst).toBeGreaterThan(0);
     expect(inform).toHaveBeenCalledTimes(1);
     expect(inform.mock.calls[0][1]).toBe("info"); // 有更新 = 提示级
-    expect(String(inform.mock.calls[0][0])).toContain("☁️ 云端有 2 个提交尚未同步到本机");
+    expect(String(inform.mock.calls[0][0])).toContain("☁ 云端有 2 个提交尚未同步到本机");
 
     for (const reason of ["new", "fork", "resume", "startup"]) {
       const { session: s, notify } = session({ reason });
@@ -484,7 +484,7 @@ describe("阶段 3 挂载层：scheduleCloudDetection", () => {
     scheduleCloudDetection(s, detectOptions(runner));
     await flush();
     expect(notify).toHaveBeenCalledTimes(1);
-    expect(String(notify.mock.calls[0][0])).toContain("☁️ 云同步暂不可用");
+    expect(String(notify.mock.calls[0][0])).toContain("☁ 云同步暂不可用");
     expect(String(notify.mock.calls[0][0])).toContain("配置 git 凭据"); // 修法原文
     expect(notify.mock.calls[0][1]).toBe("warning"); // 持久缺陷 = 警告级
   });

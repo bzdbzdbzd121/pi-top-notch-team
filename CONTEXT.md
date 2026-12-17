@@ -64,7 +64,7 @@ A dispatch-time mechanism: when a Member is idle and about to receive a new prom
 _Avoid_: auto-compact (pi's own built-in per-session feature), context cleanup
 
 **Compacting** (压缩中):
-A Member operational state (`idle` / `working` / `compacting` / `crashed` / `stopped`) entered when Auto-Compaction starts and exited when the compaction RPC responds (or times out). Counts as busy for all-idle wait logic (`wait_and_get_member_status`, `team_send_and_wait`). Shown as 🗜️ in the team status widget and Member Inspector. The compaction turn's own RPC events are shielded so they don't corrupt the state machine.
+A Member operational state (`idle` / `working` / `compacting` / `crashed` / `stopped`) entered when Auto-Compaction starts and exited when the compaction RPC responds (or times out). Counts as busy for all-idle wait logic (`wait_and_get_member_status`, `team_send_and_wait`). Shown as 🗜 in the team status widget and Member Inspector. The compaction turn's own RPC events are shielded so they don't corrupt the state machine.
 _Avoid_: compressing, summarizing
 
 **Member Inspector** (成员检视浮窗):

@@ -21,7 +21,7 @@ export function createEditModeWidget(teamName: string): EditModeWidget {
   let currentTheme: { fg: (...args: any[]) => string } | null = null;
 
   function buildLines(theme: { fg: (...args: any[]) => string }): string[] {
-    const title = `✏️ EDIT MODE — ${teamName}`;
+    const title = `✏ EDIT MODE — ${teamName}`;
     const hint = "用自然语言描述修改, TL 引导完成 | /team done 退出";
     const titleVw = visibleWidth(title);
     const hintVw = visibleWidth(hint);

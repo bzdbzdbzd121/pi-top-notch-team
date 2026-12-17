@@ -377,7 +377,7 @@ export function formatConflictRpcOverview(diff: ConflictDiff): string {
   if (diff.diffText.length > 0) {
     lines.push(`  差异已生成（${diff.diffText.split("\n").length} 行）——差异视图仅在 TUI 模式下可用`);
   } else if (diff.error) {
-    lines.push(`  ⚠️ 差异生成失败（${diff.error}），请按下方命令自行比较`);
+    lines.push(`  ⚠ 差异生成失败（${diff.error}），请按下方命令自行比较`);
   }
   // 工作区 = teams/ 目录本身，提交树里的路径就是顶层文件名（不要再加 `teams/` 前缀，
   // 否则用户照抄会得到 `fatal: path 'teams/x.yaml' does not exist`）。路径加引号以便
@@ -482,7 +482,7 @@ export function formatFinalPlanSummary(
     for (const path of conflicts) {
       const entry = decisionByPath.get(path);
       if (!entry) {
-        lines.push(`    - ${path}：⚠️ 尚未决策（不应出现）`);
+        lines.push(`    - ${path}：⚠ 尚未决策（不应出现）`);
         continue;
       }
       lines.push(

@@ -181,7 +181,7 @@ describe("start_member 会话事实附注（阶段 4）", () => {
     const result = await startMember.execute("call-1", { name: "coder" });
     const text = result.content[0].text;
 
-    expect(text).toContain("⚠️ 会话：未续接（成员以全新会话启动）。");
+    expect(text).toContain("⚠ 会话：未续接（成员以全新会话启动）。");
     expect(text).toContain("旧上下文不可用，请重新交代必要背景。");
     expect(text).not.toContain("已续接");
     expect(result.details).toMatchObject({

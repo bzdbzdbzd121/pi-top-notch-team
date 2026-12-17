@@ -191,7 +191,7 @@ export function createMessageChannel(deps: MessageChannelDeps): MessageChannel {
       // 禁用团队会刷屏为已知噪音，方案已记录；输入端由回执上限收口）。
       pi.sendMessage({
         customType: "team-route",
-        content: `⚠️ 成员 ${from}→${to} 的消息被拦截（该团队已禁用成员互发）；成员需改为回复 TL 或经 stop_member+start_member 刷新策略`,
+        content: `⚠ 成员 ${from}→${to} 的消息被拦截（该团队已禁用成员互发）；成员需改为回复 TL 或经 stop_member+start_member 刷新策略`,
         display: true,
       });
       // sender 回执（D1）：拒绝闭环。crashed/stopped 的成员不再派发（进程已

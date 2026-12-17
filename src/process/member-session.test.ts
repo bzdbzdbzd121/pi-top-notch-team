@@ -864,7 +864,7 @@ describe("formatArchiveScanPreview / formatArchiveCleanupResult", () => {
       freedBytes: 10,
     });
     expect(withFailure).toContain("已清理 1 个归档目录");
-    expect(withFailure).toContain("⚠️ 1 个未能删除");
+    expect(withFailure).toContain("⚠ 1 个未能删除");
     expect(withFailure).toContain(join(root, "c"));
     expect(withFailure).toContain("EBUSY: resource busy");
 

@@ -159,7 +159,7 @@ describe("/team clean（阶段 3）", () => {
 
     const text = notifications(ctx);
     expect(text).toContain("已清理 1 个归档目录");
-    expect(text).toContain("⚠️ 1 个未能删除");
+    expect(text).toContain("⚠ 1 个未能删除");
     expect(text).toContain(a2);
     expect(text).toContain("EBUSY: resource busy or locked");
     // 失败时以 warning 呈现

@@ -186,7 +186,7 @@ export async function handleResume(
   const teamName = dirTeamName ?? manifest.teamName;
   if (dirTeamName && dirTeamName !== manifest.teamName) {
     ctx.ui.notify(
-      `⚠️ 会话目录名「${dirTeamName}」与清单记录「${manifest.teamName}」不一致，已按目录名恢复（恢复后清单会被修正）。`,
+      `⚠ 会话目录名「${dirTeamName}」与清单记录「${manifest.teamName}」不一致，已按目录名恢复（恢复后清单会被修正）。`,
       "warning"
     );
   }
@@ -288,7 +288,7 @@ export async function handleResume(
   };
 
   const orphanNote = killedOrphans.length > 0 ? `\n已清理 ${killedOrphans.length} 个残留成员进程（${killedOrphans.join(", ")}）。` : "";
-  const failNote = failed.length > 0 ? `\n⚠️ ${failed.length} 个成员重启失败（${failed.join(", ")}）——TL 可用 start_member 重试。` : "";
+  const failNote = failed.length > 0 ? `\n⚠ ${failed.length} 个成员重启失败（${failed.join(", ")}）——TL 可用 start_member 重试。` : "";
   ctx.ui.notify(
     `团队会话 "${teamName}" (${manifest.sessionId}) 已恢复。\n` +
       `${restarted.length} 个成员已带着完整上下文重启${restarted.length > 0 ? `（${restarted.join(", ")}）` : ""}。${orphanNote}${failNote}\n` +

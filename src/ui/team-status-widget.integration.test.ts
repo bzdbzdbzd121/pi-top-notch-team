@@ -121,7 +121,7 @@ describe("team-status-widget integration (tracker → widget live path)", () => 
     h.emit("coder", { type: "message_update", assistantMessageEvent: { type: "text_delta" } });
     h.emit("coder", { type: "tool_execution_end" });
     await vi.advanceTimersByTimeAsync(300);
-    expect(h.middle()).toContain("✏️");
+    expect(h.middle()).toContain("✏");
 
     h.emit("coder", { type: "agent_end" });
     h.memberOpsStates.set("coder", "idle");

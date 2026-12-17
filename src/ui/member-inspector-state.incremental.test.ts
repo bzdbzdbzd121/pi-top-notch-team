@@ -324,7 +324,7 @@ describe("P1-③ 增量刷新：边界指纹 + 流式尾部规则", () => {
   it("emoji / ZWJ sequences stay byte-identical in incremental tail", () => {
     const cache = createBodyBuildCache();
     const opts = mkOpts();
-    const msgs = [userMsg("👍👨👩👧👦❤️ flag 🇨🇳"), assistantMsg([textBlock("🚀 火箭 + ZWJ 👩\u200d💻")])];
+    const msgs = [userMsg("👍👨👩👧👦\u2764\uFE0F flag 🇨🇳"), assistantMsg([textBlock("🚀 火箭 + ZWJ 👩\u200d💻")])];
     expectSameAsFull(cache, msgs, opts, "full");
     expectSameAsFull(cache, [...msgs, toolResultMsg("bash", "尾部 emoji 🎉")], opts, "incremental");
   });

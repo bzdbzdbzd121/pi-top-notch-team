@@ -341,7 +341,7 @@ export function createMemberEventHandler(
           : "";
       deps.pi.sendMessage({
         customType: "team-route",
-        content: `⚠️ 成员 "${memberName}" 拒收了消息通道下发的 prompt${mergedNote}，消息未送达（已丢失，请稍后重试）。\n原因：${reason}\n已查询成员实际状态并按实际恢复；若成员仍在压缩，积压消息将在压缩结束后自动补发。`,
+        content: `⚠ 成员 "${memberName}" 拒收了消息通道下发的 prompt${mergedNote}，消息未送达（已丢失，请稍后重试）。\n原因：${reason}\n已查询成员实际状态并按实际恢复；若成员仍在压缩，积压消息将在压缩结束后自动补发。`,
         display: true,
       });
       // State correction: ask the member (get_state.isCompacting) instead of
@@ -706,7 +706,7 @@ async function correctStateAfterPromptRejection(
   if (isCompacting === null) {
     deps.pi.sendMessage({
       customType: "team-route",
-      content: `⚠️ 查询成员 "${memberName}" 实际状态失败，已按保守选择恢复为 idle。若该成员实际仍在压缩，请稍后检视其状态。`,
+      content: `⚠ 查询成员 "${memberName}" 实际状态失败，已按保守选择恢复为 idle。若该成员实际仍在压缩，请稍后检视其状态。`,
       display: true,
     });
   }
@@ -746,7 +746,7 @@ function drainPendingOnProcessExit(memberName: string, deps: EventHandlerDeps): 
   const summary = pending.map((m) => m.content.slice(0, 60)).join(" | ");
   deps.pi.sendMessage({
     customType: "team-message",
-    content: `⚠️ 成员 "${memberName}" 进程已退出，其待派发队列中的 ${pending.length} 条消息已移除（概要：${summary}）。进程重启后请重新派发。`,
+    content: `⚠ 成员 "${memberName}" 进程已退出，其待派发队列中的 ${pending.length} 条消息已移除（概要：${summary}）。进程重启后请重新派发。`,
     display: true,
   });
 }
@@ -766,7 +766,7 @@ function drainCoalescerOnProcessExit(memberName: string, deps: EventHandlerDeps)
   if (drained.length === 0) return;
   deps.pi.sendMessage({
     customType: "team-message",
-    content: `⚠️ 成员 "${memberName}" 进程已退出，其待派发合并包中的 ${drained.length} 条消息未送达（已丢弃，不补发）。`, display: true,
+    content: `⚠ 成员 "${memberName}" 进程已退出，其待派发合并包中的 ${drained.length} 条消息未送达（已丢弃，不补发）。`, display: true,
   });
 }
 
@@ -1002,8 +1002,8 @@ export function closeCompactionAndFlush(deps: CompactionCloseDeps, memberName: s
       customType: "team-message",
       content:
         flushed.length > 0
-          ? `⚠️ 成员 "${memberName}" 的压缩已于 ${minutes} 分钟后结束，积压消息已自动补发。`
-          : `⚠️ 成员 "${memberName}" 的压缩已于 ${minutes} 分钟后结束。`,
+          ? `⚠ 成员 "${memberName}" 的压缩已于 ${minutes} 分钟后结束，积压消息已自动补发。`
+          : `⚠ 成员 "${memberName}" 的压缩已于 ${minutes} 分钟后结束。`,
       display: true,
     });
   }
@@ -1222,7 +1222,7 @@ export function createSendToMember(
     const summary = pending.map((m) => m.content.slice(0, 60)).join(" | ");
     pi.sendMessage({
       customType: "team-message",
-      content: `⚠️ 成员 "${memberName}" 压缩超时上限，${pending.length} 条已排队任务已放弃（概要：${summary}）。请 stop_member 或 /team stop 后 /team resume 恢复。`,
+      content: `⚠ 成员 "${memberName}" 压缩超时上限，${pending.length} 条已排队任务已放弃（概要：${summary}）。请 stop_member 或 /team stop 后 /team resume 恢复。`,
       display: true,
     });
   }

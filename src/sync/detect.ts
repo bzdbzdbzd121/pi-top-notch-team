@@ -138,12 +138,12 @@ function notifyOutcome(session: DetectSession, outcome: DetectOutcome): void {
 /** 通知文案（纯函数，方案 §7.F 定稿）。静默结果返回 null。 */
 export function formatDetectNotification(outcome: DetectOutcome): string | null {
   if (outcome.kind === "updates") {
-    return `☁️ 云端有 ${outcome.behind} 个提交尚未同步到本机（运行 /team sync 查看并同步）`;
+    return `☁ 云端有 ${outcome.behind} 个提交尚未同步到本机（运行 /team sync 查看并同步）`;
   }
   if (outcome.kind === "persistent") {
     const { message, fix } = outcome.failure.classification;
     const detail = fix ? `${message}。${fix}` : message;
-    return `☁️ 云同步暂不可用：${detail}（运行 /team sync status 查看详情）`;
+    return `☁ 云同步暂不可用：${detail}（运行 /team sync status 查看详情）`;
   }
   return null;
 }

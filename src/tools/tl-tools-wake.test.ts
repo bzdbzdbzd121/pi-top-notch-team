@@ -356,7 +356,7 @@ describe("休眠词面（阶段 2 验收 10：TTL 可见文本）", () => {
 
     expect(text).toContain("💤 a: 休眠");
     expect(text).toContain("无需 start_member");
-    expect(text).not.toContain("⏹️");
+    expect(text).not.toContain("⏹");
   });
 
   it("get_member_log：休眠成员不唤醒，返回说明（含空闲时长），零 RPC", async () => {

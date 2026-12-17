@@ -208,7 +208,7 @@ export function createMemberWakeService(deps: MemberWakeDeps): MemberWakeService
     // 可执行出路（阶段 2 审查 M1）：自动唤醒停了也必须说清怎么人工恢复。
     safe(() =>
       deps.notifyTl(
-        `⚠️ 成员 "${name}" 自动唤醒失败（${reason}）${lostNote}${mergedNote}。` +
+        `⚠ 成员 "${name}" 自动唤醒失败（${reason}）${lostNote}${mergedNote}。` +
           `可手动 start_member("${name}") 重试（手动启动不受自动唤醒暂停限制）；` +
           `仍不行时用 start_member({name: "${name}", fresh: true}) 丢弃其对话重新开始，或先 stop_member 再 start_member。`
       )
@@ -461,7 +461,7 @@ export function createMemberWakeService(deps: MemberWakeDeps): MemberWakeService
       );
       safe(() =>
         deps.notifyTl(
-          `⚠️ 成员 "${name}" 已唤醒，但未能续接休眠前的会话（会话文件不匹配或消息条数减少）。` +
+          `⚠ 成员 "${name}" 已唤醒，但未能续接休眠前的会话（会话文件不匹配或消息条数减少）。` +
             `当前上下文可能不是休眠前的完整对话；需要完整上下文时可用 get_member_log 核对后再决定是否重派任务。`
         )
       );

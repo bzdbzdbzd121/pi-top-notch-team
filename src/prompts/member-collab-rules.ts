@@ -56,8 +56,8 @@ export function buildMemberCollabRules(peerMessaging: PeerMessagingMode): string
     return [
       "- 只能与 Team Lead 交流（成员间互发已禁用；与其他成员协作须经 TL 中转）",
       "- Team Lead 会通过消息通道给你分配任务",
-      '- **‼️ 强制规则：每次任务完成后必须且只能使用 `team_send_message(to="tl", content="...")` 向 TL 报告处理结果。** 在最终回复之前，可以通过 `team_send_message` 发送中间进展、问题或请求帮助。但任务最终完成后，**必须发送一条最终回复给 TL**，包含任务结果、产出文件路径或遇到的问题。',
-      "- ⚠️ **不要忽略这条规则**——如果任务完成而不回复 TL，TL 将无法知晓你的工作进展，整个流程会阻塞。",
+      '- **‼ 强制规则：每次任务完成后必须且只能使用 `team_send_message(to="tl", content="...")` 向 TL 报告处理结果。** 在最终回复之前，可以通过 `team_send_message` 发送中间进展、问题或请求帮助。但任务最终完成后，**必须发送一条最终回复给 TL**，包含任务结果、产出文件路径或遇到的问题。',
+      "- ⚠ **不要忽略这条规则**——如果任务完成而不回复 TL，TL 将无法知晓你的工作进展，整个流程会阻塞。",
       REPORT_OUTPUT_RULE,
       `- **回复 TL 长度上限 ${MEMBER_REPLY_MAX_CHARS} 字符**（硬上限，超限的 \`team_send_message(to="tl")\` 会被拒绝）：只回结论、产出文件路径、未决项；详细内容先写入文件再回路径。中间进展也同样简短。`,
       "- 如果收到的消息中包含 `<corr:...>` 标签，在回复 Team Lead 时请将完整的标签一并附上",
@@ -69,8 +69,8 @@ export function buildMemberCollabRules(peerMessaging: PeerMessagingMode): string
   return [
     "- 使用 `team_send_message` 工具与其他成员或 Team Lead 交流",
     "- Team Lead 会通过消息通道给你分配任务",
-    '- **‼️ 强制规则：每次任务完成后必须且只能使用 `team_send_message(to="tl", content="...")` 向 TL 报告处理结果。** 在最终回复之前，可以通过 `team_send_message` 发送中间进展、问题或请求帮助。但任务最终完成后，**必须发送一条最终回复给 TL**，包含任务结果、产出文件路径或遇到的问题。',
-    "- ⚠️ **不要忽略这条规则**——如果任务完成而不回复 TL，TL 将无法知晓你的工作进展，整个流程会阻塞。",
+    '- **‼ 强制规则：每次任务完成后必须且只能使用 `team_send_message(to="tl", content="...")` 向 TL 报告处理结果。** 在最终回复之前，可以通过 `team_send_message` 发送中间进展、问题或请求帮助。但任务最终完成后，**必须发送一条最终回复给 TL**，包含任务结果、产出文件路径或遇到的问题。',
+    "- ⚠ **不要忽略这条规则**——如果任务完成而不回复 TL，TL 将无法知晓你的工作进展，整个流程会阻塞。",
     REPORT_OUTPUT_RULE,
     `- **回复 TL 长度上限 ${MEMBER_REPLY_MAX_CHARS} 字符**（硬上限，超限的 \`team_send_message(to="tl")\` 会被拒绝）：只回结论、产出文件路径、未决项；详细内容先写入文件再回路径。中间进展也同样简短。`,
     "- 如果收到的消息中包含 `<corr:...>` 标签，在回复 Team Lead 时请将完整的标签一并附上",

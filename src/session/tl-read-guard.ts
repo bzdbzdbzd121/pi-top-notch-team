@@ -236,7 +236,7 @@ export function createDesignReadGuard(options: DesignReadGuardOptions = {}): Des
           block: true,
           ...(first ? { firstBlock: true } : {}),
           reason:
-            `⚠️ 设计阶段已累计 ${readCount} 次非文档 read（代码/项目文件读取）。作为团队设计师，反复读取项目文件会偏离设计职责——请确认是否真的需要读取该文件：\n` +
+            `⚠ 设计阶段已累计 ${readCount} 次非文档 read（代码/项目文件读取）。作为团队设计师，反复读取项目文件会偏离设计职责——请确认是否真的需要读取该文件：\n` +
             `• 若确需查证（如项目结构、需求细节）→ 直接再次调用 read 即可，本次为单次提醒，不会持续拦截；\n` +
             `• 若已进入代码分析 → 请停止，先与用户对齐需求；代码分析由执行阶段的 Member 完成。\n` +
             `• 读取 .md 文档（README/ADR/需求文档）不计数、不拦截。\n` +
@@ -330,7 +330,7 @@ export function createTlReadGuard(options: TlReadGuardOptions = {}): TlReadGuard
           block: true,
           firstBlock: true,
           reason:
-            `⚠️ 检测到你在尚未派发任何任务的情况下已连续调用 ${callCount} 次非管理工具（如 read/bash/search 等；当前上限 ${threshold} 次/回合）。` +
+            `⚠ 检测到你在尚未派发任何任务的情况下已连续调用 ${callCount} 次非管理工具（如 read/bash/search 等；当前上限 ${threshold} 次/回合）。` +
             `作为 Team Lead，代码分析/排查工作必须通过 team_send_and_wait 分派给 Member 完成，而不是自己动手。\n` +
             `• 立即停止当前分析，改用 team_send_and_wait 把任务派给合适的 Member。\n` +
             `• 在派发任务之前，后续工具调用都会被持续拦截（这是提醒不是围墙——派发后全部恢复）。\n` +

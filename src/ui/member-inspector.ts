@@ -297,7 +297,7 @@ export class MemberInspectorComponent {
    * ref) triple, so any structural change rebuilds exactly once; the
    * streaming flush (same pieces) reuses the cached array at O(1).
    *
-   * ⚠️ 键约定（审查 ②）：键用 pending.length 而非 pending 数组引用 —— 依赖
+   * ⚠ 键约定（审查 ②）：键用 pending.length 而非 pending 数组引用 —— 依赖
    * 「pending 内容不可变」约定：pendingCompletions 只通过 completeLiveMessage
    * push（长度+1）或 reconcilePending/clearStreaming 整体替换（引用变化）
    * 更新，元素从不原地修改；live 内容由 applyLiveDelta 原地增长，但其引用
@@ -1287,7 +1287,7 @@ export class MemberInspectorComponent {
         // `\n` 兜底：kitty 协议激活后 pi-tui 不再将 `\n` 识别为 enter（被当作
         // shift+enter 映射），LF 编码混合终端下会吞键——字面单字节兜底放行。
         // 非 kitty 下 matchesKey 已覆盖，此处幂等。
-        // ⚠️ 必须位于任何未来 ctrl+j 分支之后（legacy 终端 ctrl+j 即 \n）。
+        // ⚠ 必须位于任何未来 ctrl+j 分支之后（legacy 终端 ctrl+j 即 \n）。
         this.sendInput("auto");
         return;
       } else if (matchesKey(data, Key.backspace)) {
@@ -1320,7 +1320,7 @@ export class MemberInspectorComponent {
         this.sendControl("compact");
         return;
       } else {
-        // ⚠️ 不得拦截 modifyOtherKeys `CSI 27;m;72/70~` 键形：level 2 对可打印
+        // ⚠ 不得拦截 modifyOtherKeys `CSI 27;m;72/70~` 键形：level 2 对可打印
         // 键按结果字符编码（`27;2;72~` = Shift+H），它们不是 Home/End——曾把
         // 72/70 误映射为 Home/End 拦截，导致 Shift+H/F 在主输入路径丢字符。
         // 该键形必须继续走下方 decodePrintableKey 既有路径（plain/shift → 'H'/'F'；

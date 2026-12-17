@@ -17,8 +17,8 @@ const LENGTH_RULE =
 const ALLOWED_RULES = [
   "- 使用 `team_send_message` 工具与其他成员或 Team Lead 交流",
   "- Team Lead 会通过消息通道给你分配任务",
-  "- **‼️ 强制规则：每次任务完成后必须且只能使用 `team_send_message(to=\"tl\", content=\"...\")` 向 TL 报告处理结果。** 在最终回复之前，可以通过 `team_send_message` 发送中间进展、问题或请求帮助。但任务最终完成后，**必须发送一条最终回复给 TL**，包含任务结果、产出文件路径或遇到的问题。",
-  "- ⚠️ **不要忽略这条规则**——如果任务完成而不回复 TL，TL 将无法知晓你的工作进展，整个流程会阻塞。",
+  "- **‼ 强制规则：每次任务完成后必须且只能使用 `team_send_message(to=\"tl\", content=\"...\")` 向 TL 报告处理结果。** 在最终回复之前，可以通过 `team_send_message` 发送中间进展、问题或请求帮助。但任务最终完成后，**必须发送一条最终回复给 TL**，包含任务结果、产出文件路径或遇到的问题。",
+  "- ⚠ **不要忽略这条规则**——如果任务完成而不回复 TL，TL 将无法知晓你的工作进展，整个流程会阻塞。",
   "- **输出报告、方案、设计文档时**，仅在 TL 明确允许的报告路径写入文件，然后向 TL 告知路径；只读任务未授权报告路径时，直接回复摘要，不自行写文件。不要将大量内容直接嵌入消息通道。",
   LENGTH_RULE,
   "- 如果收到的消息中包含 `<corr:...>` 标签，在回复 Team Lead 时请将完整的标签一并附上",
@@ -70,7 +70,7 @@ describe("buildMemberCollabRules", () => {
 
   it("tl-only 态：强制规则（两态不变红线）与 corr/输出报告/重大变更行仍在", () => {
     const rows = buildMemberCollabRules("tl-only");
-    expect(rows.some((r) => r.includes("**‼️ 强制规则："))).toBe(true);
+    expect(rows.some((r) => r.includes("**‼ 强制规则："))).toBe(true);
     expect(rows.some((r) => r.includes("<corr:...>"))).toBe(true);
     expect(rows.some((r) => r.includes("**输出报告、方案、设计文档时**"))).toBe(true);
     expect(rows.some((r) => r.includes("重大变更需先向 Team Lead 汇报"))).toBe(true);

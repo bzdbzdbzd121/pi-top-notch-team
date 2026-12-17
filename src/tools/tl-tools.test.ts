@@ -1368,7 +1368,7 @@ describe("registerTlTools", () => {
       // Should show both members with warning since none resolved
       expect(result.content[0].text).toContain("security-reviewer");
       expect(result.content[0].text).toContain("perf-reviewer");
-      expect(result.content[0].text).toContain("⚠️");
+      expect(result.content[0].text).toContain("⚠");
     });
 
     it("team_send_and_wait all-idle gate: deadline expiry returns partial + stuck-member diagnostic (Phase 1)", {"timeout": 5000}, async () => {
@@ -1570,7 +1570,7 @@ describe("registerTlTools", () => {
         expect.objectContaining({ to: "planner" })
       );
       // 首行醒目警告 + 逐条字段级原因
-      expect(result.content[0].text).toContain("⚠️ 3 个任务条目无效已被丢弃");
+      expect(result.content[0].text).toContain("⚠ 3 个任务条目无效已被丢弃");
       expect(result.content[0].text).toContain("tasks[1] 缺少有效的 to 与 content 字段，已丢弃");
       expect(result.content[0].text).toContain("tasks[2] 不是对象，已丢弃");
       expect(result.content[0].text).toContain("tasks[3] 缺少有效的 to 与 content 字段，已丢弃");
@@ -2041,7 +2041,7 @@ describe("registerTlTools", () => {
       const result = await promise;
       expect(settled).toBe(true);
       expect(result.details.partial).toBe(true);
-      expect(result.content[0].text).toContain("⚠️ 未收到回复");
+      expect(result.content[0].text).toContain("⚠ 未收到回复");
     });
 
     it("门控打开时取用未回复成员的最后文本：[name reply]，不误报未收到回复", async () => {
@@ -2321,7 +2321,7 @@ describe("registerTlTools", () => {
 
       const result = await executeSendAndWait();
       // 前缀保留（模型与既有断言依赖），仅括号内原因按状态区分。
-      expect(result.content[0].text).toContain(`⚠️ 未收到回复（${reason}）`);
+      expect(result.content[0].text).toContain(`⚠ 未收到回复（${reason}）`);
       expect(result.content[0].text).not.toContain("（任务完成，未生成报告）");
     });
 
@@ -2387,7 +2387,7 @@ describe("registerTlTools", () => {
 
         expect(result.content[0].text).toContain("等待超时");
         expect(result.content[0].text).toContain(
-          "⚠️ 未收到回复（等待超时，成员仍在运行）"
+          "⚠ 未收到回复（等待超时，成员仍在运行）"
         );
         expect(result.content[0].text).not.toContain("成员已结束但未通过");
       } finally {
@@ -2413,7 +2413,7 @@ describe("registerTlTools", () => {
 
       const result = await executeSendAndWait();
       const text = result.content[0].text;
-      expect(text).toContain("⚠️ 未收到回复（成员仍在运行）");
+      expect(text).toContain("⚠ 未收到回复（成员仍在运行）");
       expect(text).not.toContain("等待超时");
     });
   });

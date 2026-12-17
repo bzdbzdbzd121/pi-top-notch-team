@@ -190,7 +190,7 @@ describe("中断团队会话提示 — 启动接线（阶段 3）", () => {
 
     await sessionStart({ type: "session_start", reason: "startup" }, ctx);
 
-    expect(statusCalls(ctx)).toEqual([[TEAM_RESUME_HINT_STATUS_KEY, "⚠️ 团队会话未恢复 — /team resume --all"]]);
+    expect(statusCalls(ctx)).toEqual([[TEAM_RESUME_HINT_STATUS_KEY, "⚠ 团队会话未恢复 — /team resume --all"]]);
     const appendEntry = pi.appendEntry as ReturnType<typeof vi.fn>;
     expect(appendEntry).toHaveBeenCalledTimes(1);
     const [customType, data] = appendEntry.mock.calls[0];
@@ -325,7 +325,7 @@ describe("中断团队会话提示 — 启动接线（阶段 3）", () => {
     expect(rendered).toContain("/team resume --all");
     // 底栏仍是「N 个未恢复 + 最短命令」
     expect(statusCalls(ctx)).toEqual([
-      [TEAM_RESUME_HINT_STATUS_KEY, "⚠️ 5 个团队会话未恢复 — /team resume --all"],
+      [TEAM_RESUME_HINT_STATUS_KEY, "⚠ 5 个团队会话未恢复 — /team resume --all"],
     ]);
   });
 
@@ -491,7 +491,7 @@ describe("中断团队会话提示 — 启动接线（阶段 3）", () => {
 
     // 呈现 1 次 + 失败清除 1 次（调用仍被 mock 记录）+ 重试成功 1 次
     expect(statusCalls(ctx)).toEqual([
-      [TEAM_RESUME_HINT_STATUS_KEY, "⚠️ 团队会话未恢复 — /team resume --all"],
+      [TEAM_RESUME_HINT_STATUS_KEY, "⚠ 团队会话未恢复 — /team resume --all"],
       [TEAM_RESUME_HINT_STATUS_KEY, undefined],
       [TEAM_RESUME_HINT_STATUS_KEY, undefined],
     ]);

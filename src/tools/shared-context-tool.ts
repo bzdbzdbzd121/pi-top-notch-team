@@ -108,7 +108,7 @@ export function registerSharedContextTool(pi: ExtensionAPI): void {
             text:
               `共享上下文已写入 ${path}（${params.content.length} 字符）。\n` +
               `✅ 现在可以调用 start_member 启动成员了。\n` +
-              `ℹ️ 后续如需更新：再次调用本工具，然后通过 team_send_and_wait 通知所有成员重新阅读 .shared-context.md。`,
+              `ℹ 后续如需更新：再次调用本工具，然后通过 team_send_and_wait 通知所有成员重新阅读 .shared-context.md。`,
           },
         ],
       };

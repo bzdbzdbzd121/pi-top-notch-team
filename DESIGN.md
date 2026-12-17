@@ -296,7 +296,7 @@ All subcommands are registered as a single `/team` command via `registerCommand(
 **Flow:**
 1. User types `/team edit <name>`
 2. Reads existing team definition
-3. Sets `editingTeamName`, installs **edit-mode widget** (bordered widget `✏️ EDIT MODE — <name>` above editor)
+3. Sets `editingTeamName`, installs **edit-mode widget** (bordered widget `✏ EDIT MODE — <name>` above editor)
 4. Injects instructions via `before_agent_start` — includes workflow modification prompts
 5. TL discusses changes with user (member changes, workflow changes: add/remove/modify stages, loops, strictness)
 6. On confirmation, TL calls `update_team_definition` tool with optional `workflow` field
@@ -397,7 +397,7 @@ The TL follows the **Orchestration Playbook** (`src/prompts/orchestration-playbo
 4. `pi.setActiveTools([...filter out tlToolNames])` — deactivate TL tools
 5. `markManifestStopped(team, sessionId)` — mark `session.json` as `stopped`; **the session directory is PRESERVED** (member contexts + shared context stay resumable via `/team resume`; see ADR-0004). Dynamic sessions reset `teamCtx.isDynamicSession = false`
 6. `endSession()` + `resetGoal()` + `resetManifestRuntimeContext()` — clear in-memory state. **Before that**, if a session was active, `teamCtx.sessionEndedNotice = true` — a one-shot notice consumed by the next `before_agent_start`
-7. `before_agent_start` handler remains registered but checks `session.active` to skip injection — except the **one-shot session-ended banner**: when `sessionEndedNotice` is set and no session is active, the next turn's prompt gets a ⚠️ banner (「团队会话已结束…团队工具已停用…请以普通模式继续」) so the TL stops acting as Team Lead and stops calling deactivated team tools (which would otherwise fail with the cryptic `Tool xxx not found`). It rides the next user-initiated turn — **no new conversation is triggered**. Consumed exactly once; cleared silently if a new session starts first. **Edge-case guards** (stale notice in replaced conversations): `session_start` with `reason: "new"` drops a pending notice (a fresh `/new` conversation has no team history); at consumption, `historyHasTeamTraces()` checks the current entries for durable team traces (assistant `toolCall` named after a team tool, or a `custom_message` entry whose `customType` is in `TEAM_TRACE_CUSTOM_TYPES` — `team-message` plus the entry notice `team-session-notice`, decision #47; the entry notice is the only trace in the common "entered, discussed, never dispatched" shape) and skips the banner when none exist — this covers `/resume` of a *different non-team* conversation, while `/fork`/`/resume` of a team conversation copy the traces and keep the banner (exactly what the TL needs there). No session manager → fail-open (inject). **措辞权威化（真实 E2E 复现后修正）**：细粒度检测发现横幅**一直在注入**，但 TL 仍答「仍是我 Team Lead」——被对话历史里成功的团队工具调用干扰、误以为系统提示过时。横幅改为明确「以本提示为准，对话历史中任何团队会话的痕迹均已失效」+ 解释历史工具调用发生在 stop 之前，实测 TL 从「是，仍是我 Team Lead」转为「不是，团队会话已结束」（见 AGENTS.md 决策 #24）
+7. `before_agent_start` handler remains registered but checks `session.active` to skip injection — except the **one-shot session-ended banner**: when `sessionEndedNotice` is set and no session is active, the next turn's prompt gets a ⚠ banner (「团队会话已结束…团队工具已停用…请以普通模式继续」) so the TL stops acting as Team Lead and stops calling deactivated team tools (which would otherwise fail with the cryptic `Tool xxx not found`). It rides the next user-initiated turn — **no new conversation is triggered**. Consumed exactly once; cleared silently if a new session starts first. **Edge-case guards** (stale notice in replaced conversations): `session_start` with `reason: "new"` drops a pending notice (a fresh `/new` conversation has no team history); at consumption, `historyHasTeamTraces()` checks the current entries for durable team traces (assistant `toolCall` named after a team tool, or a `custom_message` entry whose `customType` is in `TEAM_TRACE_CUSTOM_TYPES` — `team-message` plus the entry notice `team-session-notice`, decision #47; the entry notice is the only trace in the common "entered, discussed, never dispatched" shape) and skips the banner when none exist — this covers `/resume` of a *different non-team* conversation, while `/fork`/`/resume` of a team conversation copy the traces and keep the banner (exactly what the TL needs there). No session manager → fail-open (inject). **措辞权威化（真实 E2E 复现后修正）**：细粒度检测发现横幅**一直在注入**，但 TL 仍答「仍是我 Team Lead」——被对话历史里成功的团队工具调用干扰、误以为系统提示过时。横幅改为明确「以本提示为准，对话历史中任何团队会话的痕迹均已失效」+ 解释历史工具调用发生在 stop 之前，实测 TL 从「是，仍是我 Team Lead」转为「不是，团队会话已结束」（见 AGENTS.md 决策 #24）
 
 ### `/team resume [团队名或sessionId前缀]`
 
@@ -557,7 +557,7 @@ start_member({ name: "analyzer", fresh: true })    // 重启并丢弃该成员�
 - Connects to RPC stdin/stdout
 - Adds the Member to the process manager's tracking
 - Registers RPC event listener for `tool_execution_end` to detect `team_send_message`
-- 结果会话附注（阶段 4，只报事实）：启动前扫目录 + （仅「未 fresh 且有文件」时）启动后一次 `get_state`（3s 超时，失败不阻断）→ `已续接（历史 N 条）` / `⚠️ 未续接（查询到 0 条）` / `无法确认（查询失败）` / `全新会话（此前无可续接历史）` / `全新会话（已归档 N 个 → 路径）` / `⚠️ 有 M 个未能归档`；`details` 带 `sessionMode` / `resumeRequested` / `archivedFiles` / `archiveDir` / `archiveFailures` / `memberArchiveCount` / `memberArchiveBytes` / `messageCount`
+- 结果会话附注（阶段 4，只报事实）：启动前扫目录 + （仅「未 fresh 且有文件」时）启动后一次 `get_state`（3s 超时，失败不阻断）→ `已续接（历史 N 条）` / `⚠ 未续接（查询到 0 条）` / `无法确认（查询失败）` / `全新会话（此前无可续接历史）` / `全新会话（已归档 N 个 → 路径）` / `⚠ 有 M 个未能归档`；`details` 带 `sessionMode` / `resumeRequested` / `archivedFiles` / `archiveDir` / `archiveFailures` / `memberArchiveCount` / `memberArchiveBytes` / `messageCount`
 - 工具说明与 promptGuidelines 写明：默认**尝试**续接（实际是否续接以结果附注为准）、`fresh` 的代价与边界（不回滚文件、不动共享上下文）、已运行会被拒绝
 
 ### `stop_member`
@@ -631,7 +631,7 @@ team_send_and_wait({
 
 - **Blocks** the tool until ALL members are **stopped** (mandatory gate, same detection as `wait_and_get_member_status`: state table not busy AND run lifecycle settled — decision #38 + #57). The gate evaluates immediately, re-evaluates on every "quiescent" flip, rechecks every 1s as a fallback, and probes a member once after 5s when events are missing. Replies arriving early do NOT end the wait — a member that replied may still be finishing its turn, and non-targeted members may still be processing earlier dispatches. Once everyone is truly stopped the tool returns in milliseconds (see §40)
 - **Batch mode**: multiple `{to, content}` entries in the `tasks` array are **sent concurrently** via the message queue. Replies are collected as they arrive and returned together when the gate opens
-- **Partial results**: if some members become idle without replying (e.g. crash), the tool returns results from completed members with ⚠️ markers for failures
+- **Partial results**: if some members become idle without replying (e.g. crash), the tool returns results from completed members with ⚠ markers for failures
 - **Batch vs Sequential decision rule**:
   - **Batch** when tasks are **independent** — no task's output is needed to craft another task's instruction. All members work simultaneously. Wall-clock time ≈ slowest single task.
   - **Sequential** (one call per task) when task B's instructions **depend** on task A's result. Each task waits for the previous one. Wall-clock time = sum of all task durations.
@@ -796,7 +796,7 @@ dispatch to idle member
 
 - **Fail-open**: stats query failure, compaction failure, or timeout all end with the prompt dispatched anyway + a TL notification. Success is silent — the TL is only notified when a configured compaction did *not* happen.
 - **At most one compaction per dispatch** — no post-compaction re-check loop.
-- **`compacting` operational state** (`idle`/`working`/`compacting`/`crashed`/`stopped`): the compaction turn's own RPC `agent_start`/`agent_end` events are shielded in the state machine (`task_started`/`task_completed` on `compacting` are no-ops), so the all-idle wait logic treats compacting as busy with no changes to the wait code. Shown as 🗜️ in the team status widget and Member Inspector (with a `（压缩中）` footer hint); the widget polls context usage at the active interval while any member is compacting.
+- **`compacting` operational state** (`idle`/`working`/`compacting`/`crashed`/`stopped`): the compaction turn's own RPC `agent_start`/`agent_end` events are shielded in the state machine (`task_started`/`task_completed` on `compacting` are no-ops), so the all-idle wait logic treats compacting as busy with no changes to the wait code. Shown as 🗜 in the team status widget and Member Inspector (with a `（压缩中）` footer hint); the widget polls context usage at the active interval while any member is compacting.
 - **Queueing**: messages routed to a member while it is compacting are held in a per-member pending list and flushed (in order, via the normal prompt path) after compaction completes. Member Inspector direct input during compaction is sent as `follow_up`/`steer` (busy semantics).
 - **Scope**: only the message-channel dispatch path is covered — Member Inspector direct `prompt` messages bypass Auto-Compaction (the user can compact manually via the inspector's compact control).
 - **Configuration** (global `/team setting`, no team-YAML override): `autoCompact: { enabled (default true), thresholdPercent? (1–100), thresholdTokens? (positive int), timeoutMinutes (default 10, ≥1) }`；顶层通用等待预算 `waitTimeoutMinutes?`（default 15, 0 = unlimited，独立于自动压缩——wait 工具 all-idle deadline 与批屏障共享，见 §1.3） in `<rootDir>/settings.yaml`. Enabled-but-no-thresholds falls back to 80% (flagged `percentIsDefaultFallback` so the settings menu shows `80%（默认）`). Resolution + threshold check are pure functions in `src/settings/resolve-auto-compact.ts` (`resolveAutoCompact` / `shouldCompact` / `describeAutoCompactSetting`); the config is re-read from disk on every dispatch so mid-session changes take effect immediately.
@@ -1508,7 +1508,7 @@ inspector 输入框曾有两个独立的按键故障根因，修复互补、全�
 
 #### CSI-u 解码纪律（防再犯硬性约定）
 
-**任何字符插入路径必须经 `decodePrintableKey`（或等价解码）**——inspector 与 pi 主输入框（editor.js）的不一致是本轮 bug 温床：主输入框解码了、inspector 没有。实现注记：**本地实现 `src/ui/pi-key-decode.ts`**——`decodeKittyPrintable` 从主入口 `@earendil-works/pi-tui` 导入（loader 可别名/虚拟模块映射的裸包名），`decodeModifyOtherKeysPrintable` 回退按上游 `dist/keys.js` 原样复刻（0.83.0 与 0.84.2 逐字节一致，diff 验证）。⚠️ 不能深导入 `@earendil-works/pi-tui/dist/keys.js`：pi 扩展加载器（`dist/core/extensions/loader.js`）用 jiti alias 前缀替换解析依赖（`@earendil-works/pi-tui` → 包 main `dist/index.js`），子路径导入被拼接到 main 后 → `<...>/pi-tui/dist/index.js/dist/keys.js` → Cannot find module → 整个扩展 Failed to load extension（2025-08 实测复现：Node 模式 `pi --mode json -e ./index.ts` 报错，本地实现后零错误）。安全性（实测）：仅纯字符/Shift 字符的 CSI-u 被解码；ctrl/alt 修饰序列与 legacy 原字符返回 undefined → 走原兜底路径；解码分支位于 ctrl+enter/enter 键匹配分支之后（顺序双保险）。
+**任何字符插入路径必须经 `decodePrintableKey`（或等价解码）**——inspector 与 pi 主输入框（editor.js）的不一致是本轮 bug 温床：主输入框解码了、inspector 没有。实现注记：**本地实现 `src/ui/pi-key-decode.ts`**——`decodeKittyPrintable` 从主入口 `@earendil-works/pi-tui` 导入（loader 可别名/虚拟模块映射的裸包名），`decodeModifyOtherKeysPrintable` 回退按上游 `dist/keys.js` 原样复刻（0.83.0 与 0.84.2 逐字节一致，diff 验证）。⚠ 不能深导入 `@earendil-works/pi-tui/dist/keys.js`：pi 扩展加载器（`dist/core/extensions/loader.js`）用 jiti alias 前缀替换解析依赖（`@earendil-works/pi-tui` → 包 main `dist/index.js`），子路径导入被拼接到 main 后 → `<...>/pi-tui/dist/index.js/dist/keys.js` → Cannot find module → 整个扩展 Failed to load extension（2025-08 实测复现：Node 模式 `pi --mode json -e ./index.ts` 报错，本地实现后零错误）。安全性（实测）：仅纯字符/Shift 字符的 CSI-u 被解码；ctrl/alt 修饰序列与 legacy 原字符返回 undefined → 走原兜底路径；解码分支位于 ctrl+enter/enter 键匹配分支之后（顺序双保险）。
 
 #### 键位协议约束表
 
@@ -1712,10 +1712,10 @@ tracker 生命周期随 widget install/uninstall（onSessionStart / onSessionEnd
 | thinking | 💭 | `label 百分比` | accent |
 | tool-calling | 🔧 | `label 百分比`（参数生成，ms 级） | warning |
 | executing | 🔧 | `label 百分比`（v2：与 tool-calling 同图标同色——靠阶段语义区分，视觉不区分） | warning |
-| output | ✏️ | `label 百分比`（v2.2：💬 → ✏️，U+270F+U+FE0F emoji 变体，success 不变） | success |
+| output | ✏ | `label 百分比`（v2.2：💬 → ✏，U+270F，去 VS16，success 不变） | success |
 | working | 💭 | `label 百分比`（中性兜底，不误报；无 tracker 数据时也显示 💭 而非 ✅——dispatch→agent_start 窗口；v2.2：💦 → 💭，默认色；**与 thinking 同 💭 靠颜色区分——默认 vs accent，styled 闸门捕获双向切换**） | 默认 |
 | idle | ✅ | `label 百分比` | muted |
-| compacting / crashed / stopped | 🗜️ / 💥 / ⏹️ | 维持现状（逻辑层权威 overlay） | 维持现状 |
+| compacting / crashed / stopped | 🗜 / 💥 / ⏹ | 维持现状（逻辑层权威 overlay） | 维持现状 |
 
 - **渲染优先级**：`compacting > crashed/stopped > 细粒度 phase > working 兜底 > idle`
 - 不显示思考/输出内容与工具参数（隐私 + 单行放不下；内容查看走 alt+t Inspector）
@@ -1751,15 +1751,15 @@ tracker 生命周期随 widget install/uninstall（onSessionStart / onSessionEnd
 | 耗时微文案（增强 A） | thinking/output 显示 `12s`、executing 显示 `1m20s`（phaseSince 派生，零 Timer） | **撤销**：显示只保留 icon+label+百分比；`phaseSince` 字段与 `formatDuration` 删除；签名秒取整维度删除 |
 | 工具名显示（D10） | executing 显示截断 toolName + 省略号（`bash -…`） | **撤销**：`toolName`/`toolNameTruncated`/`TOOL_NAME_MAX_CHARS`/`truncateToolName` 删除；P1/P2/A1 审查修复随名字逻辑一并删除；start/update 分支合并 |
 | working 兜底图标 | 🔧（默认色，与 tool-calling 同图标不同色） | **🧱（默认色）**——🔧 让位给工具阶段；与 tool-calling 的区分从"同图标不同色"变为"不同图标不同色"（更清晰） |
-| executing 图标 | ⚙️（warning） | **🔧（warning，与 tool-calling 同）**——视觉不区分、结构仍独立；快速工具 <120ms 窗口吞没场景信息损失降为零（R1 次生症状消解） |
-| output 图标 | 📤（success） | **✍️（success）** |
+| executing 图标 | ⚙（warning） | **🔧（warning，与 tool-calling 同）**——视觉不区分、结构仍独立；快速工具 <120ms 窗口吞没场景信息损失降为零（R1 次生症状消解） |
+| output 图标 | 📤（success） | **✍（success）** |
 | 签名（N1 调度侧） | `logical\|phase\|toolName\|秒取整时长` | **`logical\|phase`**——事件路径不再读时钟 |
 | 浮窗（Member Inspector） | footer working 🔧 | **🧱**（stateIcon 消费点；toolCall 摘要行 🔧 / thinking 💭 标签语义一致不改） |
 | list_members 文本 | working 🔧 | **💦**（D5 用户裁决——文本消息与状态栏区分） |
 | bugfix 方案（耗时/工具名修复、sticky） | 未实施（git 实证），零回滚 | **废弃**：仅文档记录决策演变；R1 次生症状（快速工具 executing 不渲染）在 v2 下信息损失降为零 |
 | 保留不动 | 节流/渲染闸门/轮询（N2/N3）/防卡死三层兜底/N6 护栏/overlay 优先级/百分比 | 全部保留 |
-| **v2.1 图标微调（用户二次确认）** | v2 状态：working 兜底 🧱、output ✍️ | **output 💬（success 不变）、working 兜底 💦（默认色）——状态栏/浮窗 stateIcon/list_members 三处统一 💦**；仅字符替换，颜色/结构/闸门语义零变化 |
-| **v2.2 图标微调（用户三次确认）** | v2.1 状态：working 兜底 💦、output 💬 | **working 兜底 💦→💭（默认色）——与 thinking 💭 同图标靠颜色区分（默认 vs accent），渲染闸门（styled 含颜色）正确捕获 working↔thinking 双向切换（B1 颜色盲区守卫测试）；output 💬→✏️（U+270F+U+FE0F，success 不变）；浮窗 stateIcon 同步 💭；list_members 保持 💦 不改**；仅字符替换，颜色/结构/闸门语义零变化 |
+| **v2.1 图标微调（用户二次确认）** | v2 状态：working 兜底 🧱、output ✍ | **output 💬（success 不变）、working 兜底 💦（默认色）——状态栏/浮窗 stateIcon/list_members 三处统一 💦**；仅字符替换，颜色/结构/闸门语义零变化 |
+| **v2.2 图标微调（用户三次确认）** | v2.1 状态：working 兜底 💦、output 💬 | **working 兜底 💦→💭（默认色）——与 thinking 💭 同图标靠颜色区分（默认 vs accent），渲染闸门（styled 含颜色）正确捕获 working↔thinking 双向切换（B1 颜色盲区守卫测试）；output 💬→✏（U+270F，去 VS16，success 不变）；浮窗 stateIcon 同步 💭；list_members 保持 💦 不改**；仅字符替换，颜色/结构/闸门语义零变化 |
 
 测试影响（v2 落实）：删除 D10（5 例）/P1/P2/A1（4 例）/phaseSince（2 例）/耗时格式（1 例）/秒边界（1 例）共 13 例；新增 start/update 等价断言、tool-calling↔executing 同视觉闸门去重断言、显示纯净断言（无 `\d+`/省略号/工具名）；N6 风暴护栏保持（setWidget 有界且非零）。
 
@@ -1831,7 +1831,7 @@ tracker 生命周期随 widget install/uninstall（onSessionStart / onSessionEnd
 | 性能验证 | 无专项断言 | **N6 性能护栏**：事件风暴断言 + 双向去重断言 + 单帧成本实测 + 无泄漏 |
 | 其余（数据来源、状态设计、显示方案、D1–D13 裁决、阶段边界） | — | 全部不变（D1–D13 裁决记录见 §19 与上表；N 系列为实现细节与验收标准，不构成新裁决、不与之冲突） |
 | 可选增强 | O1 时长 tick / 增强 B | 维持可选（**O1 随 v2 撤销**——耗时显示删除后失去载体；增强 B 保留 30s 兜底；O3 窗口参数一次性校准；O4 超宽缓解） |
-| **v2 纯减法简化（用户确认）** | 状态栏含耗时 + 工具名（D10 截断） | **只保留图标+label+百分比**：tracker 删 3 字段（toolName/toolNameTruncated/phaseSince）+ D10/P1/P2/A1 + start/update 合并；widget 删 formatDuration/时长/工具名渲染，签名 `logical|phase`；图标矩阵最终态（working 💭 默认 / tool-calling+executing 🔧 warning / output ✏️ success，v2.2 微调后）；浮窗 stateIcon 💭；list_members 💦（D5，独立保持）；节流/闸门/轮询/防卡死/N6 全部保留；bugfix 方案废弃零回滚（仅文档记录，见 §19 决策演变表） |
+| **v2 纯减法简化（用户确认）** | 状态栏含耗时 + 工具名（D10 截断） | **只保留图标+label+百分比**：tracker 删 3 字段（toolName/toolNameTruncated/phaseSince）+ D10/P1/P2/A1 + start/update 合并；widget 删 formatDuration/时长/工具名渲染，签名 `logical|phase`；图标矩阵最终态（working 💭 默认 / tool-calling+executing 🔧 warning / output ✏ success，v2.2 微调后）；浮窗 stateIcon 💭；list_members 💦（D5，独立保持）；节流/闸门/轮询/防卡死/N6 全部保留；bugfix 方案废弃零回滚（仅文档记录，见 §19 决策演变表） |
 | 输入键位协议修复（场景 K/L，§17） | 字符插入无 CSI-u 解码；Ctrl+Enter 无 legacy 回退 | 插入路径经 `decodePrintableKey`（O(1) 单次正则，每键一次，性能零影响、无渲染路径变更）；alt+enter 双绑定 + `\n` 兜底；完整键位约束表/解码纪律/防误修复说明见 §17 |
 
 ### 风险与对策（性能视角）
@@ -1843,7 +1843,7 @@ tracker 生命周期随 widget install/uninstall（onSessionStart / onSessionEnd
 | 事件风暴下节流器被持续"踢醒" | N1 调度侧签名过滤（不变化不调度），消除"调度频率=事件频率"风险 |
 | 多播异常中断状态机更新 | N4 消费者级 try/catch + event-handler 调用点兜底 |
 | 轮询周期漂移导致百分比刷新不规律 | N3 并行化 + N2 完成后 refresh，周期确定化 |
-| 崩溃成员永久显示 executing | P3 tracker.delete + S1 进程死亡强制调度渲染（≤120ms 显示 💥/⏹️） |
+| 崩溃成员永久显示 executing | P3 tracker.delete + S1 进程死亡强制调度渲染（≤120ms 显示 💥/⏹） |
 | 单行超宽（成员 >8–10）导致 TUI 换行/布局成本 | 已知 UX 边界（非性能问题），toolName 截断缓解；O4 需用户反馈 |
 | doRender 单帧成本量化缺口（三方均未实测） | N6 中 performance.now() 实测组件侧留档（7.3μs/帧，v2 简化后）；N1 收益论证不依赖精确帧成本 |
 
@@ -2238,7 +2238,7 @@ export function loadEffectiveSettings(rootDir: string): TeamSettings {
 - `from="tl"` 豁免为最高优先级红线（TL 派发 / TL 广播同走 all/memberSet 分支，禁用态必须照常通过）；`to === "tl"` 分支先行 return（禁用态成员→TL、corr 回复链不受影响，resolver 恒不被调用）。
 - unknown 目标语义解耦：拦截条件第二括号保证只作用于有效互发目标，未知 to 仍走 `onUnknownTarget`，两分支文案不混写。
 - **coalescer 零入队**：拦截点位于 coalescer 入桶与压缩 pending 的上游（`sendToMember` 是唯一入桶点，route 在其之前 return）；corrId 仅存在于 `to==="tl"` 路径（先行 return，不受拦截影响）。
-- `onPeerBlocked`（message-channel.ts 接线）：① TL 即时 team-route ⚠️ 通知（onUnknownTarget 同构；MVP 恒发，刷屏为已知噪音，输入端由回执上限收口）；② sender 改道回执——新提取的 `dispatchPromptTextToMember`（dispatchPromptToMember 的文本变体，working 标记 + followUp 保序 + 失败 notify 语义 1:1 复用；不传 coalescer，失败通知不误带合并注记），文案锚定 `[系统通知（消息通道）] 你发送给 <to> 的消息未送达——该团队已禁用成员互发（只能回复 TL）。后续请直接回复 TL 说明协作需求。`回执不进 messageQueue、不计 corrId；**per-from 上限 3 次**（Map 计数 + 整体剪枝，达上限后仅 TL 通知），防循环重试刷屏；crashed/stopped 成员回执静默放弃（TL 通知已有）。
+- `onPeerBlocked`（message-channel.ts 接线）：① TL 即时 team-route ⚠ 通知（onUnknownTarget 同构；MVP 恒发，刷屏为已知噪音，输入端由回执上限收口）；② sender 改道回执——新提取的 `dispatchPromptTextToMember`（dispatchPromptToMember 的文本变体，working 标记 + followUp 保序 + 失败 notify 语义 1:1 复用；不传 coalescer，失败通知不误带合并注记），文案锚定 `[系统通知（消息通道）] 你发送给 <to> 的消息未送达——该团队已禁用成员互发（只能回复 TL）。后续请直接回复 TL 说明协作需求。`回执不进 messageQueue、不计 corrId；**per-from 上限 3 次**（Map 计数 + 整体剪枝，达上限后仅 TL 通知），防循环重试刷屏；crashed/stopped 成员回执静默放弃（TL 通知已有）。
 - **D6 防绕过加固（防御纵深）**：`event-handler.ts` tool 路径 `teamMsg.from` 三处（dedup/corr/入队）交叉校验统一以真实 `memberName` 为准——member.ts `const from = role` 硬绑定使当前 LLM 无法谎报（冒名绕过链不可达），加固封堵未来演化路径；标签备份路径本就用真实 memberName。
 
 ### 28.3 成员体验层（P3，spawn 快照）
@@ -2519,7 +2519,7 @@ resolver 矩阵 8（undefined/true/false/getter 异常/null·undefined settings 
 | 需人工（游离 HEAD、未完成合并/变基、可疑所有权、多分支歧义） | 静默（下次命令处理） | 中止 + 诊断 + 安全出路 |
 | 未知 | 静默 | 原始 stderr（截尾保护）+ 失败命令 |
 
-**通知文案（定稿）**：云端有更新 → `☁️ 云端有 N 个提交尚未同步到本机（运行 /team sync 查看并同步）`；持久缺陷 → `☁️ 云同步暂不可用：<原因>。<修法>（运行 /team sync status 查看详情）`。启动通知**不兼报**本机未备份改动（D13；本机未备份只在 `/team sync status` 显示）。
+**通知文案（定稿）**：云端有更新 → `☁ 云端有 N 个提交尚未同步到本机（运行 /team sync 查看并同步）`；持久缺陷 → `☁ 云同步暂不可用：<原因>。<修法>（运行 /team sync status 查看详情）`。启动通知**不兼报**本机未备份改动（D13；本机未备份只在 `/team sync status` 显示）。
 
 ### 33.5 启动检测（`src/sync/detect.ts`）
 
@@ -2564,16 +2564,16 @@ resolver 矩阵 8（undefined/true/false/getter 异常/null·undefined settings 
 
 | 阶段 | 文本 | 何时 |
 |---|---|---|
-| `prepare` | `☁️ 云同步：准备中…（Ns）` | 取得进程锁之后的第一个动作（早于任何网络调用） |
-| `connect` | `☁️ 云同步：连接云端…（Ns）` | 远端与分支准备（`ensureRemoteAndBranch`：init / remote / 分支发现，含 `ls-remote`） |
-| `fetch` | `☁️ 云同步：获取云端更新…（Ns）` | `fetchRemote` |
-| `compare` | `☁️ 云同步：比对差异…（Ns）` | `buildSyncPlan`（三方比较与快照）；冲突路径生成差异前再置一次 |
-| `apply` | `☁️ 云同步：应用并推送…（Ns）` | `applySync`（落盘 + 提交树 + 推送）；v1 为粗粒度，推送子阶段列为后续可选增强 |
-| `checking` | `☁️ 云同步：正在检查云端状态…（Ns）` | `/team sync status` 的网络检查段（仅该分支） |
+| `prepare` | `☁ 云同步：准备中…（Ns）` | 取得进程锁之后的第一个动作（早于任何网络调用） |
+| `connect` | `☁ 云同步：连接云端…（Ns）` | 远端与分支准备（`ensureRemoteAndBranch`：init / remote / 分支发现，含 `ls-remote`） |
+| `fetch` | `☁ 云同步：获取云端更新…（Ns）` | `fetchRemote` |
+| `compare` | `☁ 云同步：比对差异…（Ns）` | `buildSyncPlan`（三方比较与快照）；冲突路径生成差异前再置一次 |
+| `apply` | `☁ 云同步：应用并推送…（Ns）` | `applySync`（落盘 + 提交树 + 推送）；v1 为粗粒度，推送子阶段列为后续可选增强 |
+| `checking` | `☁ 云同步：正在检查云端状态…（Ns）` | `/team sync status` 的网络检查段（仅该分支） |
 
 **秒数与刷新**：秒数按**时间戳差值**计算（非累加，避免定时器漂移与「把思考时间算进同步耗时」在等待态的问题）；1 秒 `unref` 计时器（不阻止进程退出，无定时器泄漏），`end()` 后计时器停止。
 
-**等待态**（`SyncWaitKind`，**不含秒数**）：`☁️ 云同步：⏸ 等待你的确认` / `☁️ 云同步：⏸ 等待你的决策（i/n）`。**每个对话框打开前**切换（换地址确认、编辑模式确认、冲突逐个决策、删除与首次上传的计划确认、最终计划确认）；用户作答后**不做隐式恢复**——由下一个阶段挂点显式设置新阶段，故不会出现「已继续但停留在等待态」；`i/n` 计数非法时（不满足 `1 ≤ i ≤ n`，如总数未知）退化为无计数形态 `☁️ 云同步：⏸ 等待你的决策`（与 `progress.ts` 的 `validCount` 判定一致）。
+**等待态**（`SyncWaitKind`，**不含秒数**）：`☁ 云同步：⏸ 等待你的确认` / `☁ 云同步：⏸ 等待你的决策（i/n）`。**每个对话框打开前**切换（换地址确认、编辑模式确认、冲突逐个决策、删除与首次上传的计划确认、最终计划确认）；用户作答后**不做隐式恢复**——由下一个阶段挂点显式设置新阶段，故不会出现「已继续但停留在等待态」；`i/n` 计数非法时（不满足 `1 ≤ i ≤ n`，如总数未知）退化为无计数形态 `☁ 云同步：⏸ 等待你的决策`（与 `progress.ts` 的 `validCount` 判定一致）。
 
 **出口闭合**：`/team sync` 的进度在**取得进程锁之后**开启；终态提示前显式 `end()`（幂等），既有 `finally` 再兜底一次 → 覆盖成功 / 无事可做 / 应用失败 / 任一对话框取消 / `index.lock` 中止 / 内部异常。锁被占用、非交互拒绝、配置引导等**在开启之前**返回的出口不设置状态（该键从未出现）。`/team sync status` 只在**实际发起网络检查**的分支开启，并在该分支的 `finally` 清除（成功与失败两条路径一致）；未配置 / 未启用 / 尚未接入等分支不设置状态，也不新增任何 UI 调用。
 
@@ -2745,7 +2745,7 @@ Pi 侧只注册一个固定的 `team({action, args})`；原团队操作在扩展
 
 | 看到的原文（关键片段） | 来源 | 处置 |
 |---|---|---|
-| `🚫 仍未派发任务却继续调用工具` / `⚠️ 检测到你在尚未派发任何任务` | 派发前限制器 | 正常拦截。若出现在 `write_shared_context` / `start_member` 上 = 回归（进程早于豁免修复启动，或构建不含修复）→ 重启进程 / 更新构建后复测 |
+| `🚫 仍未派发任务却继续调用工具` / `⚠ 检测到你在尚未派发任何任务` | 派发前限制器 | 正常拦截。若出现在 `write_shared_context` / `start_member` 上 = 回归（进程早于豁免修复启动，或构建不含修复）→ 重启进程 / 更新构建后复测 |
 | `共享上下文必须通过 write_shared_context 工具写入` | `.shared-context.md` 直写重定向 | 设计行为：模型用了 `write`/`edit` 而非专用工具；不算故障 |
 | `write_shared_context 只能在活跃的团队会话中使用` | 工具自身的活跃检查 | `/team stop` 之后仍尝试写入；已有退场横幅兜底 |
 | `Tool write_shared_context not found` | 框架对非活跃工具的短路 | 会话外调用，或工具未在活跃集内；扩展无法改写该文案，属已知限制 |
@@ -3081,7 +3081,7 @@ TeamModeEditor.render(width)
 
 | 位置 | 休眠呈现 |
 |---|---|
-| 状态栏 widget | 💤 + 「 —」（与用户主动停止的 ⏹️ 区分），不显示百分比、轮询跳过该成员（零 RPC） |
+| 状态栏 widget | 💤 + 「 —」（与用户主动停止的 ⏹ 区分），不显示百分比、轮询跳过该成员（零 RPC） |
 | 成员浮窗总览行 | 状态词「休眠中 / 休眠」（窄档 2 字），复用 idle 中性色；上下文列「—」 |
 | `/team status` | `💤 休眠（进程已释放，空闲 N 分钟，派发任务时自动唤醒）` |
 | `list_members` / `wait_and_get_member_status` | `💤 名字: 休眠（进程已释放，派发任务时自动唤醒，无需 start_member）` |
@@ -3116,7 +3116,7 @@ TeamModeEditor.render(width)
 - 扫描/判定：11 条前置条件逐条阻断、探测四态（含字段缺失提示一次）、探测后复检、阈值边界、事件驱动计时回归（超阈值→短任务→不释放、RPC 轮询响应不清零 + 轮询下阈值可达）、释放执行（stop 一次 / exited:false / 崩溃分流 / 建完清单）。
 - 唤醒：单飞、成功（配置重建 + `--session` + 状态/清单/计数收尾 + outbox FIFO）、失败（恰一条通知 + 结算 + 回滚 + 可重试）、就绪探测超时、启动超时+迟到回收（未被收养才停）、会话边界（start 前/后、probe 前/后、epoch）、收养收尾、耗尽后 manual 恢复。
 - 接线：工具层顺序（唤醒→屏障→corrId→入队→等待，队列在唤醒完成前为空）、唤醒失败零副作用、发送层拦截先于「未送达」、广播多目标（3 个休眠目标各一份）、part-success 文案、index 级 `{manual}` 透传、闭环生命周期（start/stop/shutdown）。
-- 显示：状态栏 💤（无百分比、零 RPC、与 ⏹️ 区分）、总览「休眠」、`/team status`、「未接线时零变化」、显示依赖抛错 fail-open。
+- 显示：状态栏 💤（无百分比、零 RPC、与 ⏹ 区分）、总览「休眠」、`/team status`、「未接线时零变化」、显示依赖抛错 fail-open。
 - 压测：50 次「释放 → 唤醒」+ 20 轮并发「派发 + start_member」，存活句柄恒为 1。
 - 回归：关闭开关时全量既有用例（旧路径零改动）。
 
@@ -3373,7 +3373,7 @@ TOP_NOTCH_TEAM_IDLE_RELEASE_DEBUG=1 pi -e ./index.ts   # stderr 每次决策一�
 
 **发布说明必须包含两句**：
 
-1. 行为变化：再次打开「没执行 `/team stop` 就中断」的 pi 会话时，底部状态栏会出现 `⚠️ 团队会话未恢复 — /team resume --all`，会话记录里追加一条带精确命令的提示块；TL 下一回合会被告知「团队会话没有恢复、团队工具当前不可用」；**用户开启下一轮对话后底栏提示自动消失**（记录条目保留）。
+1. 行为变化：再次打开「没执行 `/team stop` 就中断」的 pi 会话时，底部状态栏会出现 `⚠ 团队会话未恢复 — /team resume --all`，会话记录里追加一条带精确命令的提示块；TL 下一回合会被告知「团队会话没有恢复、团队工具当前不可用」；**用户开启下一轮对话后底栏提示自动消失**（记录条目保留）。
 2. **升级后请重启 `pi` 进程**——扩展是 TypeScript 源码，`/reload` 能否重新加载改动的 TS 未经本版本验证。
 
 **真机验收（发布前逐项过）**：① `pi --session <中断会话>`（reason `startup`）→ 底栏 + 记录条目可见、命令可直接执行；② 进程内 `/resume` → 同上，条目在历史末尾；③ `/new`、`/fork`、`/reload`、`-p` → 零底栏、零条目、零异常；④ `stopped`、清单缺失、所有权不匹配 → 不提示；⑤ 跨会话迁移：A 中断 → B `/team resume` → 打开 A 不提示；⑥ 无指针旧会话 → 零提示且不读盘；⑦ 同组会话重复启动只有一条记录（压缩掉后会补一条）；⑧ 有存活成员时多一行警告，成员全部休眠时不加该行、也不声称「已停止」；⑨ `-p` 模式下不出现任何提示文本；⑩ TL 第一回合的回复改为「团队会话没有恢复」而不是继续扮演 Team Lead；⑪ 提示出现后随便发一条消息 → 底栏提示消失、记录条目仍在，之后各回合不再出现该底栏提示。
@@ -3479,7 +3479,7 @@ pre-gate drain、门控、post-gate drain 共用**一份** `waitTimeoutMinutes`�
 
 - `agent_end{willRetry:true}` **不排**代回复（`shouldScheduleAutoReply` 纯函数）：此时最后一段文本是错误响应，pi 会退避重跑本轮；下一次成功回合的 `agent_end` 重新判定。
 - 代回复文本必须非空（`hasAutoReplyText`，两处判空共用：event-handler 的定时器与 index 的 `flushAutoReply`）。空白/缺失文本不产生回复、不造占位文案，由「未收到回复」如实呈现。
-- `⚠️ 未收到回复` 前缀保留（模型识别失败形态与既有断言依赖），括号原因由 `describeUnrepliedReason(state, timedOut)` 决定：
+- `⚠ 未收到回复` 前缀保留（模型识别失败形态与既有断言依赖），括号原因由 `describeUnrepliedReason(state, timedOut)` 决定：
   - 超时优先：「等待超时，成员仍在运行」（即使目标成员瞬时 idle/crashed，本次等待确实超时了）；
   - 非超时 + `working`/`compacting`（门控后 post-drain 又派发）：「成员仍在运行」，不谎称超时；
   - `idle`：「成员已结束但未通过 team_send_message 回复，可用 get_member_log 查看」；

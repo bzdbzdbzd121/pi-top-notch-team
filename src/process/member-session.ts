@@ -718,7 +718,7 @@ export function formatArchiveCleanupResult(
       `✅ 已清理 ${result.deleted.length} 个归档目录，释放 ${formatBytes(result.freedBytes)}。`
     );
     if (result.failed.length > 0) {
-      lines.push(`⚠️ ${result.failed.length} 个未能删除：`);
+      lines.push(`⚠ ${result.failed.length} 个未能删除：`);
       for (const failure of result.failed) {
         lines.push(`- ${failure.path}（${failure.reason}）`);
       }

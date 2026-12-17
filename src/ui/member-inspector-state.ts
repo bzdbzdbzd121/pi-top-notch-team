@@ -1638,7 +1638,7 @@ export function buildHeaderLine(
 export function stateIcon(state: MemberOpState): string {
   // v2.2 图标微调（用户三次确认）：working → 💭（默认色，与 thinking 同图标靠
   // 颜色区分——浮窗 footer 同理）；list_members 保持 D5 裁决的图标不改。
-  return state === "working" ? "💭" : state === "compacting" ? "🗜️" : state === "idle" ? "✅" : state === "crashed" ? "💥" : "⏹️";
+  return state === "working" ? "💭" : state === "compacting" ? "🗜" : state === "idle" ? "✅" : state === "crashed" ? "💥" : "⏹";
 }
 
 // ── Inspector State ────────────────────────────────────────

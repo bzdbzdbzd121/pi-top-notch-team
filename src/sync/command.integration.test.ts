@@ -1568,7 +1568,7 @@ describe("阶段 2：/team sync 集成（真实 git，裸仓库做云端）", ()
     configure();
     const { ctx, trace } = makeHarness();
     await sync(ctx);
-    expectWaiting(trace.dialogs.find((d) => d.kind === "confirm"), "☁️ 云同步：⏸ 等待你的确认");
+    expectWaiting(trace.dialogs.find((d) => d.kind === "confirm"), "☁ 云同步：⏸ 等待你的确认");
   });
 
   it("阶段2-4b 删除传播确认：打开时为等待态且无秒数", async () => {
@@ -1583,22 +1583,22 @@ describe("阶段 2：/team sync 集成（真实 git，裸仓库做云端）", ()
 
     const { ctx, trace } = makeHarness();
     await sync(ctx);
-    expectWaiting(trace.dialogs.find((d) => d.kind === "confirm"), "☁️ 云同步：⏸ 等待你的确认");
+    expectWaiting(trace.dialogs.find((d) => d.kind === "confirm"), "☁ 云同步：⏸ 等待你的确认");
   });
 
   it("阶段2-4c 冲突决策（RPC）与最终计划确认：均为等待态且无秒数", async () => {
     await setupBothModified();
     const { ctx, trace } = makeHarness({ mode: "rpc", select: rpcChoice("keep-local") });
     await sync(ctx);
-    expectWaiting(trace.dialogs.find((d) => d.kind === "select"), "☁️ 云同步：⏸ 等待你的决策（1/1）");
-    expectWaiting(trace.dialogs.find((d) => d.kind === "confirm"), "☁️ 云同步：⏸ 等待你的确认");
+    expectWaiting(trace.dialogs.find((d) => d.kind === "select"), "☁ 云同步：⏸ 等待你的决策（1/1）");
+    expectWaiting(trace.dialogs.find((d) => d.kind === "confirm"), "☁ 云同步：⏸ 等待你的确认");
   });
 
   it("阶段2-4d 编辑模式确认：打开时为等待态且无秒数", async () => {
     await setupBothModified();
     const { ctx, trace } = makeHarness({ mode: "rpc", select: rpcChoice("keep-local") });
     await sync(ctx, { getEditingTeamName: () => "a" });
-    expectWaiting(trace.dialogs.find((d) => d.kind === "confirm"), "☁️ 云同步：⏸ 等待你的确认");
+    expectWaiting(trace.dialogs.find((d) => d.kind === "confirm"), "☁ 云同步：⏸ 等待你的确认");
   });
 
   it("阶段2-5 TUI 差异视图路径：打开对话框时也是等待态且无秒数", async () => {
@@ -1607,7 +1607,7 @@ describe("阶段 2：/team sync 集成（真实 git，裸仓库做云端）", ()
     installTuiChoice(ctx, "take-remote");
     await sync(ctx);
     const custom = trace.dialogs.find((d) => d.kind === "custom");
-    expect(custom?.text).toBe("☁️ 云同步：⏸ 等待你的决策（1/1）");
+    expect(custom?.text).toBe("☁ 云同步：⏸ 等待你的决策（1/1）");
     expect(trace.current()).toBeUndefined();
   });
 
@@ -1619,7 +1619,7 @@ describe("阶段 2：/team sync 集成（真实 git，裸仓库做云端）", ()
 
     const { ctx, trace } = makeHarness();
     await sync(ctx);
-    expect(trace.dialogs.find((d) => d.kind === "confirm")?.text).toBe("☁️ 云同步：⏸ 等待你的确认");
+    expect(trace.dialogs.find((d) => d.kind === "confirm")?.text).toBe("☁ 云同步：⏸ 等待你的确认");
     expect(trace.current()).toBeUndefined();
   });
 

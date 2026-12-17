@@ -153,7 +153,7 @@ describe("createTeamStatusWidget", () => {
     expect(middle).toContain("💤");
     expect(middle).toContain("休眠员");
     // 休眠 ≠ 已停止：两种图标必须区分
-    expect(middle).toContain("⏹️");
+    expect(middle).toContain("⏹");
     const asleepSegment = middle.split(/\s{2,}/).find((seg) => seg.includes("休眠员"))!;
     expect(asleepSegment).toContain(" —");
     expect(asleepSegment).not.toMatch(/\d+%/);
@@ -170,17 +170,17 @@ describe("createTeamStatusWidget", () => {
       },
     });
     expect(() => h.widget.install(h.ui, h.theme)).not.toThrow();
-    expect(h.middle()).toContain("⏹️");
+    expect(h.middle()).toContain("⏹");
   });
 
-  it("未注入 isReleased → 旧渲染（stopped 仍是 ⏹️），关闭开关零行为变化", async () => {
+  it("未注入 isReleased → 旧渲染（stopped 仍是 ⏹），关闭开关零行为变化", async () => {
     const h = build({
       members: [createTeamMember("stopped", "停止员")],
       opsStates: { stopped: "stopped" },
     });
     h.widget.install(h.ui, h.theme);
     const middle = h.middle();
-    expect(middle).toContain("⏹️");
+    expect(middle).toContain("⏹");
     expect(middle).not.toContain("💤");
   });
 
@@ -383,11 +383,11 @@ describe("createTeamStatusWidget", () => {
       expect(h.middle()).toContain("<warning>");
       expect(h.middle()).not.toContain("bash"); // v2: no tool name anywhere
 
-      // executing ends while text stream active → output ✏️ (success)
+      // executing ends while text stream active → output ✏ (success)
       emit(h, "coder", { type: "message_update", assistantMessageEvent: { type: "text_delta" } });
       emit(h, "coder", { type: "tool_execution_end" });
       await vi.advanceTimersByTimeAsync(300);
-      expect(h.middle()).toContain("✏️");
+      expect(h.middle()).toContain("✏");
       expect(h.middle()).toContain("<success>");
 
       // agent_end → idle ✅ (the logical layer also flips working→idle right
@@ -433,13 +433,13 @@ describe("createTeamStatusWidget", () => {
 
       h.memberOpsStates.set("coder", "compacting");
       h.widget.refresh();
-      expect(h.middle()).toContain("🗜️");
+      expect(h.middle()).toContain("🗜");
       h.memberOpsStates.set("coder", "crashed");
       h.widget.refresh();
       expect(h.middle()).toContain("💥");
       h.memberOpsStates.set("coder", "stopped");
       h.widget.refresh();
-      expect(h.middle()).toContain("⏹️");
+      expect(h.middle()).toContain("⏹");
     });
 
     it("v2: tool-calling → executing renders IDENTICAL output → the render gate skips setWidget (correct N1 semantics)", async () => {
@@ -464,7 +464,7 @@ describe("createTeamStatusWidget", () => {
       expect(h.setWidget).not.toHaveBeenCalled();
       expect(h.middle()).toContain("🔧"); // visual unchanged
 
-      // a DIFFERENT icon/color transition still renders: executing → output ✏️
+      // a DIFFERENT icon/color transition still renders: executing → output ✏
       // (toolcall_end closes the arg-generation stream first, then text takes
       // priority after tool_execution_end — realistic order)
       emit(h, "coder", { type: "message_update", assistantMessageEvent: { type: "toolcall_end" } });
@@ -472,7 +472,7 @@ describe("createTeamStatusWidget", () => {
       emit(h, "coder", { type: "tool_execution_end" });
       await vi.advanceTimersByTimeAsync(300);
       expect(h.setWidget.mock.calls.length).toBe(1);
-      expect(h.middle()).toContain("✏️");
+      expect(h.middle()).toContain("✏");
     });
 
     it("v2 display purity: segments contain only icon + label + percent (no duration/toolname/ellipsis)", async () => {
@@ -552,7 +552,7 @@ describe("createTeamStatusWidget", () => {
       h.memberOpsStates.set("coder", "stopped"); // event-handler update, right after the multi-cast
       await vi.advanceTimersByTimeAsync(300);
       expect(h.setWidget.mock.calls.length).toBe(1);
-      expect(h.middle()).toContain("⏹️");
+      expect(h.middle()).toContain("⏹");
     });
 
     it("N1 scheduling gate: no-change events never trigger a render", async () => {
