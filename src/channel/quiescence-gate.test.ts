@@ -62,7 +62,6 @@ function watch<T>(promise: Promise<T>): { settled: () => boolean; value: () => T
   return { settled: () => done, value: () => result };
 }
 
-const flushMicrotasks = () => vi.advanceTimersByTimeAsync(0);
 
 describe("waitForQuiescence — 已停判定", () => {
   beforeEach(() => {

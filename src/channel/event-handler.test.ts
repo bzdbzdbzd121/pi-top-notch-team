@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import type { MemberOperationalState } from "../session/context";
 import type { MemberProcessHandle } from "../process/member-process";
 
@@ -2049,7 +2049,7 @@ describe("createSendToMember auto-compaction", () => {
     deps.memberOpsStates.set("worker", "idle");
 
     const send = createSendToMember(deps);
-    const handler = createMemberEventHandler("worker", deps as any);
+    createMemberEventHandler("worker", deps as any);
     vi.useFakeTimers();
     try {
       send("worker", { ...makeMsg(), content: "Lost-event task" });
@@ -2661,7 +2661,7 @@ describe("createSendToMember S1 coalescer (场景 A/B/D/E/F/G/I)", () => {
   it("【核对 1】合并包拒收：通知注明「合并包含 N 条消息」（拒收分支）", async () => {
     const { createSendToMember, createMemberEventHandler } = await loadModule();
     const { createMessageCoalescer } = await import("./message-coalescer");
-    const { deps, mockHandle } = setup({ coalescer: createMessageCoalescer() });
+    const { deps } = setup({ coalescer: createMessageCoalescer() });
     deps.memberOpsStates.set("worker", "working");
 
     const send = createSendToMember(deps);

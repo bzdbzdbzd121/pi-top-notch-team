@@ -130,7 +130,7 @@ describe("enforceSessionToolVisibility", () => {
     });
 
     it("activates without re-registering when already registered but inactive", () => {
-      const { deps, setActiveTools, registerTools, registered } = makeDeps({
+      const { deps, registerTools, registered } = makeDeps({
         sessionActive: true,
         activeTools: ["read"],
       });
@@ -154,7 +154,7 @@ describe("enforceSessionToolVisibility", () => {
     });
 
     it("deduplicates when session tools are already in the active list", () => {
-      const { deps, setActiveTools, registered } = makeDeps({
+      const { deps, registered } = makeDeps({
         sessionActive: true,
         activeTools: ["read", "set_goal", "set_goal", "start_member"],
       });
@@ -268,7 +268,7 @@ describe("enforceSessionToolVisibility — start_team_session policy gate (L1, �
 
   it("enabled（含 undefined 缺省）+ 缺失 → 补回（E8: disabled→enabled 往返）", () => {
     for (const visible of [true, undefined]) {
-      const { deps, setActiveTools, registered } = makeDeps({
+      const { deps, setActiveTools } = makeDeps({
         sessionActive: false,
         startTeamSessionVisible: visible,
         activeTools: ["read", "bash"], // disabled 期间被移除后的状态

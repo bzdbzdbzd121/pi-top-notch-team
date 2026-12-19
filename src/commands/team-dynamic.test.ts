@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createMockExtensionAPI, createMockContext } from "../test/fixtures/mock-extension-api";
@@ -9,7 +9,7 @@ import { registerStartTeamSessionTool } from "../tools/agent-session-tools";
 import { ensureAddDynamicMemberTool } from "../setup/dynamic-session-bootstrap";
 import { TEAM_SESSION_LINK_CUSTOM_TYPE } from "../session/team-link";
 import { DEFAULT_SETTINGS, type TeamSettings } from "../settings/settings";
-import type { TeamContext, SessionUI } from "../session/context";
+import type { TeamContext } from "../session/context";
 
 function createTeamContext(): TeamContext {
   return {

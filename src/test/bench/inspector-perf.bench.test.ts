@@ -19,7 +19,6 @@ import { describe, it, expect } from "vitest";
 // 基准数据落档：src/test/bench/inspector-perf-results.md（与 alpha 实测
 // 12.3ms@3000 条等基线对照，见该文件）。
 
-import { visibleWidth } from "@earendil-works/pi-tui";
 import {
   buildBodyLines,
   buildBodyLinesIncremental,

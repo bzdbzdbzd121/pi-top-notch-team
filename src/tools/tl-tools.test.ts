@@ -768,7 +768,7 @@ describe("registerTlTools", () => {
     it("矩阵④单对象：通过 object 分支校验，execute 包裹派发（死代码转正）", async () => {
       memberOpsStates.set("planner", "idle");
       const toolDef = getTeamSendAndWaitDef();
-      const { passed, result } = await executeViaFramework(toolDef, {
+      const { passed } = await executeViaFramework(toolDef, {
         tasks: { to: "planner", content: "Do the plan" },
         nextSteps: "review",
       });
@@ -782,7 +782,7 @@ describe("registerTlTools", () => {
     it("矩阵⑤双编码字符串：通过 string 分支校验，execute JSON.parse 恢复", async () => {
       memberOpsStates.set("planner", "idle");
       const toolDef = getTeamSendAndWaitDef();
-      const { passed, result } = await executeViaFramework(toolDef, {
+      const { passed } = await executeViaFramework(toolDef, {
         tasks: JSON.stringify([{ to: "planner", content: "Do the plan" }]),
         nextSteps: "review the plan",
       });
@@ -949,7 +949,7 @@ describe("registerTlTools", () => {
       expect(Array.isArray(prepared.tasks)).toBe(true);
       expect(Compile(toolDef.parameters).Check(prepared)).toBe(true);
       // 全流程：prepare → Check → execute 正常派发
-      const { passed, result } = await executeViaFramework(toolDef, args);
+      const { passed } = await executeViaFramework(toolDef, args);
       expect(passed).toBe(true);
       expect(messageQueue.enqueue).toHaveBeenCalledTimes(1);
       expect(messageQueue.enqueue).toHaveBeenCalledWith(
@@ -1397,7 +1397,7 @@ describe("registerTlTools", () => {
       callRegisterTlTools();
 
       // Simulate LLM double-encoding: tasks is a JSON string instead of raw array
-      const result = await runWithSettledAllIdle(() =>
+      await runWithSettledAllIdle(() =>
         executeFn("call-1", {
           tasks: JSON.stringify([{ to: "planner", content: "Do the plan" }]),
           nextSteps: "review the plan",
@@ -1418,18 +1418,13 @@ describe("registerTlTools", () => {
     it("team_send_and_wait auto-recovers from single-object tasks (non-array hallucination)", async () => {
       memberOpsStates.set("planner", "idle");
 
-      let executeFn: Function = () => {};
-      pi.registerTool = vi.fn((def: any) => {
-        if (def.name === "team_send_and_wait") {
-          executeFn = def.execute;
-        }
-      });
+      pi.registerTool = vi.fn();
 
       callRegisterTlTools();
 
       // Simulate LLM sending a single object instead of array.
       // P1: 走模拟框架校验层——单对象必须通过 object 分支校验才到 execute。
-      const { passed, result } = await executeViaFramework(
+      const { passed } = await executeViaFramework(
         (pi.registerTool as ReturnType<typeof vi.fn>).mock.calls.find((c: any[]) => c[0].name === "team_send_and_wait")![0],
         { tasks: { to: "planner", content: "Do the plan" }, nextSteps: "review" }
       );
@@ -1507,12 +1502,7 @@ describe("registerTlTools", () => {
     it("team_send_and_wait drops invalid entries from a raw array and warns (逐条 note)", async () => {
       memberOpsStates.set("planner", "idle");
 
-      let executeFn: Function = () => {};
-      pi.registerTool = vi.fn((def: any) => {
-        if (def.name === "team_send_and_wait") {
-          executeFn = def.execute;
-        }
-      });
+      pi.registerTool = vi.fn();
 
       callRegisterTlTools();
 

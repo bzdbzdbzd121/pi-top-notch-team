@@ -7,7 +7,6 @@ import {
   readTeam,
   writeTeam,
   deleteTeam,
-  getTeamsDir,
 } from "./store";
 import type { TeamDefinition } from "./definition";
 

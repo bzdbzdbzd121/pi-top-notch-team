@@ -745,7 +745,7 @@ describe("P2 结构共享 + 滚动实时性护栏", () => {
     // 用「fetch 完成 + 行已构建」而非固定延时——并行测试负载下 chunked 全量
     // 构建（多次 setTimeout(0) 让出）可能超过固定等待，导致后续 toggle 测到
     // 冷路径（refetch + 全量重建），产生假性超时。
-    for (const n of names) {
+    for (let i = 0; i < names.length; i++) {
       comp.markDirty(state.activeTab!.name);
       const tabName = state.activeTab!.name;
       await (async () => {

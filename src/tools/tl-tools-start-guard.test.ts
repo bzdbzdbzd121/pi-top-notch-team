@@ -15,9 +15,6 @@ import { registerTlTools } from "./tl-tools";
 import { startSession, endSession, markSharedContextWritten } from "../session/state";
 import { resetSessionSettingsState } from "../settings/session-settings";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import type { ProcessManager } from "../process/manager";
-import type { ResponseWaiter } from "../channel/response-waiter";
-import type { MessageQueue } from "../channel/message-queue";
 import type { MemberOperationalState } from "../session/context";
 import type { MemberProcessHandle, MemberStatus } from "../process/member-process";
 

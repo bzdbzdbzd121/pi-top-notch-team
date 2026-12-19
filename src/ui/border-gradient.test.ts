@@ -20,7 +20,6 @@ import {
   NEUTRAL_RGB,
   anchorDeltaE,
   ansiAtCyclePosition,
-  createBorderPainter,
   oklchToRgb,
   paintBorderLine,
   parseAnsiFg,

@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
-import type { TeamDefinition, TeamMember, TeamDefaults, WorkflowStage, WorkflowLoop, TeamWorkflow } from "./definition";
+import type { TeamDefinition } from "./definition";
 
 describe("TeamDefinition types", () => {
   it("parses a valid YAML file into TeamDefinition", () => {

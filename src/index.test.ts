@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, mkdirSync, rmSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -1561,16 +1561,6 @@ describe("session entry notice", () => {
 
   async function startDynamic() {
     await getTeamCommand()("dynamic", createMockContext({ cwd: process.cwd() }));
-  }
-
-  /** Dynamic design phase: register a member + write the shared context via the REAL tools. */
-  async function prepareDynamicMember() {
-    await getToolDef("add_dynamic_member").execute("id-1", {
-      name: "worker",
-      label: "执行员",
-      systemPrompt: "do work",
-    });
-    await getToolDef("write_shared_context").execute("id-2", { content: "# 团队上下文" });
   }
 
   it("acceptance 1: /team start → the first turn returns the dispatch notice alongside the team prompt", async () => {

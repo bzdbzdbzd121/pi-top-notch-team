@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import type { MemberOperationalState } from "../session/context";
 import type { TeamMember } from "../team/definition";
 import { createActivityTracker } from "../channel/activity-tracker";

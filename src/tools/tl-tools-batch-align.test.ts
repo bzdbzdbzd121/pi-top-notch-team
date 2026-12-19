@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { registerTlTools, planBatchCompaction, WAIT_IDLE_CHECK_INTERVAL_MS, WAIT_IDLE_REQUIRED_CONSECUTIVE } from "./tl-tools";
-import type { BatchCompactionPlan } from "./tl-tools";
 import { createAutoCompactRuntime } from "../channel/auto-compact";
 import type { AutoCompactRuntime } from "../channel/auto-compact";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";

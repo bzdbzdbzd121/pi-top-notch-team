@@ -6,7 +6,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { createMockExtensionAPI, createMockContext } from "../test/fixtures/mock-extension-api";
+import { createMockExtensionAPI } from "../test/fixtures/mock-extension-api";
 import { registerTeamCommand } from "./team";
 import { startSession, endSession, isActive } from "../session/state";
 import type { TeamContext } from "../session/context";

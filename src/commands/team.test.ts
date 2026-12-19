@@ -2,12 +2,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { stringify as stringifyYaml } from "yaml";
 import { createMockExtensionAPI, createMockContext } from "../test/fixtures/mock-extension-api";
 import { registerTeamCommand } from "./team";
 import { endSession, startSession } from "../session/state";
 import type { TeamContext } from "../session/context";
-import type { TeamDefinition } from "../team/definition";
 
 function createTeamContext(): TeamContext {
   return {

@@ -19,7 +19,7 @@ import { createMockContext } from "../test/fixtures/mock-extension-api";
 import { handleSyncCommand } from "./command";
 import { normalizeDiffLines, showSyncDiffView } from "../ui/sync-diff-view";
 import { acquireSyncLock } from "./lock";
-import { getSyncConfigPath, saveSyncConfig } from "./config";
+import { saveSyncConfig } from "./config";
 import { getTeamsDir } from "../team/store";
 import { runGit } from "./git-runner";
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
@@ -1060,7 +1060,7 @@ describe("阶段 2：/team sync 集成（真实 git，裸仓库做云端）", ()
     writeLocal("指南.md", localGuide);
     remoteCommit({ "说明.md": "cloud 说明 v2\n", "指南.md": "cloud 指南 v2\n" }, "remote both");
 
-    const { ctx, notify } = makeHarness();
+    const { ctx } = makeHarness();
     await sync(ctx);
 
     const archiveDir = join(rootDir, "sync-conflicts");
