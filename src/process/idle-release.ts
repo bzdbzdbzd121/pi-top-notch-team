@@ -1,3 +1,4 @@
+import { errorMessage } from "../shared/errors";
 import type { TeamSettings } from "../settings/settings";
 import { resolveIdleRelease } from "../settings/resolve-idle-release";
 import { idleReleaseDebug, isIdleReleaseDebugEnabled } from "./idle-release-debug";
@@ -240,7 +241,7 @@ export function createIdleReleaseService(deps: IdleReleaseDeps): IdleReleaseServ
     } catch (err) {
       deps.registry.finishRelease(name, { released: false, reason: "exit-unconfirmed" });
       warn(
-        `成员 "${name}" 停止请求抛错，放弃本轮释放：${err instanceof Error ? err.message : String(err)}`
+        `成员 "${name}" 停止请求抛错，放弃本轮释放：${errorMessage(err)}`
       );
       return { released: false, reason: "exit-unconfirmed" };
     }
@@ -479,7 +480,7 @@ export function createIdleReleaseService(deps: IdleReleaseDeps): IdleReleaseServ
       } catch (err) {
         // 定时器回调里的逃逸异常会变成 unhandled rejection（现代 Node 默认终止
         // 进程）；这里兜底成「本轮放弃」，只留一行 warn。
-        warn(`本轮扫描异常，已跳过：${err instanceof Error ? err.message : String(err)}`);
+        warn(`本轮扫描异常，已跳过：${errorMessage(err)}`);
         return { released: [], skipped: [] };
       } finally {
         scanning = false;

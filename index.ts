@@ -1,3 +1,4 @@
+import { errorMessage } from "./src/shared/errors";
 import type { ExtensionAPI, ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { join } from "node:path";
 import { registerTeamCommand } from "./src/commands/team";
@@ -1025,7 +1026,7 @@ export default function (pi: ExtensionAPI) {
         const { def, args } = gateway.resolve(rawEvent.input);
         event = { ...rawEvent, toolName: def.name, input: args } as typeof rawEvent;
       } catch (error) {
-        return { block: true, reason: error instanceof Error ? error.message : String(error) };
+        return { block: true, reason: errorMessage(error) };
       }
     }
     const sessionForGuard = getSessionState();

@@ -1,3 +1,4 @@
+import { errorMessage } from "../shared/errors";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { ProcessManager } from "../process/manager";
 import type { MemberProcessHandle, MemberProcessConfig } from "../process/member-process";
@@ -575,7 +576,7 @@ export function registerTlTools(deps: TlToolsDeps): void {
       } catch (err) {
         // 方案 §3.2.4「归档成功但启动失败」：返回启动失败原文，并附归档路径
         // （可手工移回）。不附的话用户会误以为旧上下文还在原处。
-        const failureText = `成员 "${params.name}" 启动失败：${err instanceof Error ? err.message : String(err)}`;
+        const failureText = `成员 "${params.name}" 启动失败：${errorMessage(err)}`;
         const archiveNote =
           archive && archive.moved.length > 0
             ? `\n旧会话文件已归档 ${archive.moved.length} 个 → ${archive.archiveDir}` +
@@ -805,7 +806,7 @@ export function registerTlTools(deps: TlToolsDeps): void {
           content: [
             {
               type: "text" as const,
-              text: `读取成员 "${params.name}" 日志失败：${err instanceof Error ? err.message : String(err)}`,
+              text: `读取成员 "${params.name}" 日志失败：${errorMessage(err)}`,
             },
           ],
         };
@@ -2235,7 +2236,7 @@ async function sendAndWaitExecute(
       try {
         JSON.parse(params.tasks as string);
       } catch (e) {
-        parseHint = `\nJSON.parse 失败原因：${e instanceof Error ? e.message : String(e)}`;
+        parseHint = `\nJSON.parse 失败原因：${errorMessage(e)}`;
       }
     }
     // 截断启发式（P1，D8）：间接推断——被丢弃条目缺 to（missingTo，结构化
@@ -2320,7 +2321,7 @@ async function sendAndWaitExecute(
           return await ctx.ensureAwake!(name);
         } catch (err) {
           // 唤醒实现已内部兜底；这里再保一层，绝不让单个成员的异常炸掉整批。
-          return { ok: false, message: err instanceof Error ? err.message : String(err) } as WakeOutcome;
+          return { ok: false, message: errorMessage(err) } as WakeOutcome;
         }
       });
       const failed = wakeResults.filter((r) => !r.result?.ok);

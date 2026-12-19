@@ -1,3 +1,4 @@
+import { errorMessage } from "../shared/errors";
 import { matchesKey, Key, visibleWidth, CURSOR_MARKER } from "@earendil-works/pi-tui";
 // CSI-u 解码纪律：任何字符插入路径必须经 decodePrintableKey（与 pi 主输入框
 // editor.js 一致）。本地实现见 pi-key-decode.ts——不能深导入
@@ -1143,7 +1144,7 @@ export class MemberInspectorComponent {
         this.deps.memberOpsStates.get(tab.name)
       );
     } catch (err) {
-      this.state.notice = `✗ 唤醒失败：${err instanceof Error ? err.message : String(err)}`;
+      this.state.notice = `✗ 唤醒失败：${errorMessage(err)}`;
     }
     this.requestRenderSafe(true);
   }
@@ -1192,7 +1193,7 @@ export class MemberInspectorComponent {
             : `✓ 已排队给 "${tab.label}"（follow_up）`
           : `✓ 已发送给 "${tab.label}"`;
     } catch (err) {
-      this.state.notice = `✗ 发送失败：${err instanceof Error ? err.message : String(err)}`;
+      this.state.notice = `✗ 发送失败：${errorMessage(err)}`;
     }
   }
 
@@ -1217,7 +1218,7 @@ export class MemberInspectorComponent {
       handle.sendCommand({ type });
       this.state.notice = `✓ 已向 "${tab.label}" 发送 ${type}`;
     } catch (err) {
-      this.state.notice = `✗ ${type} 失败：${err instanceof Error ? err.message : String(err)}`;
+      this.state.notice = `✗ ${type} 失败：${errorMessage(err)}`;
     }
     this.requestRenderSafe(true);
   }

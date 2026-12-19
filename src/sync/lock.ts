@@ -17,6 +17,7 @@
  * 进程可能已完成夺取并建立了自己的有效锁；不校验就会把活锁抢走并删除，
  * 破坏互斥（复审回归）。抢错时把文件 link 回原路径并放弃本次夺取。
  */
+import { errorMessage } from "../shared/errors";
 import { constants, copyFileSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { hostname } from "node:os";
@@ -281,7 +282,7 @@ export function acquireSyncLock(rootDir: string): AcquireSyncLockResult {
     return {
       ok: false,
       reason: "error",
-      error: err instanceof Error ? err.message : String(err),
+      error: errorMessage(err),
     };
   }
 }

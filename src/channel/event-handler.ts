@@ -1,3 +1,4 @@
+import { errorMessage } from "../shared/errors";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { MemberProcessHandle } from "../process/member-process";
 import { transitionState } from "../session/state-machine";
@@ -939,7 +940,7 @@ export function dispatchPromptTextToMember(
           return n !== undefined ? `（合并包含 ${n} 条消息）` : "";
         })()
       : "";
-    const reason = `发送消息给成员 "${memberName}" 失败${mergedNote}：${err instanceof Error ? err.message : String(err)}`;
+    const reason = `发送消息给成员 "${memberName}" 失败${mergedNote}：${errorMessage(err)}`;
     failDispatchAndNotify(deps, memberName, reason);
   }
 }
@@ -1286,7 +1287,7 @@ export function createSendToMember(
         // Success is silent — the TL does not need to perceive the process.
       }
     } catch (err) {
-      const reason = err instanceof Error ? err.message : String(err);
+      const reason = errorMessage(err);
       if (phase === "stats") {
         // 通知诚实化（问题二 1.2）：如实带真实原因——RPC 失败原因或「成员未返回
         // 上下文用量数据」。percent:null 的合法「未知」已在 queryStats 内分流为

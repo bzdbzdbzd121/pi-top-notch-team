@@ -1,3 +1,4 @@
+import { errorMessage } from "../shared/errors";
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
@@ -280,7 +281,7 @@ export function loadSettings(rootDir: string): TeamSettings {
   } catch (err) {
     return settingsOnReadFailure(
       filePath,
-      err instanceof Error ? err.message : String(err)
+      errorMessage(err)
     );
   }
 }

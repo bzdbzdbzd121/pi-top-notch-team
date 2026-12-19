@@ -10,6 +10,7 @@
  *
  * 唯一允许的中间态：本地已提交但推送失败（明确报告，重跑收敛）。
  */
+import { errorMessage } from "../shared/errors";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync, openSync, fsyncSync, closeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
@@ -358,7 +359,7 @@ export async function applySync(input: {
       }
       throw manualFailure(
         `冲突版本留档失败（${relPath}），已中止（未做任何改动）：${
-          err instanceof Error ? err.message : String(err)
+          errorMessage(err)
         }`,
         "确认 sync-conflicts 目录可写、磁盘空间充足后重试"
       );
@@ -532,7 +533,7 @@ export async function applySync(input: {
             }
             throw manualFailure(
               `非团队文件被云端覆盖前的留档失败（${entry.path}），已中止（未做任何改动）：${
-                err instanceof Error ? err.message : String(err)
+                errorMessage(err)
               }`,
               "确认 sync-conflicts 目录可写、磁盘空间充足后重试"
             );
@@ -582,7 +583,7 @@ export async function applySync(input: {
     const failure = typeof err === "object" && err !== null && "classification" in err
       ? (err as SyncFailure)
       : manualFailure(
-          `写入工作区失败：${err instanceof Error ? err.message : String(err)}`,
+          `写入工作区失败：${errorMessage(err)}`,
           "确认磁盘空间与目录权限后重试"
         );
     return { ok: false, summary, failure, rolledBack: true };

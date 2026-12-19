@@ -1,3 +1,4 @@
+import { errorMessage } from "../shared/errors";
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { listMemberSessionFiles } from "./member-session";
@@ -360,7 +361,7 @@ export function createMemberProcess(
         pid = null;
         child = null;
         throw new Error(
-          `Failed to spawn pi for member "${name}": ${err instanceof Error ? err.message : String(err)}`
+          `Failed to spawn pi for member "${name}": ${errorMessage(err)}`
         );
       }
 

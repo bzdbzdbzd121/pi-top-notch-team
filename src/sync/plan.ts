@@ -12,6 +12,7 @@
  * 「决策前零写入」纪律（方案 §4.9 不变式 1）：本模块只写 `.git`（init / remote /
  * HEAD 对齐 / fetch），绝不写工作区、不改索引、不动分支引用内容。
  */
+import { errorMessage } from "../shared/errors";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { parse as parseYaml } from "yaml";
@@ -761,7 +762,7 @@ export async function listInvalidTeamFiles(
       const validation = validateTeamDefinition(data);
       if (!validation.valid) invalid.push({ name, errors: validation.errors });
     } catch (err) {
-      invalid.push({ name, errors: [err instanceof Error ? err.message : String(err)] });
+      invalid.push({ name, errors: [errorMessage(err)] });
     }
   }
   return invalid;

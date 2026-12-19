@@ -4,6 +4,7 @@
  * 三段式：「先算（只读）→ 再问（零改动）→ 最后改（一次落盘）」。
  * 阶段 2 的冲突处理是**安全中止并列出冲突团队**（决策界面在阶段 4）。
  */
+import { errorMessage } from "../shared/errors";
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
@@ -346,7 +347,7 @@ async function guideConfiguration(
   try {
     saveSyncConfig(config, rootDir);
   } catch (err) {
-    ctx.ui.notify(`保存云同步配置失败：${err instanceof Error ? err.message : String(err)}`, "error");
+    ctx.ui.notify(`保存云同步配置失败：${errorMessage(err)}`, "error");
     return null;
   }
   ctx.ui.notify("云同步配置已保存。", "info");
@@ -400,7 +401,7 @@ export async function handleSyncCommand(
     try {
       saveSyncConfig(config, rootDir);
     } catch (err) {
-      ctx.ui.notify(`保存云同步配置失败：${err instanceof Error ? err.message : String(err)}`, "error");
+      ctx.ui.notify(`保存云同步配置失败：${errorMessage(err)}`, "error");
       return;
     }
   }

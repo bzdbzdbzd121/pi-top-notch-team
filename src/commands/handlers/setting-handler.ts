@@ -1,3 +1,4 @@
+import { errorMessage } from "../../shared/errors";
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { getRootDir } from "../../config";
 import {
@@ -1010,6 +1011,6 @@ function persistCloudSync(
       "info"
     );
   } catch (err) {
-    ctx.ui.notify(`保存云同步设置失败：${err instanceof Error ? err.message : String(err)}`, "error");
+    ctx.ui.notify(`保存云同步设置失败：${errorMessage(err)}`, "error");
   }
 }

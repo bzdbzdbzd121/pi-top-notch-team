@@ -1,3 +1,4 @@
+import { errorMessage } from "../shared/errors";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { TeamContext, SessionUI } from "../session/context";
 import type { SessionOrigin } from "../session/state";
@@ -86,7 +87,7 @@ export function ensureAddDynamicMemberTool(pi: ExtensionAPI, teamCtx: TeamContex
         } catch (err) {
           return {
             details: {},
-            content: [{ type: "text" as const, text: `添加成员失败：${err instanceof Error ? err.message : String(err)}` }],
+            content: [{ type: "text" as const, text: `添加成员失败：${errorMessage(err)}` }],
           };
         }
       },

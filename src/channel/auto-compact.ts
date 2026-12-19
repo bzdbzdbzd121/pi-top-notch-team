@@ -1,3 +1,4 @@
+import { errorMessage } from "../shared/errors";
 import type { MemberProcessHandle } from "../process/member-process";
 import { transitionState } from "../session/state-machine";
 import type { MemberOperationalState } from "../session/context";
@@ -279,7 +280,7 @@ export function createAutoCompactRuntime(
       } catch (err) {
         // Timeout / RPC failure — fail-open, but keep the real reason for
         // honest notifications (matches the pre-refactor inline behavior).
-        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+        return { ok: false, error: errorMessage(err) };
       }
     },
 
@@ -322,7 +323,7 @@ export function createAutoCompactRuntime(
       } catch (err) {
         // Timeout / RPC failure — fail-open, but keep the real reason for
         // honest notifications (matches the pre-refactor inline behavior).
-        const reason = err instanceof Error ? err.message : String(err);
+        const reason = errorMessage(err);
         // A TIMEOUT records the lease-expired mark ONLY when no compaction_end
         // heartbeat was processed during this lease (租约 vs 心跳 — the lease
         // expiry says nothing about the member-side state). If the heartbeat

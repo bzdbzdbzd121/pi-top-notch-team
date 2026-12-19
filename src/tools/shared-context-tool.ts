@@ -1,3 +1,4 @@
+import { errorMessage } from "../shared/errors";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { getSessionState, isActive, markSharedContextWritten } from "../session/state";
 import { getSharedContextPath } from "../session/shared-context";
@@ -81,7 +82,7 @@ export function registerSharedContextTool(pi: ExtensionAPI): void {
         writeFileSync(path, params.content, "utf-8");
       } catch (err) {
         // Fail-open: report the failure; do NOT mark the flag so start_member stays blocked.
-        return textResult(`写入共享上下文失败：${err instanceof Error ? err.message : String(err)}`);
+        return textResult(`写入共享上下文失败：${errorMessage(err)}`);
       }
 
       markSharedContextWritten();

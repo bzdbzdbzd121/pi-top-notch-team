@@ -9,6 +9,7 @@
  * 本模块只做数据层：读取/写入/地址校验/展示脱敏，全部纯函数或同步 IO；
  * 不调用 git、不签出任何状态（阶段 2 的命令层负责编排与引导）。
  */
+import { errorMessage } from "../shared/errors";
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
@@ -173,7 +174,7 @@ export function loadSyncConfig(rootDir: string): SyncConfig | null {
     raw = readFileSync(filePath, "utf-8");
   } catch (err) {
     console.warn(
-      `[top-notch-team] 无法读取云同步配置 ${filePath}：${err instanceof Error ? err.message : String(err)}`
+      `[top-notch-team] 无法读取云同步配置 ${filePath}：${errorMessage(err)}`
     );
     return null;
   }
@@ -183,7 +184,7 @@ export function loadSyncConfig(rootDir: string): SyncConfig | null {
     data = parseYaml(raw);
   } catch (err) {
     console.warn(
-      `[top-notch-team] 云同步配置解析失败（按未配置处理）${filePath}：${err instanceof Error ? err.message : String(err)}`
+      `[top-notch-team] 云同步配置解析失败（按未配置处理）${filePath}：${errorMessage(err)}`
     );
     return null;
   }

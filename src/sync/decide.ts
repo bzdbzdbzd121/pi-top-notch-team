@@ -6,6 +6,7 @@
  * 摘要文案、差异文本生成（写系统临时目录，不写 teams/ 也不写归档目录）。
  * 真正的落盘（归档、导入文件、提交树）在 apply.ts 内完成并纳入回滚日志。
  */
+import { errorMessage } from "../shared/errors";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -205,7 +206,7 @@ export function buildImportedTeamYaml(
   try {
     data = parseYaml(remoteYaml);
   } catch (err) {
-    return { ok: false, error: `YAML 解析失败：${err instanceof Error ? err.message : String(err)}` };
+    return { ok: false, error: `YAML 解析失败：${errorMessage(err)}` };
   }
   if (typeof data !== "object" || data === null || Array.isArray(data)) {
     return { ok: false, error: "内容不是团队定义（顶层必须是映射）" };
@@ -351,7 +352,7 @@ export async function loadConflictDiffs(input: {
         diff.error = result.stderr.trim() || result.command;
       }
     } catch (err) {
-      diff.error = err instanceof Error ? err.message : String(err);
+      diff.error = errorMessage(err);
     }
 
     diffs.set(path, diff);

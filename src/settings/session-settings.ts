@@ -1,3 +1,4 @@
+import { errorMessage } from "../shared/errors";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
@@ -5,8 +6,8 @@ import {
   loadSettings,
   type TeamSettings,
 } from "./settings";
+import { isPlainObject } from "../shared/type-guards";
 import {
-  isPlainObject,
   parseAutoCompactField,
   parseBooleanField,
   parseIdleReleaseField,
@@ -305,7 +306,7 @@ export function saveSessionSettingsSnapshot(sessionDir: string): boolean {
     }
     console.warn(
       `[top-notch-team] Failed to write session settings snapshot: ${
-        err instanceof Error ? err.message : String(err)
+        errorMessage(err)
       }`
     );
     return false;

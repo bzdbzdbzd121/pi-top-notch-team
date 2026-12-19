@@ -1,3 +1,4 @@
+import { errorMessage } from "../shared/errors";
 import { existsSync } from "node:fs";
 import { idleReleaseDebug, isIdleReleaseDebugEnabled } from "./idle-release-debug";
 import type { TeamMessage } from "../channel/types";
@@ -342,7 +343,7 @@ export function createMemberWakeService(deps: MemberWakeDeps): MemberWakeService
     try {
       config = deps.buildConfig(name, resumeFile);
     } catch (err) {
-      warn(`成员 "${name}" 配置重建抛错：${err instanceof Error ? err.message : String(err)}`);
+      warn(`成员 "${name}" 配置重建抛错：${errorMessage(err)}`);
       config = null;
     }
     if (!config) {
@@ -363,7 +364,7 @@ export function createMemberWakeService(deps: MemberWakeDeps): MemberWakeService
       return failWake(
         name,
         "create-failed",
-        `无法创建成员进程：${err instanceof Error ? err.message : String(err)}`
+        `无法创建成员进程：${errorMessage(err)}`
       );
     }
 
@@ -390,7 +391,7 @@ export function createMemberWakeService(deps: MemberWakeDeps): MemberWakeService
       ]);
     } catch (err) {
       startResult = "rejected";
-      warn(`成员 "${name}" 启动抛错：${err instanceof Error ? err.message : String(err)}`);
+      warn(`成员 "${name}" 启动抛错：${errorMessage(err)}`);
     } finally {
       if (timer) clearTimeout(timer);
     }

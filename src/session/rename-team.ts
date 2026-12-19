@@ -1,3 +1,4 @@
+import { errorMessage } from "../shared/errors";
 import { existsSync, mkdirSync, readdirSync, renameSync, rmdirSync } from "node:fs";
 import { join } from "node:path";
 import { getSessionState, renameTeamInSession } from "./state";
@@ -73,10 +74,6 @@ export type TeamNameOutcome =
 
 function reject(code: TeamNameRejection, message: string): TeamNameOutcome {
   return { ok: false, code, message };
-}
-
-function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }
 
 /** Best-effort removal of an empty directory (a leftover parent confuses /team resume). */

@@ -1,3 +1,4 @@
+import { errorMessage } from "../shared/errors";
 import { readFileSync, writeFileSync, existsSync, unlinkSync, rmSync, readdirSync, mkdirSync, renameSync, openSync, fsyncSync, closeSync } from "node:fs";
 import { join, basename, extname } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
@@ -100,7 +101,7 @@ export function readTeam(name: string, rootDir: string): TeamDefinition | null {
 
     return data as TeamDefinition;
   } catch (err) {
-    console.warn(`Failed to read team "${name}": ${err instanceof Error ? err.message : String(err)}`);
+    console.warn(`Failed to read team "${name}": ${errorMessage(err)}`);
     return null;
   }
 }

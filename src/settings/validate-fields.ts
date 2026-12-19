@@ -7,6 +7,9 @@
  *    （不覆盖全局、不告警）。
  * `value` 中永远只含合法归一化后的字段；`invalid*` 等标记供调用方决定是否告警。
  */
+import { isPlainObject } from "../shared/type-guards";
+
+export { isPlainObject };
 import type {
   AutoCompactSetting,
   IdleReleaseSetting,
@@ -44,9 +47,7 @@ type MissingSettingFieldKey = Exclude<
 const _allSettingFieldKeysListed: MissingSettingFieldKey extends never ? true : never = true;
 void _allSettingFieldKeysListed;
 
-export function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+
 
 function isObjectLike(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
