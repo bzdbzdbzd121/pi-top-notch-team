@@ -3,6 +3,8 @@ import { Type } from "typebox";
 import { Check } from "typebox/value";
 import { createHash } from "node:crypto";
 import { RESULT_INLINE_BYTE_BUDGET, utf8Bytes } from "./result-budget";
+import { TEAM_GATEWAY, TEAM_MODE_SNAPSHOT } from "./team-gateway-names";
+export { TEAM_GATEWAY, TEAM_MODE_SNAPSHOT } from "./team-gateway-names";
 
 /**
  * 团队工具网关（决策 #54）。默认开启，`team-gateway-mode.ts` 决定是否接线。
@@ -15,8 +17,6 @@ import { RESULT_INLINE_BYTE_BUDGET, utf8Bytes } from "./result-budget";
  * 授权不靠「工具在不在」，靠 `allowed(action)` 与 `request`/`execute` 双检：
  * 固定入口 + 每次调用重新校验当前模式与来源。
  */
-export const TEAM_GATEWAY = "team";
-export const TEAM_MODE_SNAPSHOT = "team-mode-snapshot";
 // 持久化键名保持不变：会话条目里已写入的旧快照用它做去重，改名会让升级后的
 // 第一轮重复追加一份内容相同的快照（无害但会多一次前缀偏移）。
 const SNAPSHOT_KEY = "experimentalTeamModeHash";

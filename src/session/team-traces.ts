@@ -6,7 +6,7 @@ import {
   STOP_TEAM_SESSION_TOOL_NAME,
 } from "../tools/agent-session-tool-names";
 import { SESSION_ENTRY_NOTICE_CUSTOM_TYPE } from "../prompts/session-transition-notice";
-import { TEAM_GATEWAY, TEAM_MODE_SNAPSHOT } from "../tools/team-gateway";
+import { TEAM_GATEWAY, TEAM_MODE_SNAPSHOT } from "../tools/team-gateway-names";
 
 /**
  * Team-tool names that leave durable traces in the conversation history when
