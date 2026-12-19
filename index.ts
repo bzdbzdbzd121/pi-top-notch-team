@@ -27,7 +27,7 @@ import { getSupportedThinkingLevelsFor } from "./src/settings/resolve-thinking";
 import { registerTlTools, type TlToolsDeps } from "./src/tools/tl-tools";
 import { registerGoalTools, registerGoalAgentHandler, resetGoal, GOAL_TOOL_NAMES } from "./src/tools/goal-tools";
 import { registerSharedContextTool, SHARED_CONTEXT_TOOL_NAME } from "./src/tools/shared-context-tool";
-import { ensureToolRegistered } from "./src/commands/shared/ensure-tool";
+import { ensureToolRegistered } from "./src/tools/ensure-tool";
 import { createProcessManager } from "./src/process/manager";
 import type { MemberProcessHandle, MemberProcessConfig } from "./src/process/member-process";
 import { createMemberSleepRegistry } from "./src/process/member-sleep";

@@ -9,7 +9,7 @@ import { getRootDir } from "../config";
 import type { TeamDefinition, TeamMember } from "../team/definition";
 import { listTeams } from "../team/store";
 import { normalizeTeamName, isSyntheticTeamName } from "../team/team-name";
-import { ensureToolRegistered } from "../commands/shared/ensure-tool";
+import { ensureToolRegistered } from "../tools/ensure-tool";
 import { STOP_TEAM_SESSION_TOOL_NAME } from "../tools/agent-session-tool-names";
 import { SET_TEAM_NAME_TOOL_NAME } from "../tools/team-name-tool-names";
 import { ensureSetTeamNameTool } from "../tools/team-name-tool";

@@ -4,7 +4,7 @@ import { getRootDir } from "../config";
 import { getSessionState } from "../session/state";
 import { applyTeamName } from "../session/rename-team";
 import type { StubRewriteOutcome } from "../session/shared-context";
-import { ensureToolRegistered } from "../commands/shared/ensure-tool";
+import { ensureToolRegistered } from "./ensure-tool";
 import { SET_TEAM_NAME_TOOL_NAME } from "./team-name-tool-names";
 
 /** Result details (kept as one shape so every branch type-checks). */
