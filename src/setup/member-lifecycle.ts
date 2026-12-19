@@ -1,7 +1,7 @@
+import { memberSessionDir as buildMemberSessionDirPath } from "../session/paths";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { join } from "node:path";
 import { createMemberProcess, hasSessionFiles } from "../process/member-process";
 import type { MemberProcessHandle, MemberProcessConfig } from "../process/member-process";
 import type { ProcessManager } from "../process/manager";
@@ -195,8 +195,7 @@ export function buildMemberConfig(
   }
   // Isolate session data under <rootDir>/sessions/<team-name>/<sessionId>/
   // This prevents conflicts when the same team is used across multiple sessions.
-  const sessionSubDir = sessionId ? join(team.name, sessionId) : team.name;
-  const sessionDir = join(rootDir, "sessions", sessionSubDir, memberName);
+  const sessionDir = buildMemberSessionDirPath(rootDir, team.name, sessionId, memberName);
 
   // Create session directory before starting the member
   mkdirSync(sessionDir, { recursive: true });

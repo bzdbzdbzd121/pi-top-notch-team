@@ -1,3 +1,4 @@
+import { sessionsRoot as sessionsRootPath } from "../session/paths";
 import {
   existsSync,
   lstatSync,
@@ -429,7 +430,7 @@ export function scanMemberSessionArchives(
   rootDir: string,
   opts?: { teamName?: string }
 ): ArchiveScan {
-  const sessionsRoot = join(rootDir, "sessions");
+  const sessionsRoot = sessionsRootPath(rootDir);
   const scan: ArchiveScan = {
     rootDir,
     teamName: opts?.teamName,
@@ -568,7 +569,7 @@ function collectArchiveStamps(
  * 成员/会话段不得含路径分隔符；时间戳匹配 `^\d{8}-\d{6}(-\d+)?$`。
  */
 export function isSafeArchiveEntry(rootDir: string, entryPath: string): boolean {
-  const sessionsRoot = resolve(join(rootDir, "sessions"));
+  const sessionsRoot = resolve(sessionsRootPath(rootDir));
   const resolved = resolve(entryPath);
   const rel = relative(sessionsRoot, resolved);
   if (!rel || rel === "" || rel.startsWith("..") || isAbsolute(rel)) return false;
@@ -625,7 +626,7 @@ export function deleteMemberSessionArchives(scan: ArchiveScan): ArchiveCleanupRe
 
   let sessionsRootReal = "";
   try {
-    sessionsRootReal = realpathSync(join(scan.rootDir, "sessions"));
+    sessionsRootReal = realpathSync(sessionsRootPath(scan.rootDir));
   } catch {
     sessionsRootReal = "";
   }

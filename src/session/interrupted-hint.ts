@@ -1,5 +1,5 @@
+import { manifestPath, sessionsRoot } from "./paths";
 import { readdirSync } from "node:fs";
-import { join } from "node:path";
 import { isSyntheticTeamName, UNNAMED_TEAM_DISPLAY } from "../team/team-name";
 import { findTeamSessionPointers, type TeamSessionPointer } from "./team-link";
 import type { TeamSessionManifest } from "./manifest";
@@ -122,7 +122,7 @@ export function resolvePointerManifest(
   deps: ResolvePointerDeps
 ): { manifest: TeamSessionManifest; displayName: string } | null {
   const { pointer, rootDir } = deps;
-  const directPath = join(rootDir, "sessions", pointer.teamName, pointer.sessionId, "session.json");
+  const directPath = manifestPath(rootDir, pointer.teamName, pointer.sessionId);
   const direct = deps.readManifest(directPath);
   if (direct && direct.sessionId === pointer.sessionId) {
     return { manifest: direct, displayName: pointer.teamName };
@@ -140,7 +140,7 @@ export function resolvePointerManifest(
     if (scanned >= MAX_FALLBACK_DIRS) break; // 硬上界：窗口外的目录不读
     if (dir === pointer.teamName) continue; // 已读过
     scanned++;
-    const found = deps.readManifest(join(rootDir, "sessions", dir, pointer.sessionId, "session.json"));
+    const found = deps.readManifest(manifestPath(rootDir, dir, pointer.sessionId));
     if (found && found.sessionId === pointer.sessionId) {
       return { manifest: found, displayName: dir };
     }
@@ -472,7 +472,7 @@ export function maybeShowInterruptedHint(deps: ShowHintDeps): ShowHintResult {
 /** `<rootDir>/sessions` 下的团队目录名。读不到返回 []（fail-open）。 */
 export function listTeamDirsUnderSessions(rootDir: string): string[] {
   try {
-    return readdirSync(join(rootDir, "sessions"), { withFileTypes: true })
+    return readdirSync(sessionsRoot(rootDir), { withFileTypes: true })
       .filter((e) => e.isDirectory())
       .map((e) => e.name);
   } catch {

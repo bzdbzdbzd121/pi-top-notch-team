@@ -1,3 +1,4 @@
+import { sessionDir } from "../../session/paths";
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -43,7 +44,7 @@ export async function handleClean(
   // （损坏的定义也应该能清归档）。
   if (teamName) {
     const hasDefinition = existsSync(join(rootDir, "teams", `${teamName}.yaml`));
-    const hasSessionDir = existsSync(join(rootDir, "sessions", teamName));
+    const hasSessionDir = existsSync(sessionDir(rootDir, teamName));
     if (!hasDefinition && !hasSessionDir) {
       ctx.ui.notify(`团队 "${teamName}" 不存在。`, "warning");
       return;

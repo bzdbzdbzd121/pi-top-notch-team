@@ -1,3 +1,4 @@
+import { sessionDir } from "../session/paths";
 import { errorMessage } from "../shared/errors";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { TeamContext, SessionUI } from "../session/context";
@@ -16,7 +17,6 @@ import { SET_TEAM_NAME_TOOL_NAME } from "../tools/team-name-tool-names";
 import { ensureSetTeamNameTool } from "../tools/team-name-tool";
 import { SESSION_ENTRY_NOTICE_MAX_TURNS } from "../prompts/session-transition-notice";
 import { mkdirSync } from "node:fs";
-import { join } from "node:path";
 
 /**
  * Register the add_dynamic_member tool on-demand (dynamic sessions only).
@@ -177,7 +177,7 @@ export function bootstrapDynamicSession(
 ): DynamicSessionBootstrapResult {
   const resolved = resolveBootstrapTeamName(options.teamName);
   const teamName = resolved.teamName;
-  mkdirSync(join(getRootDir(), "sessions", teamName), { recursive: true });
+  mkdirSync(sessionDir(getRootDir(), teamName), { recursive: true });
 
   const emptyTeam: TeamDefinition = {
     name: teamName,

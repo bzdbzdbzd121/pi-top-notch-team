@@ -1,6 +1,6 @@
+import { sessionDir } from "./src/session/paths";
 import { errorMessage } from "./src/shared/errors";
 import type { ExtensionAPI, ModelRegistry } from "@earendil-works/pi-coding-agent";
-import { join } from "node:path";
 import { registerTeamCommand } from "./src/commands/team";
 import { TeamModeEditor } from "./src/ui/team-mode-editor";
 import { getSessionState, endSession } from "./src/session/state";
@@ -1424,7 +1424,7 @@ export default function (pi: ExtensionAPI) {
     const session = getSessionState();
     setActiveSessionDir(
       session.teamDefinition && session.sessionId
-        ? join(getRootDir(), "sessions", newName, session.sessionId)
+        ? sessionDir(getRootDir(), newName, session.sessionId)
         : null
     );
     // 会话内指针（阶段 2）：旧名指针仍在历史里，补一条带新名的——读取器按
@@ -1450,7 +1450,7 @@ export default function (pi: ExtensionAPI) {
     const s = getSessionState();
     setActiveSessionDir(
       s.teamDefinition && s.sessionId
-        ? join(getRootDir(), "sessions", s.teamDefinition.name, s.sessionId)
+        ? sessionDir(getRootDir(), s.teamDefinition.name, s.sessionId)
         : null
     );
 

@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { getRootDir } from "../config";
+import { sharedContextPath } from "./paths";
 import type { TeamDefinition } from "../team/definition";
 
 /**
@@ -20,8 +21,7 @@ export function getSharedContextPath(
   teamName: string,
   sessionId: string | null
 ): string {
-  const sessionSubDir = sessionId ? join(teamName, sessionId) : teamName;
-  return join(getRootDir(), "sessions", sessionSubDir, ".shared-context.md");
+  return sharedContextPath(getRootDir(), teamName, sessionId);
 }
 
 /** Minimal stub content used until the TL writes the real shared context. */

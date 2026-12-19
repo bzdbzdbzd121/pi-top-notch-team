@@ -1,3 +1,4 @@
+import { sessionDir, sessionsRoot as resolveSessionsRoot } from "./paths";
 import { errorMessage } from "../shared/errors";
 import { existsSync, mkdirSync, readdirSync, renameSync, rmdirSync } from "node:fs";
 import { join } from "node:path";
@@ -126,10 +127,10 @@ export function applyTeamName(rawName: unknown, deps: ApplyTeamNameDeps): TeamNa
   const name = normalized.name;
   const previousName = session.teamDefinition.name;
   const sessionId = session.sessionId;
-  const sessionsRoot = join(deps.rootDir, "sessions");
-  const oldDir = join(sessionsRoot, previousName, sessionId);
-  const newParent = join(sessionsRoot, name);
-  const newDir = join(newParent, sessionId);
+  const sessionsRoot = resolveSessionsRoot(deps.rootDir);
+  const oldDir = sessionDir(deps.rootDir, previousName, sessionId);
+  const newParent = sessionDir(deps.rootDir, name);
+  const newDir = sessionDir(deps.rootDir, name, sessionId);
 
   // ── Step 6: idempotent success (same name → no filesystem action) ──
   if (name === previousName) {

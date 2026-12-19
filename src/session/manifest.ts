@@ -7,6 +7,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { manifestPath, sessionsRoot as resolveSessionsRoot } from "./paths";
 import { getRootDir } from "../config";
 import { getSessionState } from "./state";
 import type { SessionOrigin } from "./state";
@@ -111,7 +112,7 @@ export function setManifestPiSessionId(id: string | undefined): void {
 // ── Paths ──────────────────────────────────────────────────
 
 export function getManifestPath(rootDir: string, teamName: string, sessionId: string): string {
-  return join(rootDir, "sessions", teamName, sessionId, "session.json");
+  return manifestPath(rootDir, teamName, sessionId);
 }
 
 // ── Read / write primitives ────────────────────────────────
@@ -155,7 +156,7 @@ export interface ManifestEntry {
  * first). Corrupt/unreadable manifests are skipped.
  */
 export function listSessionManifests(rootDir: string, options?: { cwd?: string }): ManifestEntry[] {
-  const sessionsRoot = join(rootDir, "sessions");
+  const sessionsRoot = resolveSessionsRoot(rootDir);
   let out: ManifestEntry[] = [];
   let teamDirs: string[];
   try {

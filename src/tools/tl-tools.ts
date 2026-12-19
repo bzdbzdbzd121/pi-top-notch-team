@@ -1,3 +1,4 @@
+import { memberSessionDir } from "../session/paths";
 import { unrefTimer } from "../shared/timers";
 import { errorMessage } from "../shared/errors";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -236,8 +237,7 @@ export function resolveMemberSessionDir(memberName: string): string | undefined 
   const session = getSessionState();
   const team = session.teamDefinition;
   if (!session.active || !team) return undefined;
-  const sessionSubDir = session.sessionId ? join(team.name, session.sessionId) : team.name;
-  return join(getRootDir(), "sessions", sessionSubDir, memberName);
+  return memberSessionDir(getRootDir(), team.name, session.sessionId, memberName);
 }
 
 // ── Type aliases ───────────────────────────────────────────

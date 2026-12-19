@@ -1,3 +1,4 @@
+import { sessionDir } from "../../session/paths";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import type { TeamContext, SessionUI } from "../../session/context";
 import { getSessionState, startSession, markSharedContextWritten } from "../../session/state";
@@ -249,7 +250,7 @@ export async function handleResume(
   // 走 effective settings（恢复的 model/thinking 直接作用于重启的成员进程）。
   // 文件缺失/解析失败 fail-open（忽略不报错）。非 resume 的新团队会话不经过这里。
   loadSessionSettingsSnapshot(
-    join(rootDir, "sessions", teamName, manifest.sessionId),
+    sessionDir(rootDir, teamName, manifest.sessionId),
     ctx.sessionManager?.getSessionId?.() ?? ""
   );
 
