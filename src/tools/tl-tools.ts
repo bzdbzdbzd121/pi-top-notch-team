@@ -1028,9 +1028,9 @@ export function registerTlTools(deps: TlToolsDeps): void {
         // Deadline expiry diagnostic — the user gets actionable advice
         // instead of an infinite hang.
         text +=
-          `\n\n⚠ 等待超时（默认 15 分钟，可在 /team setting 的批等待预算调整）：` +
+          `\n\n⚠ 等待超时（默认 15 分钟，可在 /team setting 的等待上限调整）：` +
           `以下成员在超时后仍处于活跃状态：${waitDiag.stuckMembers.join("、")}\n` +
-          `建议：对该成员执行 stop_member，或 /team stop 后 /team resume 恢复会话。`;
+          WAIT_TIMEOUT_ADVICE;
       }
       return {
         details: {},
@@ -1045,6 +1045,13 @@ export function registerTlTools(deps: TlToolsDeps): void {
 // Exported for testability
  export const WAIT_IDLE_REQUIRED_CONSECUTIVE = 4;
  export const WAIT_IDLE_CHECK_INTERVAL_MS = 3000;
+
+/**
+ * 超时诊断的下一步建议（`wait_and_get_member_status` 与 `team_send_and_wait` 共用）。
+ * 超时不代表成员一定卡死：应先查日志确认，确认卡死再 stop_member，仍在工作则继续等待。
+ */
+export const WAIT_TIMEOUT_ADVICE =
+  "建议：先用 get_member_log 检查是否卡死，确认卡死再执行 stop_member；仍在工作则用 wait_and_get_member_status 继续等待。";
 
 /** Result of the all-idle wait — diagnostic on deadline expiry. */
 export interface WaitForAllIdleResult {
@@ -1790,7 +1797,7 @@ async function waitWithAllIdleCheck(
   // suspect list + actionable advice instead of a bare partial result.
   const timeoutNote = idleResult.timedOut
     ? `\n\n⚠ 等待超时：以下成员在超时后仍处于活跃状态：${idleResult.stuckMembers.join("、")}。\n` +
-      `建议：对该成员执行 stop_member，或 /team stop 后 /team resume 恢复会话。`
+      WAIT_TIMEOUT_ADVICE
     : "";
   text += timeoutNote;
   let replyArchive: string | undefined;
