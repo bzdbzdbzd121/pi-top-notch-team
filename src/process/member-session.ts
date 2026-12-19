@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import type { Dirent, Stats } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep, basename } from "node:path";
-import type { MemberProcessHandle } from "./member-process";
+import type { MemberProcessHandle } from "./types";
 
 /**
  * 成员会话文件模块（阶段 2，方案 §3.2 / 附录 B）。

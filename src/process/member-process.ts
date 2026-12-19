@@ -2,6 +2,14 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { listMemberSessionFiles } from "./member-session";
 import type { PeerMessagingMode } from "../settings/resolve-peer-messaging";
+import type {
+  MemberProcessHandle,
+  MemberState,
+  MemberStatus,
+  StopOutcome,
+} from "./types";
+
+export type { MemberProcessHandle, MemberState, MemberStatus, StopOutcome } from "./types";
 
 /** Maximum allowed serialized command size in bytes (1 MB). */
 export const MAX_COMMAND_SIZE = 1024 * 1024;
@@ -84,42 +92,6 @@ export interface MemberProcessConfig {
    * （`--session` 遇到不存在的路径也会静默新建会话，所以必须先用 existsSync 守卫）。
    */
   resumeSessionFile?: string;
-}
-
-export type MemberStatus = "stopped" | "running" | "error";
-
-export interface MemberState {
-  name: string;
-  pid: number | null;
-  status: MemberStatus;
-}
-
-/**
- * 一次停止尝试的结果。现有调用方全部忽略返回值（行为不变）；释放流程依赖它
- * ——只有「退出事件已观察到」才能当进程真的没了（方案 §4.3）。
- */
-export interface StopOutcome {
-  /** 退出事件已观察到（否则进程可能仍在退出）。 */
-  exited: boolean;
-  exitCode: number | null;
-  exitSignal: string | null;
-  /** 本次停止是否真的发过 SIGKILL（自带标志判断，不看 child.killed）。 */
-  escalated: boolean;
-}
-
-export interface MemberProcessHandle {
-  readonly name: string;
-  start(): Promise<void>;
-  stop(): Promise<StopOutcome>;
-  getState(): MemberState;
-  onEvent(handler: (event: any) => void): void;
-  sendCommand(command: object): void;
-  /** Send a command and wait for a matching response event. */
-  sendCommandAndWait(
-    command: object,
-    matchFn: (event: any) => boolean,
-    timeoutMs?: number
-  ): Promise<any>;
 }
 
 /**
