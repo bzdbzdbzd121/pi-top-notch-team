@@ -15,7 +15,7 @@ export interface MemberModelSetting {
    */
   mode: MemberModelMode;
   /** Only meaningful when mode === "fixed". Format: "provider/modelId". */
-  model?: string;
+  model?: string | undefined;
 }
 
 /** Auto-compaction setting: compact an idle member's context before dispatching a new task. */
@@ -23,9 +23,9 @@ export interface AutoCompactSetting {
   /** Master toggle. Default: true. */
   enabled: boolean;
   /** Percent of context window (1–100). Undefined = percent unrestricted. */
-  thresholdPercent?: number;
+  thresholdPercent?: number | undefined;
   /** Absolute token threshold (positive integer). Undefined = tokens unrestricted. */
-  thresholdTokens?: number;
+  thresholdTokens?: number | undefined;
   /** How long to wait for the compaction RPC before failing open (minutes, >=1). Default: 10. */
   timeoutMinutes: number;
 }
@@ -35,9 +35,9 @@ export interface MessageCoalescingSetting {
   /** Master toggle. Default: true (缺省即开启；关闭则完全走原逐条路径). */
   enabled: boolean;
   /** 合并包最多条数（>=1）。Undefined = 默认 5. */
-  maxBatchSize?: number;
+  maxBatchSize?: number | undefined;
   /** 合并包总字符软上限（>=1）。Undefined = 默认 4000. 硬守卫 MAX_COMMAND_SIZE 恒不超。 */
-  maxBatchChars?: number;
+  maxBatchChars?: number | undefined;
 }
 
 /**
@@ -63,7 +63,7 @@ export interface IdleReleaseSetting {
   /** 主开关。默认 true（阶段 3 起，方案 §4.13）；关闭即完全回到升级前行为。 */
   enabled: boolean;
   /** 空闲阈值（分钟，[1, 1440]）。缺省/非法 → 30。 */
-  idleMinutes?: number;
+  idleMinutes?: number | undefined;
 }
 
 /** Global top-notch-team settings (apply to all team sessions). */
@@ -92,7 +92,7 @@ export interface TeamSettings {
    * follow = 成员 spawn 时使用 TL 当前思考强度（快照）；fixed = 固定 level；
    * fixed 缺 level 视为默认。旧字符串形态（7 级别）在 loadSettings 迁移。
    */
-  memberThinkingLevel?: MemberThinkingSetting;
+  memberThinkingLevel?: MemberThinkingSetting | undefined;
   /** 消息合并（S1，阶段 2）。缺省 = 开启（默认 5 条 / 4000 字符）。 */
   messageCoalescing?: MessageCoalescingSetting;
   /**
@@ -116,7 +116,7 @@ export interface TeamSettings {
    * 缺省/非法值回落为「开启 + 每回合 3 次」（= 改造前行为；异常方向是**保持约束**，
    * 见 src/settings/resolve-tl-self-work-guard.ts 的不对称论证）。
    */
-  tlSelfWorkGuard?: TlSelfWorkGuardSetting;
+  tlSelfWorkGuard?: TlSelfWorkGuardSetting | undefined;
   /**
    * 闲置成员自动释放（决策 #53）：缺省/非法值回落为默认（开启 + 30 分钟），
    * **读取异常**方向是不释放（保守，见 resolver 注释）。

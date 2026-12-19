@@ -139,14 +139,14 @@ export function createAndRegisterMember(
 
 export interface BuildMemberConfigOptions {
   /** TL's current model as "provider/id" — used when the global setting is "follow". */
-  tlCurrentModel?: string;
+  tlCurrentModel?: string | undefined;
   /**
    * TL's current thinking level — used when the global `memberThinkingLevel`
    * setting is "follow" (P2 事件接线快照，与 tlCurrentModel 对称)。
    * 取值为 TL 实际生效级别（agent.state.thinkingLevel，clamp 后）；非合法级别
    * 字符串（运行时防御）→ 视为未知 fail-open 不传 flag。
    */
-  tlThinkingLevel?: string;
+  tlThinkingLevel?: string | undefined;
   /**
    * Force session resume (`--continue`). When omitted, resume is auto-detected:
    * a member whose session dir already contains persisted pi session files is
@@ -159,21 +159,21 @@ export interface BuildMemberConfigOptions {
    * 按「目录里有文件」续接旧上下文。**fresh 优先于一切续接来源**（包括显式
    * `resume: true` 的 /team resume 路径）——参数负责「这一次干净」，归档负责「以后」。
    */
-  fresh?: boolean;
+  fresh?: boolean | undefined;
   /**
    * Look up the thinking levels supported by a model ("provider/id").
    * Returns undefined when the model cannot be found / the registry is
    * unavailable (fail-open → no `--thinking` flag, member keeps its default).
    * Only consulted when the global `memberThinkingLevel` setting is set.
    */
-  lookupSupportedThinkingLevels?: (modelRef: string) => readonly string[] | undefined;
+  lookupSupportedThinkingLevels?: ((modelRef: string) => readonly string[] | undefined) | undefined;
   /**
    * Pre-resolved effective settings (global settings + per-session overlay merged,
    * 阶段 2 临时设置). When omitted, plain global settings are loaded from disk
    * (legacy path — keeps existing call sites/tests intact). index.ts always passes
    * getEffectiveSettings() so per-session temporary settings reach the member spawn.
    */
-  settings?: TeamSettings;
+  settings?: TeamSettings | undefined;
 }
 
 export function buildMemberConfig(

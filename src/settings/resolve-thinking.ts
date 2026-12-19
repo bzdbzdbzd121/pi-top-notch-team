@@ -154,7 +154,7 @@ export function resolveMemberThinking(
 
 /** 菜单/通知用的可读标签。 */
 export function describeMemberThinkingSetting(
-  settings: { memberThinkingLevel?: MemberThinkingSetting },
+  settings: { memberThinkingLevel?: MemberThinkingSetting | undefined },
   tlLevel?: MemberThinkingLevel
 ): string {
   const setting = settings.memberThinkingLevel;

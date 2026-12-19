@@ -32,9 +32,9 @@ export interface ScrollSelectOptions {
   title: string;
   items: ScrollSelectItem[];
   /** Max visible items before scrolling (default 10, same as pi's /model selector). */
-  maxVisible?: number;
+  maxVisible?: number | undefined;
   /** Initially selected item value (e.g. the current setting). */
-  initialValue?: string;
+  initialValue?: string | undefined;
 }
 
 // ── Pure helpers (unit-testable without a TUI) ─────────────

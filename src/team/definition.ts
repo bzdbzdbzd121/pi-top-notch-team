@@ -7,7 +7,7 @@ export interface TeamMember {
   /** System prompt defining this member's role and behavior. */
   systemPrompt: string;
   /** Override the default model for this member. */
-  model?: string;
+  model?: string | undefined;
 }
 
 /** Default values applied to all members (unless overridden per-member). */
@@ -61,9 +61,9 @@ export interface TeamDefinition {
   /** Human-readable description. */
   description: string;
   /** Defaults applied to each member. */
-  defaults?: TeamDefaults;
+  defaults?: TeamDefaults | undefined;
   /** Member roles in this team (at least 1). */
   members: TeamMember[];
   /** Optional default workflow definition. */
-  workflow?: TeamWorkflow;
+  workflow?: TeamWorkflow | undefined;
 }

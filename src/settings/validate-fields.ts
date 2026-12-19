@@ -146,7 +146,7 @@ export function parseWaitTimeoutField(raw: unknown): WaitTimeoutFieldResult {
 
 export interface MemberThinkingFieldResult {
   present: boolean;
-  value?: MemberThinkingSetting;
+  value?: MemberThinkingSetting | undefined;
   /** 出现但无法解析为合法形态（含旧字符串迁移失败）。 */
   invalid: boolean;
 }
@@ -182,7 +182,7 @@ export function parseMessageCoalescingField(raw: unknown): MessageCoalescingFiel
 
 export interface BooleanFieldResult {
   present: boolean;
-  value?: boolean;
+  value?: boolean | undefined;
   /** 出现但非 boolean（含 null）——全局路径需要 warn-once。 */
   invalid: boolean;
 }

@@ -48,7 +48,7 @@ const SNAPSHOT_FILE = "session-settings.yaml";
  * 直接 `T[K] extends object` 对可选项恒为 false（非分发求值），深化会失效。
  */
 export type DeepPartial<T> = {
-  [K in keyof T]?: T[K] extends object | undefined ? DeepPartial<NonNullable<T[K]>> : T[K];
+  [K in keyof T]?: (T[K] extends object | undefined ? DeepPartial<NonNullable<T[K]>> : T[K]) | undefined;
 };
 
 /** 单值 overlay：深 Partial 字段级补丁。 */

@@ -15,9 +15,9 @@ export interface ContextUsage {
 export interface ResolvedAutoCompact {
   enabled: boolean;
   /** Effective percent threshold (1–100). Undefined = percent unrestricted. */
-  thresholdPercent?: number;
+  thresholdPercent?: number | undefined;
   /** Effective absolute-token threshold. Undefined = tokens unrestricted. */
-  thresholdTokens?: number;
+  thresholdTokens?: number | undefined;
   /** How long to wait for the compaction RPC before failing open. */
   timeoutMinutes: number;
   /**
