@@ -50,7 +50,7 @@ export interface ApplyTeamNameDeps {
   /** Defensive depth: any member process still running blocks the rename. */
   hasRunningMember(): boolean;
   /** Post-success hook (index.ts: rebind per-session settings dir + refresh widget). Fail-open. */
-  onRenamed?(newName: string): void;
+  onRenamed?: ((newName: string) => void) | undefined;
   /** Failure injection (default renameSync). */
   moveDir?(from: string, to: string): void;
   /** Failure injection (default syncActiveManifest against `rootDir`). */

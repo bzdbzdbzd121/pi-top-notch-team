@@ -52,7 +52,7 @@ interface HarnessState {
   agentSettledIdleValues: boolean[];
   diagnosticMessages: string[];
   forceNoAck: boolean;
-  holdNextReminderAck?: Deferred<void>;
+  holdNextReminderAck?: Deferred<void> | undefined;
 }
 
 interface Harness {

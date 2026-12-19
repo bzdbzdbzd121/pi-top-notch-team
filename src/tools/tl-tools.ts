@@ -137,7 +137,7 @@ export interface StartSessionFacts {
   hadSessionFiles: boolean;
   archive: ArchiveResult | null;
   /** 仅当「未 fresh 且有文件」时查询（D6：请求了续接才需要实测） */
-  probe?: ResumedSessionProbe;
+  probe?: ResumedSessionProbe | undefined;
   sessionDir: string;
 }
 
@@ -264,78 +264,78 @@ export interface TlToolsDeps {
   memberOpsStates: Map<string, MemberOperationalState>;
   lastPendingCorrId: Map<string, string>;
   messageQueue: MessageQueue;
-  createMember?: CreateMemberFn;
-  buildMemberConfig?: BuildConfigFn;
-  getMemberLog?: GetMemberLogFn;
+  createMember?: CreateMemberFn | undefined;
+  buildMemberConfig?: BuildConfigFn | undefined;
+  getMemberLog?: GetMemberLogFn | undefined;
   /** Called after a member is successfully started (for dynamic mode phase transitions). */
-  onDynamicPhaseTransition?: () => void;
+  onDynamicPhaseTransition?: (() => void) | undefined;
   /**
    * Resolve the effective Auto-Compaction config (per call, so /team setting
    * changes take effect immediately). Absent = feature disabled.
    */
-  getAutoCompact?: () => ResolvedAutoCompact;
+  getAutoCompact?: (() => ResolvedAutoCompact) | undefined;
   /**
    * Resolve global team settings (per call, so /team setting changes take
    * effect immediately). Powers the unified wait budget (`waitTimeoutMinutes`)
    * shared by the all-idle deadline and the batch barrier. Absent = default.
    */
-  getSettings?: () => TeamSettings;
+  getSettings?: (() => TeamSettings) | undefined;
   /**
    * TL's current thinking level snapshot (P2 follow 附注用)。
    * Absent = TL 级别未知（follow 附注显示「未知，保持默认」）。
    */
-  getTlThinkingLevel?: () => string | undefined;
+  getTlThinkingLevel?: (() => string | undefined) | undefined;
   /** Resolve a member's process handle by name (batch barrier compact RPC). */
-  getHandle?: (name: string) => MemberProcessHandle | undefined;
+  getHandle?: ((name: string) => MemberProcessHandle | undefined) | undefined;
   /**
    * 事件驱动的「已停」信号（阶段 2，来自 member-run-tracker）。注入后等待门控
    * 由「4 次 × 3 秒轮询」切换为「立即判定 + 订阅翻转 + 1 秒兜底复查」；
    * Absent = 旧轮询路径（既有测试与兜底行为逐字节不变）。
    */
-  quiescence?: QuiescenceSignal;
+  quiescence?: QuiescenceSignal | undefined;
   /**
    * 取用未回复成员的待发代回复文本（阶段 2）。返回 null = 该成员没有待发
    * 回复（绝不凭空造回答）；非 null 即视为该成员的最终答复并取消其定时器。
    */
-  flushAutoReply?: (name: string) => string | null;
+  flushAutoReply?: ((name: string) => string | null) | undefined;
   /**
    * 归档实现（阶段 2）：默认 member-session 的同步实现。注入点仅用于测试断言
    * 「未被调用」——生产不必传。
    */
-  archiveMemberSessionFiles?: ArchiveMemberSessionFn;
+  archiveMemberSessionFiles?: ArchiveMemberSessionFn | undefined;
   /**
    * Shared auto-compaction runtime (from createMessageChannel). The batch
    * barrier and the inline dispatch path share one pending/flush mechanism.
    * Absent = the batch barrier is disabled (legacy path).
    */
-  autoCompact?: AutoCompactRuntime;
+  autoCompact?: AutoCompactRuntime | undefined;
   /**
    * TL wait gate (S3, from createMessageChannel): buffers member→TL messages
    * during the wait so they can be steer-delivered at all-idle gate open.
    * Absent = no buffering/flush (member→TL messages always nextTurn).
    */
-  tlWaitGate?: TlWaitGate;
+  tlWaitGate?: TlWaitGate | undefined;
   /**
    * 休眠视角的唯一判定来源（阶段 2，方案 §4.9）：running / released / releasing /
    * waking / dead。三态语义：运行 → 正常派发；休眠（含释放中/唤醒中）→ 唤醒后
    * 派发；其它（用户停止/崩溃）→ 维持原有拒绝。Absent = 全部按旧行为。
    */
-  getSleepDisposition?: (name: string) => MemberDisposition;
+  getSleepDisposition?: ((name: string) => MemberDisposition) | undefined;
   /**
    * 唤醒（单飞，tool 层在批屏障前调用）。Absent = 不唤醒（休眠目标按旧行为拒绝）。
    * `manual: true` = 人工显式启动（start_member）：跳过「连续失败耗尽」的自动
    * 唤醒暂停，成功即清零失败计数（阶段 2 审查 M1）。
    */
-  ensureAwake?: (name: string, options?: { manual?: boolean }) => Promise<WakeOutcome>;
+  ensureAwake?: ((name: string, options?: { manual?: boolean }) => Promise<WakeOutcome>) | undefined;
   /**
    * 人工启动成功后的休眠登记清理（清休眠标记 + 清零连续唤醒失败计数）。
    * 含 start_member 的普通启动路径与 /team resume。
    */
-  onMemberStarted?: (name: string) => void;
+  onMemberStarted?: ((name: string) => void) | undefined;
   /** 人工停止后的休眠登记清理（此后派发不再自动唤醒它）。 */
-  onMemberStopped?: (name: string) => void;
+  onMemberStopped?: ((name: string) => void) | undefined;
   /** 休眠开始时刻（get_member_log 的「空闲 N 分钟」）。 */
-  getSleepReleasedAt?: (name: string) => number | undefined;
+  getSleepReleasedAt?: ((name: string) => number | undefined) | undefined;
 }
 
 // ── Tool result types ──────────────────────────────
@@ -1190,33 +1190,33 @@ interface SendAndWaitCtx {
   lastPendingCorrId: Map<string, string>;
   messageQueue: MessageQueue;
   /** Shared auto-compaction runtime — required for the batch barrier. Absent = legacy path. */
-  autoCompact?: AutoCompactRuntime;
+  autoCompact?: AutoCompactRuntime | undefined;
   /** Resolve the effective auto-compaction config. Absent = feature disabled. */
-  getAutoCompact?: () => ResolvedAutoCompact;
+  getAutoCompact?: (() => ResolvedAutoCompact) | undefined;
   /**
    * TL wait gate (S3): buffers member→TL messages during the wait; flushed
    * via steer at all-idle gate open. Absent = no buffering/flush.
    */
-  tlWaitGate?: TlWaitGate;
+  tlWaitGate?: TlWaitGate | undefined;
   /**
    * Resolve global team settings (per call). Powers the unified wait budget
    * (`waitTimeoutMinutes`) for the all-idle deadline and the batch barrier.
    * Absent = the 15-minute default.
    */
-  getSettings?: () => TeamSettings;
+  getSettings?: (() => TeamSettings) | undefined;
   /** Resolve a member's process handle (batch barrier compact RPC). */
-  getHandle?: (name: string) => MemberProcessHandle | undefined;
+  getHandle?: ((name: string) => MemberProcessHandle | undefined) | undefined;
   /** 休眠视角（阶段 2）：显式目标里的休眠成员在屏障前被唤醒。 */
-  getSleepDisposition?: (name: string) => MemberDisposition;
+  getSleepDisposition?: ((name: string) => MemberDisposition) | undefined;
   /** 唤醒（单飞）。Absent = 不唤醒（按旧行为拒绝）。 */
-  ensureAwake?: (name: string, options?: { manual?: boolean }) => Promise<WakeOutcome>;
+  ensureAwake?: ((name: string, options?: { manual?: boolean }) => Promise<WakeOutcome>) | undefined;
   /**
    * 事件驱动的「已停」信号（阶段 2）。Absent = 旧 4×3s 轮询路径。
    * 门控后对未回复目标取用代回复，避免「已停但没走回复工具」的答案丢失。
    */
-  quiescence?: QuiescenceSignal;
+  quiescence?: QuiescenceSignal | undefined;
   /** 取用未回复成员的待发代回复文本（阶段 2）；null = 没有待发回复。 */
-  flushAutoReply?: (name: string) => string | null;
+  flushAutoReply?: ((name: string) => string | null) | undefined;
 }
 
 // ── Batch alignment barrier (phase 3) ──────────────────────

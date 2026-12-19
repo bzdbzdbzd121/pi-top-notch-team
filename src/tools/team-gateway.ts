@@ -126,7 +126,9 @@ export function createTeamGateway(
         const gatewayInfo = tools.find((tool) => tool.name === TEAM_GATEWAY);
         if (!gatewayInfo) return tools;
         return [...tools, ...[...definitions.values()].map(({ name, description, parameters, promptGuidelines }) => ({
-          name, description, parameters, promptGuidelines, sourceInfo: gatewayInfo.sourceInfo,
+          name, description, parameters,
+          ...(promptGuidelines !== undefined ? { promptGuidelines } : {}),
+          sourceInfo: gatewayInfo.sourceInfo,
         }))];
       };
       if (prop === "getActiveTools") return () => [...target.getActiveTools(), ...virtualActive];

@@ -114,7 +114,7 @@ export interface DynamicSessionBootstrapOptions {
    * argument). An invalid or already-taken name NEVER blocks the session —
    * the system fallback `_dynamic_<ts>` is used and `nameIssue` explains why.
    */
-  teamName?: string;
+  teamName?: string | undefined;
 }
 
 export interface DynamicSessionBootstrapResult {
