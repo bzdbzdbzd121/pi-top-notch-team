@@ -1,4 +1,4 @@
-import { MAX_COMMAND_SIZE } from "../process/member-process";
+import { MAX_COMMAND_SIZE } from "../shared/limits";
 import {
   DEFAULT_MAX_BATCH_SIZE,
   DEFAULT_MAX_BATCH_CHARS,

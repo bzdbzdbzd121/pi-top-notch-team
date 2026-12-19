@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { listMemberSessionFiles } from "./member-session";
 import type { PeerMessagingMode } from "../settings/resolve-peer-messaging";
+import { MAX_COMMAND_SIZE } from "../shared/limits";
 import type {
   MemberProcessHandle,
   MemberState,
@@ -11,8 +12,8 @@ import type {
 
 export type { MemberProcessHandle, MemberState, MemberStatus, StopOutcome } from "./types";
 
-/** Maximum allowed serialized command size in bytes (1 MB). */
-export const MAX_COMMAND_SIZE = 1024 * 1024;
+/** 兼容再导出：常量叶子已下沉到 src/shared/limits.ts。 */
+export { MAX_COMMAND_SIZE };
 
 /**
  * Check whether a member session dir already contains a persisted pi session
