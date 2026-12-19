@@ -47,10 +47,10 @@ Batch send: team_send_and_wait now supports tasks array for concurrent dispatch 
 
 | File | Role |
 |------|------|
-| `index.ts` (~400 lines) | TL extension entry point. Registers `/team` command, wires DI dependencies, `before_agent_start` injection, team-status + edit-mode widget lifecycle, autocomplete provider, `agent_settled` interrupt handler (Esc detection with member-running notification). Refactored from ~800 lines via modular extraction. |
+| `index.ts` (~1570 lines) | TL extension composition root: registers `/team` and `pi.on` order, wires DI/lifecycle from `src/setup/*` (gateway, member runtime, overview, session lifecycle, tool-call guard), `before_agent_start` injection, widget lifecycle, autocomplete provider, `agent_settled` interrupt status handler; prompt templates live in `src/prompts/definition-mode.ts`, history trace detection in `src/session/team-traces.ts`. |
 | `member.ts` | Member extension entry point. Registers `team_send_message` tool, injects team awareness via env vars. Uses `JSON.parse` for TEAM_MEMBERS (no longer comma-delimited). |
-| `package.json` | pi package manifest with `pi.extensions` pointing to `["./index.ts", "./member.ts"]`; includes `check:goal-reminder` release scan |
-| `scripts/check-goal-reminder.mjs` | Stage 3 static guard for settled-boundary, first-user marker correlation, API-only cooldown, legacy wording, reminder finish_goal-first decision structure, and closing-protocol injection across all three prompt variants |
+| `package.json` | pi package manifest with `pi.extensions` pointing to `["./index.ts", "./member.ts"]`; scripts include `typecheck`, `check:goal-reminder` and `test` |
+| `scripts/check-goal-reminder.mjs` | Static guard (stage 3, generalized in stage 6/7): scans `goal-tools.ts` + `goal-pure.ts` and index/prompt/doc paths for settled-boundary, first-user marker correlation, API-only cooldown, legacy wording, finish_goal-first decision structure, and closing-protocol injection across all three prompt variants |
 
 ## Source Map
 
@@ -78,7 +78,7 @@ src/
 │   ├── shared/        ← Shared schemas, tool helpers, and extracted pure functions
 │   │   ├── workflow-schema.ts     ← workflowStageSchema + workflowSchema
 │   │   ├── register-definition-tool.ts  ← Unified registerTeamDefinitionTool (mode: create|update)
-│   │   └── ensure-tool.ts         ← ensureToolRegistered(): dedup getAllTools pattern
+│   │   └── ensure-tool.ts         ← ensureToolRegistered(): dedup getAllTools pattern（兼容再导出；实现叶子位于 src/tools/ensure-tool.ts）
 │   ├── team.test.ts
 │   ├── save-team-definition.test.ts  ← saveTeamDefinition merge logic tests
 │   └── team-dynamic.test.ts  ← /team dynamic tests
@@ -103,9 +103,18 @@ src/
 │   │                        三条件矩阵 / immediateOnly（18 例）
 │   ├── activity-tracker.ts  ← 细粒度活动状态纯函数层（阶段 1 + v2 简化）：ActivityPhase/MemberActivity、applyActivityEvent()/derivePhase()/createActivityTracker()；N5 硬性 O(1) 纪律（零 import、零字符串构建）+ v2 删 toolName/phaseSince（仅 icon+label+百分比）
 │   ├── activity-tracker.test.ts ← 转换表全映射/多流优先级/陈旧判定边界/agent_end 丢弃门/N5 纪律静态锁定（44 例）
-│   └── event-handler.ts    ← Member RPC event handler (state machine, dedup, routing; N4 调用点隔离)；S1 接线：入桶判定 + agent_end flush + compaction_end 后 flush + process_exit drain（决策 #37）
+│   ├── dedup.ts             ← 阶段 6 拆分：RPC 消息去重窗口（markDedupProcessed/wasDedupProcessed）
+│   ├── team-message-tag.ts  ← `<team-message>` 标签解析（parseTeamMessageTag）
+│   ├── auto-reply.ts        ← 代回复文本提取/调度/取消（shouldScheduleAutoReply 等）
+│   ├── prompt-dispatch.ts   ← 成员 prompt 派发、未运行拦截与失败通知（dispatchPromptToMember/TextToMember）
+│   ├── compaction-cleanup.ts ← 压缩收口、拒收状态纠正与退出清理（compaction_end/process_exit/process_error 共用）
+│   ├── send-to-member.ts    ← createSendToMember：派发层压缩 pending/合并桶/休眠唤醒编排
+│   └── event-handler.ts    ← Member RPC event handler 门面（createMemberEventHandler；状态机/dedup/routing；N4 隔离；S1 接线）；阶段 6 拆出的辅助均保留再导出
 ├── process/          ← Member process lifecycle
 │   ├── member-process.ts  ← pi --mode rpc spawn wrapper (write queue, size guard)
+│   ├── types.ts       ← 进程句柄/状态叶子类型（MemberProcessHandle/MemberState/StopOutcome，member-process 再导出兼容）
+│   ├── rpc-types.ts   ← RPC 事件/响应类型模型与 isMemberRpcEvent 守卫（阶段 4）
+│   ├── duplicate-start.ts ← 重复启动判定纯逻辑（setup/member-lifecycle 与 tl-tools 共用）
 │   ├── member-session.ts  ← 成员会话文件（阶段 2/3）：递归枚举（hasSessionFiles 与归档共用）、同步归档到 .member-resets、累计统计、probeResumedSession（get_state，阶段 4 消费）、RuntimeProbe + queryMemberRuntimeState（isStreaming/isCompacting/pendingMessageCount，字段缺失=无法确认）、归档扫描/删除/纯函数格式化（/team clean）
 │   ├── member-session.test.ts ← 枚举一致性/归档各形态/失败注入/累计/probe 六态/运行时探测矩阵/扫描（符号链接·只读·团队过滤）/删除（空父目录·单条失败·越界）/预览与结果文案
 │   ├── member-sleep.ts  ← 休眠登记（纯状态，决策 #53）：disposition 五态（running/released/releasing/waking/dead，running 优先并清理残留）、空闲计时、释放 promise（clearAll 结算为 session-ended）、单飞唤醒、失败计数（MAX_WAKE_FAILURES=2）、outbox（FIFO / to 改写 / 上限 100 溢出回调）
@@ -118,13 +127,23 @@ src/
 │   ├── idle-wake-stress.test.ts ← 验收 7 压测：50 次「释放→唤醒」+ 并发「派发 + start_member」，存活句柄恒为 1
 │   └── manager.ts    ← Multi-member lifecycle + operational state + auto-restart
 ├── tools/
-│   ├── tl-tools.ts   ← 6 TL process management tools (Deps-based DI)
-│   ├── goal-tools.ts  ← Goal system: set_goal/finish_goal + settled-boundary reminder delivery
+│   ├── tl-tools.ts   ← 工具注册/DI 门面 + 6 TL process management tools（旧导出保留）；参数解析、启动附注、回复预算、send-and-wait/批屏障已拆至下列模块
+│   ├── start-annotations.ts ← 启动/重启结果附注与会话事实格式化
+│   ├── task-args.ts  ← tasks 参数解析/salvage/分类与显式目标去重（parseTasks 等）
+│   ├── reply-budget.ts ← 回复字节预算裁剪与归档（RESULT_INLINE_BYTE_BUDGET/applyReplyBudget）
+│   ├── send-and-wait.ts ← 等待门控/结果装配/代回复与 execute 编排（含 SendAndWaitCtx 类型）
+│   ├── batch-compaction.ts ← 批对齐压缩屏障（planBatchCompaction/runBatchCompactionBarrier）
+│   ├── goal-tools.ts  ← Goal system：set_goal/finish_goal + settled-boundary reminder delivery；15+ 模块级状态与定时器单一所有者
+│   ├── goal-pure.ts   ← 无状态 Goal 提醒纯函数（文案/prompt/marker/messageText/失败措辞/候选匹配/宿主 Promise 探测）
 │   ├── goal-tools.test.ts  ← Lifecycle, rollover, abort, cooldown, failure, and marker unit tests
 │   ├── goal-tools.agent-session.test.ts  ← Real pi 0.83.0 AgentSession lifecycle/void-wrapper integration tests
 │   ├── agent-session-tools.ts ← start_team_session（加载时注册，ADR-0003 例外）+ stop_team_session（会话作用域，仅自主会话激活）；阶段② L2 execute 门控：getSettings 注入 + 首步策略检查（禁用→拒绝零副作用，决策 #42）；描述契约（2026-12-08）：单成员团队在需要独立上下文时合法（独立复核）+ 长报告写文件回路径（成员回复有 600 字符上限）
 │   ├── team-gateway.ts ← **默认开启的固定 `team` 入口**（决策 #54）：唯一真实注册的工具；其余团队工具在扩展内部登记为虚拟工具（Proxy），模式切换只追加状态快照消息（`TEAM_MODE_SNAPSHOT`/`team-mode-snapshot`），不改写工具定义与系统提示词；index.ts 在压缩后的可见历史中查重，缺失才补存（DESIGN.md §34.6）；工具描述（静态、模式无关）点名承载 `start_team_session`，防「子 agent 能力只剩消息快照里有」的可发现性回退（`team-gateway.test.ts` 锁两种授权态文本逐字节相同）
 │   ├── team-gateway-mode.ts ← 网关开关解析（叶子模块，零依赖）：`isTeamGatewayEnabled(env)` 默认开启，`TOP_NOTCH_TEAM_TEAM_GATEWAY=0|false|off` 关闭，旧变量 `TOP_NOTCH_TEAM_EXPERIMENTAL_PREFIX_CACHE` 兼容（1 开 / 0 关，新变量优先）
+│   ├── team-gateway-names.ts ← 名称常量叶子：TEAM_GATEWAY / TEAM_MODE_SNAPSHOT（team-gateway.ts 再导出，session 层不再依赖实现模块）
+│   ├── tool-names.ts ← 工具名常量叶子（GOAL_TOOL_NAMES/SHARED_CONTEXT_TOOL_NAME 等；session 层可安全引用）
+│   ├── tool-types.ts ← 工具结果/输入 schema 契约类型
+│   ├── ensure-tool.ts ← ensureToolRegistered 实现（commands/shared/ensure-tool.ts 兼容再导出）
 │   ├── team-gateway.test.ts ← 网关自身的状态快照预算契约：紧凑操作表（只给参数名）/ 放得下拼完整快照并记完整哈希 / 放不下只拼紧凑状态行并记 teamModeCompactHash（决策 #55）
 │   ├── result-budget.ts ← 工具结果内联预算叶子模块（决策 #55）：RESULT_INLINE_BYTE_BUDGET = 3600 + utf8Bytes；只约束工具结果（消息不受限），成员回复与网关快照共用
 │   ├── team-gateway-mode.test.ts ← 开关矩阵（缺省/显式关/显式开/旧变量/优先级/大小写与空白）
@@ -151,6 +170,8 @@ src/
 │   ├── state.test.ts ← addMemberToSession tests
 │   ├── tl-read-guard.ts  ← TL 亲自分析的运行时软纠偏（turn 内未派发且除 .md 读取外的非管理工具调用超阀值 → 持续拦截直到派发；`configure()` 按回合边界注入开关/次数；设计阶段软提醒 `createDesignReadGuard` 节奏固定 4 次、只随开关启停）+ 豁免名单不变式（协议依赖工具永不计数）
 │   ├── tl-read-guard.test.ts ← read guard 单元测试（可配置/关闭不计数/关→开复位对称/fail-safe/豁免文案双向不变式）
+│   ├── team-traces.ts ← 阶段 6 从 index 拆出的团队痕迹检测（TEAM_TRACE_TOOL_NAMES/CUSTOM_TYPES/historyHasTeamTraces）
+│   ├── session-ui.ts ← SessionUI/主题窄接口与 toSessionUI 守卫（阶段 4）
 │   ├── team-link.ts  ← 会话内团队指针（恢复提示阶段 2）：appendTeamSessionLink（pi.appendEntry，空 sessionId no-op、fail-open）+ findTeamSessionPointers（认 `type:"custom"`+`data(v===1)` 与 `team-session-notice`/`kind:"session-entry"` 兜底；按 sessionId 去重取最新 teamName；最近 5 条、**最新在前**；纯函数零 IO）
 │   ├── team-link.test.ts ← 真实 SessionManager.appendCustomEntry 往返（持久化形状）/fail-open/读取器矩阵/上限/版本校验
 │   ├── interrupted-hint.ts ← 中断团队会话提示（恢复提示阶段 3，纯函数 + DI）：decideInterrupted 判定表、resolvePointerManifest（主路径 1 次直读；改名回退 ≤32 目录且命中即停）、countLiveMemberPids、formatTimestamp（非有限→「未知」）、byRecencyDesc（导出给文案层复用）、formatHintEntryText（单条=命令；多条列 3 + 「另有 N 个」，N=候选−3 仅覆盖读取窗口）、buildFooterText、hintSignature、detectInterruptedHints（读上限 MAX_HINT_POINTERS_READ=5；无指针零读取）、maybeShowInterruptedHint（mode/reason/无活跃会话守卫 + buildContextEntries 去重 + onDetected 旁路回调）
@@ -158,6 +179,7 @@ src/
 │   ├── context.ts    ← TeamContext shared mutable state interface (incl. isDynamicSession / sessionEndedNotice / interruptedNoticePending)
 │   └── state-machine.ts  ← Pure function state machine: MemberOperationalState transitions
 ├── prompts/
+│   ├── definition-mode.ts ← 阶段 6 从 index 拆出的 create/edit 团队提示词模板（buildCreateTeamPrompt/buildEditTeamPrompt）
 │   ├── dynamic-mode.ts  ← TL system prompt template for /team dynamic mode (design/execution phases)
 │   ├── interrupted-notice.ts ← 中断团队会话的模型侧一次性提示（恢复提示阶段 4）：`team-session-interrupt-notice`、display:false、未加入 TEAM_TRACE_CUSTOM_TYPES；来源声明 + 事实 + 可执行命令（单条给会话号，多条 `--all`）
 │   ├── interrupted-notice.test.ts ← 文案纪律（来源首行/命令/多候选按活跃时间取「最近的是」/禁词）
@@ -182,6 +204,18 @@ src/
 │   ├── member-lifecycle.ts  ← createAndRegisterMember, buildMemberConfig, getMemberLog
 │   ├── message-channel.ts   ← createMessageChannel factory (queue+router+waiter wiring)；sendToTl 以 deliverAs:"nextTurn" 注入成员→TL 消息（S2 阶段 1，决策 #36；S3 修正：team_send_and_wait 等待期间改入 tlWaitGate 缓冲、门控打开后并入工具结果返回，决策 #39）；创建共享 coalescer 实例（S1 阶段 2，决策 #37）
 │   ├── dynamic-session-bootstrap.ts ← 动态会话共享 bootstrap（/team dynamic 与 start_team_session 复用）+ ensureAddDynamicMemberTool
+│   ├── tool-call-guard.ts ← 阶段 6 工具调用守卫纯函数：路径提取、.shared-context.md 重定向、两阶段白名单与 .md 写限制
+│   ├── gateway-wiring.ts ← 阶段 6 网关/授权/状态快照接线与 session_compact/agent_settled/context 处理器
+│   ├── overview-wiring.ts ← 阶段 6 总览采集控制器（overview store 会话状态单一持有）
+│   ├── member-runtime-wiring.ts ← 阶段 6 tracker/sleep/wake/idle-release 运行时装配
+│   └── session-lifecycle.ts ← 阶段 6 session_start/session_shutdown/agent_settled 生命周期处理器装配
+├── shared/           ← 阶段 3 抽出的零业务依赖辅助模块
+│   ├── atomic-file.ts ← 共享原子写实现（带白名单例外；team/store、sync/config、sync/apply 复用）
+│   ├── env.ts        ← 环境变量归一化（normalizeEnvValue）
+│   ├── errors.ts / fail-open.ts / type-guards.ts ← 错误措辞/fail-open 包装/通用类型守卫
+│   ├── limits.ts     ← MAX_COMMAND_SIZE 常量叶子
+│   ├── timers.ts     ← unrefTimer 等定时器辅助
+│   └── utf8.ts       ← UTF-8 字节计量/裁剪辅助
 ├── sync/             ← 团队定义云同步（ADR-0008；阶段 1–5 已交付 + 进行中反馈，行为规范见 DESIGN.md §33）
 │   ├── config.ts     ← sync.yaml 机器级配置（独立于 settings.yaml 与临时设置）：地址白名单校验、
 │   │                   读取时非法值清空 + warn-once、未知键保留、原子写 0600、maskRemoteUrl 脱敏
@@ -216,7 +250,11 @@ src/
 │   └── smoke.cloud-sync.test.ts ← 端到端冒烟（默认 describe.skipIf，SYNC_SMOKE=1 运行；
 │                                 scripts/run-cloud-sync-smoke.mjs）
 ├── settings/         ← Global settings (/team setting)
-│   ├── settings.ts        ← TeamSettings type + <rootDir>/settings.yaml read/write
+│   ├── settings.ts        ← TeamSettings 类型再导出 + <rootDir>/settings.yaml read/write
+│   ├── types.ts           ← TeamSettings 及子设置类型叶子（settings.ts 再导出）
+│   ├── validate-fields.ts ← 字段级设置校验共享纯函数（全局回默认/快照丢弃策略由调用方保留）
+│   ├── message-coalescing-defaults.ts ← 消息合并默认值常量叶子
+│   ├── idle-release-constants.ts ← 闲置释放常量叶子
 │   ├── session-settings.ts ← 临时设置数据层（决策 #40）：进程内 overlay + 深合并入口 loadEffectiveSettings + 快照原语（save/load/getPath/clearBinding）+ 生命周期（reconcile/clearSessionSettingsMemory/activeSessionDir/binding）+ isSnapshotRestored 恢复标记
 │   ├── session-settings.test.ts ← 临时设置数据层测试（merge 深字段级/clone 隔离/生命周期原语/快照/审查回归；决策 #48 的 tlSelfWorkGuard 快照登记 + 字段级 merge 用例在此）
 │   ├── resolve-model.ts   ← Pure function: member model precedence resolution
@@ -246,7 +284,9 @@ src/
 │   ├── interrupted-hint-entry.ts ← 中断团队会话提示的条目渲染器（阶段 3）：warning 色多行文本；数据不合规返回 undefined；**必须在扩展工厂加载期注册**（session_start 里注册会错过启动历史回放）
 │   ├── interrupted-hint-entry.test.ts ← 渲染器（形状/窄屏/非法数据/存活告警）
 │   ├── member-inspector.ts   ← Member Inspector overlay (alt+t): 默认总览、成员会话、输入框、两行提示（不再汇总成员状态）；stats 立即查询 + 5s 轮询，最多四路并发
-│   ├── member-inspector-state.ts  ← Inspector pure display state + line building（显式 overview/member 页面、总览选中行与窗口、buildInputBoxLine 输入行纯函数）
+│   ├── member-inspector-state.ts  ← Inspector 状态类 MemberInspectorState + 公共类型/输入行构建；阶段 6 拆出的算法从此再导出兼容
+│   ├── text-wrap.ts / live-message.ts / session-chain.ts / body-builder.ts ← 阶段 6 从 member-inspector-state 拆出的纯算法：grapheme 换行/增量缓存、流式消息拼接、会话主链过滤、正文行构建
+│   ├── stream-flush.ts / widget-types.ts ← 流式刷新退避参数叶子与 widget 轻量类型
 │   ├── member-overview-store.ts / .test.ts ← 会话级语义记录 + 时间轴证据（P1）：每成员64条环形缓冲、`at`/`endedAt`（点事件 `endedAt===at`）、全局单调钳制、`getTimelineInfo`（knownFrom/truncated/回合上限16/openTurnStart）、`getLastActivityAt`、死亡后迟到 agent_start 不复活、关闭浮窗仍采集、有界关联索引
 │   ├── member-overview-state.ts / .test.ts ← 总览表头窗口 + 时间轴复用的辅助（marker/名称列/上下文栏/名称清洗）；旧图标轨迹已删除
 │   ├── member-overview-timeline.ts / .test.ts ← 总览时间轴纯函数（决策 #52）：档位 {1,2,3,5}s + 180s 目标窗口、锚点/空闲冻结（frozenAt）、cell↔时刻、单遍落格 + §3.4 优先级（候选排序 + 先到先占 + 占满即停）、字形（█/▓/▒/!/-/·/▁/░/空格）、同色合并 + 行尾 `\x1b[39m`、刻度行（右端「现在」/冻结时刻，10 列一份标签）、`?` 图例（9 类，右侧先删）、D 级色块兜底（无轴、无 `(N)`、零 emoji）、`timelineCapacity`/`timelineStepFor`/`timelineSignature`/`buildFrozenNotice`、未来戳不画（回拨守卫）
@@ -263,14 +303,16 @@ src/
 │   └── border-animator.test.ts ← 环境变量矩阵 / 恰 1 个定时器与幂等 / 每 tick 恰 1 次 requestRender / unref / 看门狗暂停恢复与窗口边界 / 抛错 fail-open / 单例与 attachTui 目标切换 / dispose 归零
 ├── config.ts         ← getRootDir() via env var or ~/.pi/top-notch-team
 ├── config.test.ts    ← getRootDir() env var tests
-├── static-scan.test.ts ← 阶段 5 防退化守卫（R4）：静态扫描全仓 loadSettings( 调用点，除白名单（settings.ts / session-settings.ts / setting-handler.ts）外必须经合并层；负例 fixture 锁定「人为新增绕过 → 测试红」。决策 #47 起另扫绝对化历史断言：范围 index.ts（退场横幅）+ src/prompts/*.ts，三种模式（进入前断言 / 前置量词 / 后置量词），排除 *.test.ts，零文件级豁免
+├── static-scan.test.ts ← 阶段 5 防退化守卫（R4）：静态扫描全仓 loadSettings( 调用点，除白名单（src/settings/settings.ts / src/settings/session-settings.ts / src/commands/handlers/setting-handler.ts）外必须经合并层；负例 fixture 锁定「人为新增绕过 → 测试红」。决策 #47 起另扫绝对化历史断言：范围 index.ts（退场横幅）+ src/prompts/*.ts，三种模式（进入前断言 / 前置量词 / 后置量词），排除 *.test.ts，零文件级豁免
 ├── index-session-entry.agent-session.test.ts ← 会话切换请求级断言（决策 #47）：真实 pi AgentSession 夹具——通知在出站请求中位于用户消息之后、系统提示含团队块、持久化为 custom_message、/team start 零模型请求
 ├── index-guard-fallback.test.ts ← 决策 #48 回归：`vi.mock` 注入设置读取抛错 → agent_start 不抛（无 Extension failed）且回落「开启 + 默认次数」；再下一回合恢复文件配置（回落非粘性）
 ├── index-editor-wiring.test.ts ← 边框心跳接线（决策 #51，`TeamModeEditor` 整模块替身）：`/team start` 后的编辑器被 `setTeamMode(true)`；`/team stop` 先 `setTeamMode(false)` 再 `setEditorComponent(undefined)`（顺序断言）；`session_shutdown`（含 `/reload`）停表；普通 `session_start` 不动编辑器
 ├── index-resume-hint.test.ts ← 中断团队会话提示的接线（决策 #56）：startup/resume 提示、new/fork/reload/-p/已开会/stopped/所有权不匹配零提示、无指针时 `readManifestFile`+`listSessionManifests` 均 0 次调用、同签名只写一条/压缩挤掉后补写、抛错不影响启动、五处清底栏（会话开始/结束/shutdown/无候选残留/首回合消费）、呈现抛错仍置位且清除抛错下回合重试、性能护栏
 ├── index-resume-hint.agent-session.test.ts ← 请求级（真实 AgentSession）：恢复中断会话 0 次模型请求、提示条目不进出站 messages；阶段 4 首回合一 次注入、次回合不新增；真实 runner 下用户回合后底栏被摘除（含与一次性通知同回合共存）
 ├── index-interrupted-notice.test.ts ← 模型侧一次性提示接线（决策 #56）：注入一次/次回合不注入、先 /team resume 不注入且清标记、与退场横幅互斥（两标记并存只注退场横幅）、无痕迹不注入、三处清点、痕迹集合未扩项
-├── static-scan-child-process.test.ts ← 阶段 5 静态守卫：child_process 白名单（sync/git-runner.ts + 三个成员进程模块），同步模块绕过统一 git 执行器 → 测试红；含 `src/sync/` 目录专项检查
+├── static-scan-child-process.test.ts ← 阶段 5 静态守卫：child_process 白名单（sync/git-runner.ts、process/member-process.ts、setup/member-lifecycle.ts、tools/tl-tools.ts），同步模块绕过统一 git 执行器 → 测试红；含 `src/sync/` 目录专项检查
+├── static-scan-boundary.test.ts ← 阶段 7 架构守卫：AST 依赖图运行时环=0/全图 SCC=0、禁止边清单（含 teardown→goal-tools resetGoal 精确例外）、叶子模块无 fs/child_process（白名单除外）+ 负例夹具
+├── type-debt.test.ts ← 阶段 7 类型债棘轮：生产 any 仅 TypeBox 3 处白名单（AST AnyKeyword）、as unknown as/catch any/@ts 指令=0；负例夹具证明新增即红
 └── test/fixtures/    ← Test YAML files + mock-extension-api.ts
 ```
 
@@ -288,10 +330,12 @@ src/
 
 6. **Pure function state machine** — `src/session/state-machine.ts` implements `transitionState(current, event)` as a pure function with no side effects. Member operational states (`idle`/`working`/`compacting`/`crashed`/`stopped`) are derived deterministically from events (`task_started`/`task_completed`/`compaction_started`/`compaction_completed`/`process_exit`/`started`/`stopped`).
 
-7. **Modular extraction** — `index.ts` was reduced from ~800 to ~341 lines by extracting:
+7. **Modular extraction** — `index.ts` is ~1570 lines and remains the TL composition root (registers `pi.on` order and wires extracted modules); extracted pieces include:
    - `setup/member-lifecycle.ts` — member creation, config building, log querying
    - `setup/message-channel.ts` — message channel wiring (queue+router+waiter)
-   - `channel/event-handler.ts` — member RPC event processing with dedup
+   - `setup/{tool-call-guard,gateway-wiring,overview-wiring,member-runtime-wiring,session-lifecycle}.ts` — guards and lifecycle/runtime wiring (stage 6)
+   - `prompts/definition-mode.ts` / `session/team-traces.ts` — create/edit prompt templates and history traces (stage 6)
+   - `channel/event-handler.ts` + `channel/{dedup,team-message-tag,auto-reply,prompt-dispatch,compaction-cleanup,send-to-member}.ts` — member RPC event processing with dedup (facade re-exports preserved)
    - `channel/response-waiter.ts` — correlation matching with response buffering
    - `session/state-machine.ts` — pure state transitions
 
@@ -783,11 +827,12 @@ Validation rules in `src/team/schema.ts`.
 ```bash
 npm test                         # Run all tests (vitest)
 npm run test:watch               # Watch mode
-npm run check:goal-reminder      # Stage 3 static Goal lifecycle/wording scan
+npm run typecheck                # tsc --noEmit (strict + all enabled flags)
+npm run check:goal-reminder      # Goal lifecycle/wording/prompt static scan (goal-tools + goal-pure + docs)
 printf '' | timeout 10 ./node_modules/.bin/pi --mode json --no-tools -e ./index.ts  # 0.83.0 CLI smoke
 ```
 
-测试覆盖面较广（状态机、member-process 含 resume 参数、manifest、resume-handler、event-handler、response-waiter、message-channel、member、save-team-definition、config、UI widget、member-inspector、agent-session-tools、agent-initiated-mode 提示词等）。测试以 `*.test.ts` 形式与源码同目录存放，具体数量以 `npm test` 实时输出为准。
+静态架构守卫：`src/static-scan-boundary.test.ts`（依赖环 0、禁止边清单、叶子 I/O 白名单与负例）与 `src/type-debt.test.ts`（any/断言/ts 指令棘轮与负例）；`src/static-scan.test.ts`、`src/static-scan-child-process.test.ts` 继续守卫提示词绝对化断言、loadSettings 合并层与 child_process 白名单。测试覆盖面较广（状态机、member-process 含 resume 参数、manifest、resume-handler、event-handler、response-waiter、message-channel、member、save-team-definition、config、UI widget、member-inspector、agent-session-tools、agent-initiated-mode 提示词等）。测试以 `*.test.ts` 形式与源码同目录存放，具体数量以 `npm test` 实时输出为准。
 
 | Test Level | What | How |
 |-----------|------|-----|
