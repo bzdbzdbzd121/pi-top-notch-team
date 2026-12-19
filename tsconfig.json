@@ -11,7 +11,8 @@
     "rootDir": ".",
     "declaration": true,
     "verbatimModuleSyntax": true,
-    "noFallthroughCasesInSwitch": true
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitOverride": true
   },
   "include": [
     "index.ts",

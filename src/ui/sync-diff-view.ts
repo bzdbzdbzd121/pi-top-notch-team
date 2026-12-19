@@ -218,7 +218,7 @@ export class SyncDiffViewComponent extends Container {
    * 窄终端下 Text 会二次换行 → 「可见行数 = 屏幕行数」的滚动语义不成立）。
    * 重排保留滚动位置（钳制）与用户已高亮的动作，避免 resize 后回车提交错动作。
    */
-  render(width: number): string[] {
+  override render(width: number): string[] {
     const inner = Math.max(10, width - 2); // Text 左侧 padding 1
     if (this.renderWidth !== inner) {
       this.renderWidth = inner;

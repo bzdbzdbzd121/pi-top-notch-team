@@ -122,7 +122,7 @@ export class TeamModeEditor extends CustomEditor {
     this.invalidate();
   }
 
-  render(width: number): string[] {
+  override render(width: number): string[] {
     const lines = super.render(width);
     // Feed the watchdog before any early return: bash mode still renders every
     // frame (with constant output), and a heartbeat paused by the watchdog
