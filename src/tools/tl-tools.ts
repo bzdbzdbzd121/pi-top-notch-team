@@ -32,8 +32,6 @@ import {
   type ResumedSessionProbe,
 } from "../process/member-session";
 import { getRootDir } from "../config";
-import { join } from "node:path";
-import { mkdirSync, writeFileSync } from "node:fs";
 import { createMemberProcess } from "../process/member-process";
 import { spawn } from "node:child_process";
 import { TASK_DISPATCH_GUIDELINES } from "../prompts/task-dispatch-protocol";
@@ -1310,48 +1308,13 @@ function generateCorrId(): string {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 }
 
-import { RESULT_INLINE_BYTE_BUDGET } from "./result-budget";
-import { clipTextToBytes, truncateReplyPart, utf8Bytes } from "../shared/utf8";
+import { applyReplyBudget } from "./reply-budget";
 
-/**
- * `team_send_and_wait` 结果的内联预算（UTF-8 字节）。
- *
- * 见 `result-budget.ts`：宿主会把过大的工具结果整段换成指针，TL 就看不到回复
- * 正文了。实测 3 个成员的回复就能超。因此结果恒控制在预算内：超了就把完整内容
- * 归档到文件，内联只保留头尾。
- */
-export { RESULT_INLINE_BYTE_BUDGET };
-export { clipTextToBytes, truncateReplyPart };
-
-/** 预算极小时每个回复段至少保留的字节数（否则只剩省略号）。 */
-const MIN_REPLY_PART_BYTES = 120;
-
-/**
- * 把完整回复文本归档到会话目录的 `replies/` 下（与成员会话同级；`/team clean`
- * 只处理 `.member-resets`，不会动它）。返回绝对路径；任何失败返回 undefined
- * ——调用方此时退回不截断，绝不静默丢内容。
- */
-function archiveReplyText(fullText: string): string | undefined {
-  try {
-    const session = getSessionState();
-    const teamName = session.teamDefinition?.name;
-    if (!teamName) return undefined;
-    const dir = join(
-      getRootDir(),
-      "sessions",
-      teamName,
-      ...(session.sessionId ? [session.sessionId] : []),
-      "replies"
-    );
-    mkdirSync(dir, { recursive: true });
-    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-    const file = join(dir, `replies-${stamp}-${Math.random().toString(36).slice(2, 6)}.md`);
-    writeFileSync(file, fullText, "utf8");
-    return file;
-  } catch {
-    return undefined;
-  }
-}
+export {
+  RESULT_INLINE_BYTE_BUDGET,
+  clipTextToBytes,
+  truncateReplyPart,
+} from "./reply-budget";
 
 /**
  * 排空消息队列，但只能消费给定预算（阶段 2 复审重要 1 / 建议 2）。
@@ -1552,7 +1515,6 @@ async function waitWithAllIdleCheck(
     parts.push(`[${m.from} message] ${m.subject ? `主题：${m.subject}\n` : ""}${m.content}`);
   }
 
-  let text = preambleBlock + parts.join("\n\n---\n") + nextStepsFooter;
   // Deadline-expiry diagnostic — the gate resolved because the deadline
   // fired with members still active (stuck, not busy). The TL gets the
   // suspect list + actionable advice instead of a bare partial result.
@@ -1560,51 +1522,8 @@ async function waitWithAllIdleCheck(
     ? `\n\n⚠ 等待超时：以下成员在超时后仍处于活跃状态：${idleResult.stuckMembers.join("、")}。\n` +
       WAIT_TIMEOUT_ADVICE
     : "";
-  text += timeoutNote;
-  let replyArchive: string | undefined;
-  let replyTruncated = false;
-  let nextStepsTruncated = false;
-  let replyArchiveFailed = false;
-  // 预算：回复正文内联，完整内容归档。超过预算就会被宿主的上下文压缩整体替换掉，
-  // 所以这里主动压到预算内。**nextSteps 也参与分配**：它是 TL 自己写的，长度不受
-  // 限；只保证回复段的 120 B 下限而不算 footer，就会出现「段数多/nextSteps 长 → 总算
-  // 越预算」的反例（复核发现）。诊断行不可裁，只算固定开销。
-  if (utf8Bytes(text) > RESULT_INLINE_BYTE_BUDGET) {
-    const archived = archiveReplyText(text);
-    if (!archived) {
-      // 归档失败时不裁剪（绝不静默丢内容），但要把事实告诉 TL：他看到可能是
-      // 被宿主换掉的片段，需自行取舍。
-      replyArchiveFailed = true;
-    } else {
-      replyArchive = archived;
-      replyTruncated = true;
-      const note =
-        `\n\nℹ 回复较长，内联内容已省略；完整回复（含全部字段）已写入 ${archived}` +
-        `（用 read 读取，可配合 offset/limit）。`;
-      const separator = "\n\n---\n";
-      const overhead =
-        utf8Bytes(preambleBlock) + utf8Bytes(note) + utf8Bytes(timeoutNote) +
-        (parts.length - 1) * utf8Bytes(separator);
-      // 先给回复段留下限，剩余再分给 footer；footer 不够就裁 footer（保留头尾）。
-      const partsFloor = parts.length * MIN_REPLY_PART_BYTES;
-      const footerBudget = Math.max(0, RESULT_INLINE_BYTE_BUDGET - overhead - partsFloor);
-      let footer = nextStepsFooter;
-      if (utf8Bytes(footer) > footerBudget) {
-        footer = truncateReplyPart(footer, footerBudget);
-        nextStepsTruncated = true;
-      }
-      const available = Math.max(0, RESULT_INLINE_BYTE_BUDGET - overhead - utf8Bytes(footer));
-      const share = Math.max(1, Math.floor(available / Math.max(1, parts.length)));
-      text =
-        preambleBlock +
-        parts.map((part) => truncateReplyPart(part, share)).join(separator) +
-        note + footer + timeoutNote;
-      // 硬不变量：无论如何不越预算（多段均分向下取整的余量 + 极端段数的兵底）。
-      if (utf8Bytes(text) > RESULT_INLINE_BYTE_BUDGET) {
-        text = clipTextToBytes(text, RESULT_INLINE_BYTE_BUDGET).text;
-      }
-    }
-  }
+  const budget = applyReplyBudget({ preambleBlock, parts, nextStepsFooter, timeoutNote });
+  const { text, replyArchive, replyTruncated, nextStepsTruncated, replyArchiveFailed } = budget;
 
   const details: Record<string, unknown> = allReplied
     ? { nextSteps }
