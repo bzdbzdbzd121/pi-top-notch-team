@@ -22,6 +22,17 @@ import { mkdirSync } from "node:fs";
 import { transitionState } from "../session/state-machine";
 import { ensureSharedContextFile } from "../session/shared-context";
 
+/**
+ * 成员侧扩展入口的绝对路径（显式解析辅助，单一来源）。
+ *
+ * 相对本模块解析到仓库根的 member.ts；移动 member-lifecycle.ts 或 member.ts
+ * 时必须同步调整相对层级并跑 member-extension-path.test.ts，避免成员进程
+ * 静默加载不到扩展（部分测试用 mock，仍可能是绿的）。
+ */
+export function resolveMemberExtensionPath(): string {
+  return fileURLToPath(new URL("../../member.ts", import.meta.url));
+}
+
 // ── Dependency Injection Interface ─────────────────────────
 
 export interface MemberLifecycleDeps {
@@ -270,9 +281,7 @@ export function buildMemberConfig(
     memberDescription: memberDef.systemPrompt,
     sessionDir,
     sharedContextPath,
-    memberExtensionPath: fileURLToPath(
-      new URL("../../member.ts", import.meta.url)
-    ),
+    memberExtensionPath: resolveMemberExtensionPath(),
     cwd: process.cwd(),
     // P3 成员体验层：互发策略 spawn 快照（仅禁止态写入，allowed 恒不设字段——
     // 与 model/thinking 先例同构；member.ts/member-process 侧同异缺省 allowed）。
