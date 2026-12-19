@@ -14,8 +14,10 @@ export const MAX_COMMAND_SIZE = 1024 * 1024;
  *
  * 阶段 2（方案附录 C 的 E8）：委托 member-session 的同一份遍历实现——「能不能
  * 续接」与「fresh 归档哪些文件」必须基于同一个集合。**保留本导出位置**：
- * src/setup/member-lifecycle.test.ts、src/index.test.ts、src/index-overview.test.ts
- * 三处整模块替身都提供这个字段，挪走导入点会让替身静默失效。
+ * src/setup/member-lifecycle.test.ts 与 src/index.test.ts、src/index-overview.test.ts、
+ * src/index-resume-hint.test.ts、src/index-idle-release.test.ts、
+ * src/index-interrupted-notice.test.ts、src/index-editor-wiring.test.ts
+ * 共 7 处整模块替身都提供这个字段，挪走导入点会让替身静默失效。
  */
 export function hasSessionFiles(sessionDir: string): boolean {
   return listMemberSessionFiles(sessionDir).length > 0;
