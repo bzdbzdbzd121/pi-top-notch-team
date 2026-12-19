@@ -1,9 +1,9 @@
-import type { TeamSettings } from "./settings";
+import type { TeamSettings } from "./types";
 import {
   DEFAULT_MAX_BATCH_SIZE,
   DEFAULT_MAX_BATCH_CHARS,
-} from "../channel/message-coalescer";
-import type { CoalesceLimits } from "../channel/message-coalescer";
+  type CoalesceLimits,
+} from "./message-coalescing-defaults";
 
 /** Effective message-coalescing configuration after applying fallbacks. */
 export interface ResolvedMessageCoalescing extends CoalesceLimits {

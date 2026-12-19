@@ -1,4 +1,17 @@
 import { MAX_COMMAND_SIZE } from "../process/member-process";
+import {
+  DEFAULT_MAX_BATCH_SIZE,
+  DEFAULT_MAX_BATCH_CHARS,
+  DEFAULT_COALESCE_LIMITS,
+  type CoalesceLimits,
+} from "../settings/message-coalescing-defaults";
+
+export {
+  DEFAULT_MAX_BATCH_SIZE,
+  DEFAULT_MAX_BATCH_CHARS,
+  DEFAULT_COALESCE_LIMITS,
+  type CoalesceLimits,
+};
 
 // ── S1 message coalescer (消息合并, 阶段 2) ─────────────────
 // Per-receiver merge buckets for the dispatch layer (createSendToMember):
@@ -9,21 +22,6 @@ import { MAX_COMMAND_SIZE } from "../process/member-process";
 // the auto-compaction check) is injected by createSendToMember via
 // setFlusher; the event handler (agent_end / compaction_end / process_exit)
 // only calls flush/drain through the same shared instance.
-
-/** Default limits when nothing is configured (方案裁决: ≤5 条 + ≤4000 字符软上限). */
-export const DEFAULT_MAX_BATCH_SIZE = 5;
-export const DEFAULT_MAX_BATCH_CHARS = 4000;
-
-/** Effective coalescing limits. */
-export interface CoalesceLimits {
-  maxBatchSize: number;
-  maxBatchChars: number;
-}
-
-export const DEFAULT_COALESCE_LIMITS: CoalesceLimits = {
-  maxBatchSize: DEFAULT_MAX_BATCH_SIZE,
-  maxBatchChars: DEFAULT_MAX_BATCH_CHARS,
-};
 
 /** One buffered message. `seq` is a coalescer-wide strictly increasing number (stable FIFO key). */
 export interface CoalescedEntry {
