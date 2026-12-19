@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { Compile } from "typebox/compile";
-import { registerTlTools, WAIT_IDLE_CHECK_INTERVAL_MS, WAIT_IDLE_REQUIRED_CONSECUTIVE, prepareTeamSendAndWaitArgs, describeUnrepliedReason } from "./tl-tools";
+import { registerTlTools, WAIT_IDLE_CHECK_INTERVAL_MS, WAIT_IDLE_REQUIRED_CONSECUTIVE, WAIT_TIMEOUT_ADVICE, prepareTeamSendAndWaitArgs, describeUnrepliedReason } from "./tl-tools";
 import { createTlWaitGate } from "../channel/tl-wait-gate";
 import { startSession, endSession, markSharedContextWritten } from "../session/state";
 import { DEFAULT_SETTINGS } from "../settings/settings";
@@ -1401,7 +1401,10 @@ describe("registerTlTools", () => {
         expect(result.details).toHaveProperty("allIdle");
         expect(result.content[0].text).toContain("等待超时");
         expect(result.content[0].text).toContain("worker");
+        expect(result.content[0].text).toContain(WAIT_TIMEOUT_ADVICE);
+        expect(result.content[0].text).toContain("get_member_log");
         expect(result.content[0].text).toContain("stop_member");
+        expect(result.content[0].text).toContain("wait_and_get_member_status");
       } finally {
         vi.useRealTimers();
       }
@@ -1799,7 +1802,12 @@ describe("registerTlTools", () => {
 
       expect(result.content[0].text).toContain("worker");
       expect(result.content[0].text).toContain("等待超时");
+      expect(result.content[0].text).toContain("等待上限");
+      expect(result.content[0].text).not.toContain("批等待预算");
+      expect(result.content[0].text).toContain(WAIT_TIMEOUT_ADVICE);
+      expect(result.content[0].text).toContain("get_member_log");
       expect(result.content[0].text).toContain("stop_member");
+      expect(result.content[0].text).toContain("wait_and_get_member_status");
     });
 
     it("honors the configured waitTimeoutMinutes budget (top-level, independent of auto-compaction)", { timeout: 5000 }, async () => {
