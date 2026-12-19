@@ -23,12 +23,12 @@
 export type RunEvent = {
   type?: string;
   /** `compaction_start`：`"manual" | "threshold" | "overflow"`（pi 实际发出的值）。 */
-  reason?: string;
+  reason?: string | undefined;
   /**
    * `agent_end`：pi 是否会在退避后重试本轮。阶段 1 的映射表不消费它（重试由
    * `agent_start` 重新置位表达）；代回复守卫属于阶段 2 的消费点。
    */
-  willRetry?: boolean;
+  willRetry?: boolean | undefined;
 };
 
 /** 单个成员的运行生命周期快照（冻结的共享常量，勿原地修改）。 */

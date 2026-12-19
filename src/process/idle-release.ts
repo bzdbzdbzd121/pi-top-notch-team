@@ -29,7 +29,7 @@ export type { ReleaseOutcome } from "./member-sleep";
 /** 一次扫描的成员视图（由 index.ts 从 TeamSessionState 派生）。 */
 export interface IdleReleaseSession {
   active: boolean;
-  sessionId?: string;
+  sessionId?: string | undefined;
   /** 当前团队名册（成员名）。 */
   members: string[];
 }

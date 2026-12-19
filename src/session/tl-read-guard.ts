@@ -103,12 +103,14 @@ export interface TlReadGuardOptions {
   enabled?: boolean;
 }
 
-export interface TlReadGuardVerdict {
-  block: boolean;
-  reason?: string;
-  /** true on the FIRST blocked call of the turn (used for user-facing notification). */
-  firstBlock?: boolean;
-}
+export type TlReadGuardVerdict =
+  | { block: false; reason?: undefined; firstBlock?: undefined }
+  | {
+      block: true;
+      reason: string;
+      /** true on the FIRST blocked call of the turn (used for user-facing notification). */
+      firstBlock?: boolean
+    };
 
 export interface TlReadGuard {
   /** Reset per-turn counters. Call on agent_start (once per user-message turn). */

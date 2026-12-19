@@ -76,7 +76,7 @@ export interface DetectSession {
   /** `ctx.hasUI`。 */
   hasUI?: boolean;
   /** `session_start` 的 reason（"startup" | "reload" | "new" | "resume" | "fork"）。 */
-  reason?: string;
+  reason?: string | undefined;
   /** 通知出口（`ctx.ui.notify`）。 */
   notify: (text: string, level?: "info" | "warning") => void;
 }

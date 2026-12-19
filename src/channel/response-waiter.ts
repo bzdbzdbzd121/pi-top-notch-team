@@ -3,7 +3,7 @@ export interface WaitResult {
   status: "response" | "cancelled";
   from?: string;
   content?: string;
-  subject?: string;
+  subject?: string | undefined;
 }
 
 interface PendingEntry {

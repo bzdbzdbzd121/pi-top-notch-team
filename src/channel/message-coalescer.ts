@@ -30,7 +30,7 @@ export interface CoalescedEntry {
   sender: string;
   content: string;
   /** Optional subject line (preserved from the original TeamMessage). */
-  subject?: string;
+  subject?: string | undefined;
   at: number;
 }
 

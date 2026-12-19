@@ -8,19 +8,19 @@ export interface RouterConfig {
   /** List of valid member names. */
   memberNames: string[];
   /** Called when a message targets an unknown recipient. */
-  onUnknownTarget?: (from: string, to: string) => void;
+  onUnknownTarget?: ((from: string, to: string) => void) | undefined;
   /**
    * Peer-messaging policy resolver（P2，per-route 实时查询，与 getCoalescing
    * 同构）——false = 该团队已禁用成员互发。缺省（undefined）= 恒允许（fail-open，
    * 禁令缺失时保持现状可用性；resolver 自身的异常 fail-open 在设置层
    * resolvePeerMessaging 内闭合，路由层不做吞错）。
    */
-  isPeerMessagingAllowed?: () => boolean;
+  isPeerMessagingAllowed?: (() => boolean) | undefined;
   /**
    * Called when a member→member / member→all message is blocked by the
    * peer-messaging policy. 缺省 = 静默丢弃（拦截本身已保证不派发）。
    */
-  onPeerBlocked?: (from: string, to: string) => void;
+  onPeerBlocked?: ((from: string, to: string) => void) | undefined;
 }
 
 export interface Router {

@@ -87,7 +87,7 @@ export interface EventHandlerDeps {
    * timeout mark) and the get_state state-correction query. Absent = the
    * corresponding branches are inert.
    */
-  autoCompact?: AutoCompactRuntime;
+  autoCompact?: AutoCompactRuntime | undefined;
   /**
    * Shared message coalescer (S1, 阶段 2, from createMessageChannel). The
    * agent_end branch flushes the receiver's merge bucket (batch boundary),
@@ -95,13 +95,13 @@ export interface EventHandlerDeps {
    * drains it. Absent = the corresponding branches are inert (no S1
    * behavior in legacy minimal setups).
    */
-  coalescer?: MessageCoalescer;
+  coalescer?: MessageCoalescer | undefined;
   /**
    * 休眠拦截（阶段 2）：压缩结束后补发的积压消息同样走发送层——目标是休眠
    * 成员时进待发队列并唤醒（结构上罕见：释放前置条件要求压缩积压为空）。
    * Absent = 旧行为。
    */
-  sleep?: DispatchSleepGate;
+  sleep?: DispatchSleepGate | undefined;
 }
 
 // ── Dedup helpers ───────────────────────────────────────────
@@ -155,7 +155,7 @@ export function wasDedupProcessed(
 
 export function parseTeamMessageTag(
   text: string
-): { to: string; subject?: string; content: string } | null {
+): { to: string; subject?: string | undefined; content: string } | null {
   // R1-L-7: Guard against excessively long input to prevent regex backtracking
   if (text.length > MAX_PARSE_LENGTH) {
     return null;
@@ -796,13 +796,13 @@ export interface PromptDispatchDeps {
    * annotate 「合并包含 N 条消息」 when the failed dispatch was a merged
    * package (核对退回 1). Absent = plain per-message notification.
    */
-  coalescer?: MessageCoalescer;
+  coalescer?: MessageCoalescer | undefined;
   /**
    * 休眠拦截（阶段 2）：休眠/释放中/唤醒中的成员 → 入 outbox + 后台唤醒。
    * 必须在 `isHandleDefinitelyNotRunning` 早退之前判定（否则会被当成
    * 「已停止」直接通知未送达）。缺省 = 旧行为。
    */
-  sleep?: DispatchSleepGate;
+  sleep?: DispatchSleepGate | undefined;
 }
 
 /** Build the channel prompt text for a TeamMessage. */
@@ -972,11 +972,11 @@ interface CompactionCloseDeps {
   memberHandles?: Map<string, MemberProcessHandle>;
   lastPendingCorrId: Map<string, string>;
   responseWaiter: ResponseWaiter;
-  autoCompact?: AutoCompactRuntime;
+  autoCompact?: AutoCompactRuntime | undefined;
   /** Forwarded to PromptDispatchDeps for merged-package failure annotations (核对退回 1). */
-  coalescer?: MessageCoalescer;
+  coalescer?: MessageCoalescer | undefined;
   /** Forwarded to PromptDispatchDeps: 休眠拦截（阶段 2，压缩补发兜底）。 */
-  sleep?: DispatchSleepGate;
+  sleep?: DispatchSleepGate | undefined;
 }
 
 /**
@@ -1028,7 +1028,7 @@ export interface SendToMemberDeps {
    * Resolve the effective Auto-Compaction config. Called on every dispatch
    * so settings changes mid-session take effect. Absent = feature disabled.
    */
-  getAutoCompact?: () => ResolvedAutoCompact;
+  getAutoCompact?: (() => ResolvedAutoCompact) | undefined;
   /**
    * Shared auto-compaction runtime. When provided (see createMessageChannel),
    * the inline dispatch path and the batch pre-check barrier (tl-tools)
@@ -1036,7 +1036,7 @@ export interface SendToMemberDeps {
    * started by either path are never orphaned. Absent = a private runtime is
    * created (behavior unchanged).
    */
-  autoCompact?: AutoCompactRuntime;
+  autoCompact?: AutoCompactRuntime | undefined;
   /**
    * Shared message coalescer (S1, 阶段 2). When provided (see
    * createMessageChannel), the event handler flushes/drains the SAME
@@ -1044,15 +1044,15 @@ export interface SendToMemberDeps {
    * private instance is created (messages still coalesce at the dispatch
    * layer; corrId arrivals flush the bucket; process-exit drain is inert).
    */
-  coalescer?: MessageCoalescer;
+  coalescer?: MessageCoalescer | undefined;
   /**
    * Resolve the effective message-coalescing config. Called on every
    * dispatch so /team setting changes take effect immediately. Absent =
    * defaults (enabled: true, 5 条 / 4000 字符).
    */
-  getCoalescing?: () => ResolvedMessageCoalescing;
+  getCoalescing?: (() => ResolvedMessageCoalescing) | undefined;
   /** 休眠拦截（阶段 2）：见 DispatchSleepGate。缺省 = 旧行为。 */
-  sleep?: DispatchSleepGate;
+  sleep?: DispatchSleepGate | undefined;
 }
 
 export function createSendToMember(

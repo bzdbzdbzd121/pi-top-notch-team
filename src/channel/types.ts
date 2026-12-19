@@ -7,13 +7,13 @@ export interface TeamMessage {
   /** Target: a member name, "tl", or "all". */
   to: string;
   /** Optional subject line. */
-  subject?: string;
+  subject?: string | undefined;
   /** Message body. */
   content: string;
   /** Unix timestamp in milliseconds. */
   timestamp: number;
   /** Optional correlation ID for send_and_wait matching. */
-  correlationId?: string;
+  correlationId?: string | undefined;
   /**
    * True when the auto-compaction decision for this message was ALREADY made
    * by the batch pre-check barrier (phase 3). The inline dispatch path must

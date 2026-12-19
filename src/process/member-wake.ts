@@ -38,7 +38,7 @@ export type { WakeOutcome } from "./member-sleep";
 
 export interface WakeSessionSnapshot {
   active: boolean;
-  sessionId?: string;
+  sessionId?: string | undefined;
 }
 
 export interface MemberWakeDeps {

@@ -41,7 +41,7 @@ export const QUIESCENCE_PROBE_AFTER_MS = 5000;
 export interface QuiescenceProbeSnapshot {
   isStreaming: boolean;
   isCompacting: boolean;
-  pendingMessageCount?: number;
+  pendingMessageCount?: number | undefined;
 }
 
 /**
@@ -72,7 +72,7 @@ export interface QuiescenceSignal {
    * 可选兜底探针：true = 确认已停（三项全清），false = 仍在跑，null = 无法确认。
    * 每个成员每次等待最多询问一次；抛错按「无法确认」处理。
    */
-  probe?(name: string): Promise<boolean | null>;
+  probe?: ((name: string) => Promise<boolean | null>) | undefined;
 }
 
 export interface QuiescenceWaitResult {

@@ -85,7 +85,7 @@ export interface SessionToolVisibilityDeps {
    * 与会话状态无关，两个分支结束时均从 activeTools 移除）。调用点经
    * getEffectiveSettings 合并层每回合实时求值（index.ts before_agent_start）。
    */
-  startTeamSessionVisible?: boolean;
+  startTeamSessionVisible?: boolean | undefined;
   /** Whether a tool name is already registered (pi.getAllTools()). */
   isRegistered(name: string): boolean;
   /**

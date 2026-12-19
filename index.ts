@@ -1383,14 +1383,13 @@ export default function (pi: ExtensionAPI) {
       // 不是「已停止」——后者是用户主动停的，不会自动回来。
       const handle = teamCtx.getHandle(s.name);
       const asleep = sleepRegistry.isReleased(s.name, handle);
+      const releasedAt = asleep ? sleepRegistry.releasedAt(s.name) : undefined;
       return {
         name: s.name,
         status: s.status,
         pid: s.pid,
         ...(asleep ? { asleep: true } : {}),
-        ...(asleep && sleepRegistry.releasedAt(s.name) !== undefined
-          ? { releasedAt: sleepRegistry.releasedAt(s.name) }
-          : {}),
+        ...(releasedAt !== undefined ? { releasedAt } : {}),
       };
     }) ?? []),
     {

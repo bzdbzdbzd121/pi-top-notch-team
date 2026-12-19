@@ -36,7 +36,7 @@ import {
  */
 
 type FakeCall = { name: string; arguments: Record<string, unknown> };
-type FakeResponse = { text: string; tool?: FakeCall; inputTokens?: number };
+type FakeResponse = { text: string; tool?: FakeCall | undefined; inputTokens?: number | undefined };
 
 interface CapturedRequest {
   systemPrompt: string;
@@ -47,7 +47,7 @@ interface CapturedRequest {
 interface HarnessState {
   streamCalls: number;
   requests: CapturedRequest[];
-  nextTool?: FakeCall;
+  nextTool?: FakeCall | undefined;
 }
 
 const TEAM_NAME = "entry-request-team";

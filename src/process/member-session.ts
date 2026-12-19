@@ -272,10 +272,10 @@ export function formatBytes(bytes: number): string {
 export interface ResumedSessionProbe {
   /** resumed = 成员实际承载了历史；new = 实际是全新会话；unknown = 查询失败/超时 */
   status: "resumed" | "new" | "unknown";
-  messageCount?: number;
+  messageCount?: number | undefined;
   sessionId?: string;
   /** 成员实际打开的会话文件绝对路径（仅类型合法时带上；唤醒续接校验用）。 */
-  sessionFile?: string;
+  sessionFile?: string | undefined;
 }
 
 /**
@@ -322,11 +322,11 @@ export interface RuntimeProbe {
    * 排队中的提示数。**undefined = 当前 pi 版本未提供该字段**（无法确认）：
    * 不能当 0 处理（否则可能杀进程丢消息）；消费方应跳过本轮释放并提示一次。
    */
-  pendingMessageCount?: number;
+  pendingMessageCount?: number | undefined;
   /** 当前会话条数（续接下限校验）。 */
-  messageCount?: number;
+  messageCount?: number | undefined;
   /** 当前会话文件绝对路径（唤醒 `--session` 续接用）。 */
-  sessionFile?: string;
+  sessionFile?: string | undefined;
 }
 
 /**
@@ -384,7 +384,7 @@ export interface ArchiveScan {
   /** 数据根目录（删除阶段用它复核形状，防越界） */
   rootDir: string;
   /** 过滤的团队名（undefined = 全部团队） */
-  teamName?: string;
+  teamName?: string | undefined;
   entries: MemberSessionArchiveEntry[];
   totalBytes: number;
   teamCount: number;
