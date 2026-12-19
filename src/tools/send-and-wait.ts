@@ -17,6 +17,10 @@ import type { MemberProcessHandle } from "../process/member-process";
 import type { MemberDisposition, WakeOutcome } from "../process/member-sleep";
 import type { ToolResult } from "./tool-types";
 import { applyReplyBudget } from "./reply-budget";
+import { isHandleDefinitelyNotRunning } from "../channel/event-handler";
+import { errorMessage } from "../shared/errors";
+import { dedupeExplicitTargets, parseTasks, TRUNCATION_CONTENT_THRESHOLD } from "./task-args";
+import { runBatchCompactionBarrier } from "./batch-compaction";
 
 /**
  * team_send_and_wait 的等待门控与结果预算消费（阶段 6 从 tl-tools.ts 拆出：
@@ -469,3 +473,253 @@ export async function waitWithAllIdleCheck(
  * - 句柄不存在（从未启动）不参与：保持既有「不存在或未启动」语义；
  * - 查询依赖未接线 / 查询抛错 → 不参与（fail-open，旧行为不变）。
  */
+
+/**
+ * 有上限的并发执行（唤醒最多同时 3 个，方案 §3.3）。结果顺序与输入一致，
+ * 单个任务抛错不影响其它任务（抛错记为 rejected 结果，由调用方决定）。
+ */
+async function runWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  run: (item: T) => Promise<R>
+): Promise<Array<{ item: T; result?: R; error?: unknown }>> {
+  const effectiveLimit = Math.max(1, Math.floor(limit));
+  const results: Array<{ item: T; result?: R; error?: unknown }> = new Array(items.length);
+  let nextIndex = 0;
+  const worker = async (): Promise<void> => {
+    while (true) {
+      const index = nextIndex++;
+      if (index >= items.length) return;
+      const item = items[index];
+      try {
+        results[index] = { item, result: await run(item) };
+      } catch (error) {
+        results[index] = { item, error };
+      }
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(effectiveLimit, items.length) }, () => worker())
+  );
+  return results;
+}
+
+function collectNotRunningTargets(
+  tasks: Array<{ to: string }>,
+  getHandle?: (name: string) => MemberProcessHandle | undefined
+): string[] {
+  if (!getHandle) return [];
+  const seen = new Set<string>();
+  const blocked: string[] = [];
+  for (const task of tasks) {
+    if (task.to === "all" || seen.has(task.to)) continue;
+    seen.add(task.to);
+    const handle = getHandle(task.to);
+    if (!handle) continue;
+    if (isHandleDefinitelyNotRunning(handle)) blocked.push(task.to);
+  }
+  return blocked;
+}
+
+export async function sendAndWaitExecute(
+  params: { tasks: unknown; nextSteps: string },
+  ctx: SendAndWaitCtx
+): Promise<ToolResult> {
+  const { lastPendingCorrId, messageQueue, memberOpsStates } = ctx;
+
+  const { tasks, recoveryNote, droppedDetails } = parseTasks(params.tasks);
+
+  // Validate: at least one task
+  if (tasks.length === 0) {
+    const receivedType = typeof params.tasks;
+    const receivedPreview = typeof params.tasks === "string"
+      ? params.tasks.slice(0, 300)
+      : JSON.stringify(params.tasks)?.slice(0, 300);
+    let parseHint = "";
+    if (receivedType === "string") {
+      try {
+        JSON.parse(params.tasks as string);
+      } catch (e) {
+        parseHint = `\nJSON.parse 失败原因：${errorMessage(e)}`;
+      }
+    }
+    // 截断启发式（P1，D8）：间接推断——被丢弃条目缺 to（missingTo，结构化
+    // 判据）且 content 超长。不做"未闭合引号"检测：execute 层拿到的是
+    // partial-json 修复后的对象，截断痕迹在修复层已丢失，无法直接检测。
+    // 命中时显式给出截断指引，打断 TL "原样重试 → 再截断 → 再失败"的
+    // 死循环（β 死循环机制）。
+    const truncationSuspect = droppedDetails.some(
+      (d) => d.missingTo && d.contentLength > TRUNCATION_CONTENT_THRESHOLD
+    );
+    const truncationHint = truncationSuspect
+      ? "\n\n⚠ 参数疑似在输出传输中被截断（常见于 content 过长）。请精简 content、拆分为多次调用，或将长文本写入共享上下文后引用。"
+      : "";
+    // S2：把逐条字段原因（recoveryNote）也拼入错误文本——仅 receivedPreview
+    // 展示原始值无法让 TL 定位"为什么无效"。
+    const recoveryBlock = recoveryNote ? `\n\n${recoveryNote}` : "";
+    return {
+      details: {},
+      content: [{
+        type: "text" as const,
+        text: "tasks 无效。需要原始 JSON 数组（如 [{to: \"name\", content: \"...\"}]），"
+          + `但收到了 ${receivedType} 类型的值：${receivedPreview}${parseHint}。${recoveryBlock}\n\n`
+          + "💡 提示：content 很长或包含换行时，二次序列化成字符串容易出错（超长输出还可能被截断导致 JSON 未闭合）。"
+          + "请直接传原始数组，或拆分为多次调用。\n"
+          + "正确：\"tasks\": [{ \"to\": \"planner\", \"content\": \"...\" }]\n"
+          + "错误：\"tasks\": \"[{...}]\"  ← 不要额外序列化成字符串"
+          + truncationHint,
+      }],
+    };
+  }
+
+  // Validate: at least one member is started
+  if (memberOpsStates.size === 0) {
+    return {
+      details: {},
+      content: [{
+        type: "text" as const,
+        text: "还没有启动任何团队成员。请先使用 start_member 启动成员后再发送任务。",
+      }],
+    };
+  }
+
+  // Validate: all target members exist in memberOpsStates
+  const unknownTargets = tasks.filter(t => !memberOpsStates.has(t.to));
+  if (unknownTargets.length > 0) {
+    const names = unknownTargets.map(t => `"${t.to}"`).join(", ");
+    const validNames = Array.from(memberOpsStates.keys());
+    // 截半形态（P1，γ 实测：`{"content":"abc","to":"c"}` 过校验进 execute）：
+    // to 是某个有效成员名的严格前缀且更短 → 高度疑似 to 被截断（长 content
+    // 把 to 挤出输出预算），提示重发完整成员名而不是让 TL 怀疑自己传错。
+    const truncationSuspects = unknownTargets.filter(
+      (t) => validNames.some((n) => n.startsWith(t.to) && n.length > t.to.length)
+    );
+    const truncationHint = truncationSuspects.length > 0
+      ? `\n\n⚠ ${truncationSuspects.map((t) => `"${t.to}"`).join(", ")} 的 to 值可能被截断（内容不完整），请重发完整成员名。`
+      : "";
+    return {
+      details: {},
+      content: [{
+        type: "text" as const,
+        text: `目标成员 ${names} 不存在或未启动。请先使用 start_member 启动这些成员。\n有效成员：${validNames.join(", ")}。${truncationHint}`,
+      }],
+    };
+  }
+
+  // ── 休眠目标前置唤醒（阶段 2，方案 §4.6 / B.1）──
+  // 顺序不变式：唤醒 → 批压缩屏障 → 注册 corrId → 入队 → 等待。
+  // 唤醒必须在屏障之前：屏障只对 idle 成员查 stats，休眠成员必须先拉起来。
+  // 任何一个唤醒失败 → 整批拒绝、零副作用（不入队、不注册等待），与现有
+  // 「目标未运行就整体拒绝」语义一致。并发上限 3（方案 §3.3）。
+  const explicitSleepTargets = dedupeExplicitTargets(tasks)
+    .filter((name) => {
+      const disposition = ctx.getSleepDisposition?.(name);
+      return disposition === "released" || disposition === "releasing" || disposition === "waking";
+    });
+  if (explicitSleepTargets.length > 0) {
+    if (!ctx.ensureAwake) {
+      // 依赖未接线：维持旧行为（下面的「未运行」校验会给出明确拒绝）。
+    } else {
+      const wakeResults = await runWithConcurrency(explicitSleepTargets, 3, async (name) => {
+        try {
+          return await ctx.ensureAwake!(name);
+        } catch (err) {
+          // 唤醒实现已内部兜底；这里再保一层，绝不让单个成员的异常炸掉整批。
+          return { ok: false, message: errorMessage(err) } as WakeOutcome;
+        }
+      });
+      const failed = wakeResults.filter((r) => !r.result?.ok);
+      if (failed.length > 0) {
+        const lines = failed.map(
+          (r) => `  - "${r.item}"：${r.result?.message ?? r.result?.reason ?? "唤醒失败"}`
+        );
+        const wokeCount = wakeResults.length - failed.length;
+        // S4：部分成功时已唤醒的成员确实被拉起（进程/清单 pid/休眠标记都变了），
+        // 不能说「零副作用」——否则 TL 会误判并重复操作。
+        const wokeNote =
+          wokeCount > 0
+            ? `（已唤醒 ${wokeCount} 个成员，它们保持运行；只有唤醒失败的成员未派发）`
+            : "";
+        return {
+          details: { wakeFailed: failed.map((r) => r.item) },
+          content: [
+            {
+              type: "text" as const,
+              text:
+                `无法派发：目标成员自动唤醒失败。\n${lines.join("\n")}\n` +
+                `本次没有发送任何任务${wokeNote}。` +
+                `可先 start_member 手动启动后再派发（手动启动不受自动唤醒暂停限制，成功即恢复）；` +
+                `仍不行时用 fresh: true 或先 stop_member 再 start_member。`,
+            },
+          ],
+        };
+      }
+    }
+  }
+
+  // ── 派发前目标校验（阶段 5，方案 §3.5.2 ①）──
+  // 目标句柄**明确**未在运行 → 立即拒绝，零副作用（不入队、不注册等待、不写状态）。
+  // 这是最早的一层：真正的发送层还有一层检查（覆盖广播 / 合并包 flush / 压缩补发）。
+  // 休眠目标已在上面唤醒（成功即 running，不会被这一层误判为「未运行」）。
+  const notRunningTargets = collectNotRunningTargets(tasks, ctx.getHandle);
+  if (notRunningTargets.length > 0) {
+    const quoted = notRunningTargets.map((name) => `"${name}"`).join("、");
+    const starts = notRunningTargets.map((name) => `start_member("${name}")`).join("、");
+    return {
+      details: { notRunning: notRunningTargets },
+      content: [{
+        type: "text" as const,
+        text:
+          `无法派发：目标成员 ${quoted} 当前未在运行（已停止或崩溃）。` +
+          `请先 ${starts} 后再派发；本次没有发送任何任务。`,
+      }],
+    };
+  }
+
+  // ── Batch alignment barrier (phase 3) ──
+  // Runs BEFORE corrId registration and enqueue (invariant E1). Only for
+  // batches (tasks.length > 1); to:"all" entries are excluded from the
+  // barrier (E13); single tasks / disabled auto-compaction take the legacy
+  // path unchanged (E9). The barrier returns the set of members that got a
+  // compaction attempt — the commit phase marks exactly those messages.
+  const explicitTargets = tasks
+    .filter((t) => t.to !== "all")
+    .map((t) => t.to);
+  const attempted =
+    tasks.length > 1 &&
+    explicitTargets.length > 0 &&
+    ctx.autoCompact &&
+    ctx.getAutoCompact &&
+    ctx.getHandle
+      ? await runBatchCompactionBarrier([...new Set(explicitTargets)], ctx)
+      : new Set<string>();
+
+  // Generate corr IDs for each task and enqueue messages
+  const pendingTasks: PendingTask[] = [];
+  const now = Date.now();
+
+  for (const task of tasks) {
+    const corrId = generateCorrId();
+    lastPendingCorrId.set(task.to, corrId);
+
+    pendingTasks.push({ to: task.to, content: task.content, corrId });
+
+    const messagePayload = {
+      id: `msg-${now}-${Math.random().toString(36).slice(2, 8)}`,
+      from: "tl" as const,
+      to: task.to,
+      content: task.content + "\n\n<corr:" + corrId + ">",
+      timestamp: now,
+      correlationId: corrId,
+      // Phase 3 skip rule: the marker is added ONLY to members that actually
+      // received a compaction attempt in this barrier (success or failure —
+      // at most one per dispatch). Members skipped by the maxWait budget or
+      // not over threshold carry NO marker, so the inline path naturally
+      // gets its second chance.
+      ...(attempted.has(task.to) ? { skipAutoCompact: true } : {}),
+    };
+    messageQueue.enqueue(messagePayload as TeamMessage);
+  }
+
+  return waitWithAllIdleCheck(pendingTasks, params.nextSteps, ctx, recoveryNote);
+}
