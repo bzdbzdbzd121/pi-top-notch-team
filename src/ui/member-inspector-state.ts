@@ -1,4 +1,5 @@
 import { visibleWidth } from "@earendil-works/pi-tui";
+import type { MemberOperationalState } from "../session/state-machine";
 
 // ── Member Inspector State (pure logic, no TUI dependencies) ──
 //
@@ -406,7 +407,7 @@ export interface InspectorTab {
   pendingCompletions: any[];
 }
 
-export type MemberOpState = "idle" | "working" | "compacting" | "crashed" | "stopped";
+export type MemberOpState = MemberOperationalState;
 
 // ── Constants ──────────────────────────────────────────────
 

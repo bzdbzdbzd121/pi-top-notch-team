@@ -1,6 +1,5 @@
 import type { MemberProcessHandle, MemberState } from "./member-process";
-import { transitionState } from "../session/state-machine";
-import type { MemberOperationalState } from "../session/context";
+import { transitionState, type MemberOperationalState } from "../session/state-machine";
 
 export interface ProcessManagerOptions {
   /**

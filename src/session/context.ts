@@ -3,9 +3,10 @@ import type { MessageQueue } from "../channel/message-queue";
 import type { ResponseWaiter } from "../channel/response-waiter";
 import type { ProcessManager } from "../process/manager";
 import type { MemberProcessHandle } from "../process/member-process";
+import type { MemberOperationalState } from "./state-machine";
 
-/** Member operational state, tracked in TL side. */
-export type MemberOperationalState = "idle" | "working" | "compacting" | "crashed" | "stopped";
+/** 兼容再导出：类型叶子已下沉到 state-machine.ts，既有导入方无需改动。 */
+export type { MemberOperationalState };
 
 /** UI object shape expected by onSessionStart (compatible with ExtensionUIContext at runtime). */
 export interface SessionUI {

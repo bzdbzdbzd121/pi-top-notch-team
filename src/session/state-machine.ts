@@ -1,7 +1,7 @@
 // ── Types ──────────────────────────────────────────────────
 
-import type { MemberOperationalState } from "./context";
-export type { MemberOperationalState };
+/** Member operational state, tracked in TL side. */
+export type MemberOperationalState = "idle" | "working" | "compacting" | "crashed" | "stopped";
 
 export type MemberEvent =
   | { type: "task_started" }
