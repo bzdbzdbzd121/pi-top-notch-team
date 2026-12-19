@@ -1,5 +1,4 @@
 import { sessionDir } from "./src/session/paths";
-import { toSessionUI } from "./src/session/session-ui";
 import type { MemberRpcEvent } from "./src/process/rpc-types";
 import type { SessionUI } from "./src/session/context";
 import { errorMessage } from "./src/shared/errors";
@@ -11,20 +10,15 @@ import {
 import type { ExtensionAPI, ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { registerTeamCommand } from "./src/commands/team";
 import { TeamModeEditor, toBorderTheme } from "./src/ui/team-mode-editor";
-import { getSessionState, endSession } from "./src/session/state";
+import { getSessionState } from "./src/session/state";
 import {
   setManifestRuntimeContext,
-  setManifestPiSessionId,
   syncActiveManifest,
-  resetManifestRuntimeContext,
-  readManifestFile,
 } from "./src/session/manifest";
 import type { TeamContext } from "./src/session/context";
 import { getRootDir } from "./src/config";
 import {
-  reconcileSessionSettings,
   loadEffectiveSettings,
-  clearSessionSettingsMemory,
   setActiveSessionDir,
 } from "./src/settings/session-settings";
 import { resolveAutoCompact } from "./src/settings/resolve-auto-compact";
@@ -53,6 +47,7 @@ import { splitModelRef } from "./src/settings/resolve-model";
 import { createMessageChannel } from "./src/setup/message-channel";
 import { createGatewayWiring } from "./src/setup/gateway-wiring";
 import { createOverviewSessionController } from "./src/setup/overview-wiring";
+import { createSessionLifecycleHandlers } from "./src/setup/session-lifecycle";
 import {
   createIdleReleaseWiring,
   createMemberRuntimeWiring,
@@ -65,7 +60,7 @@ import {
   EXECUTION_PHASE_WHITELIST,
   extractPathFromInput,
 } from "./src/setup/tool-call-guard";
-import { scheduleCloudDetection, type DetectOptions } from "./src/sync/detect";
+import type { DetectOptions } from "./src/sync/detect";
 import { buildDynamicModePrompt } from "./src/prompts/dynamic-mode";
 import { buildCreateTeamPrompt, buildEditTeamPrompt } from "./src/prompts/definition-mode";
 import { buildFirstActionProtocolPrompt } from "./src/prompts/tl-first-action";
@@ -85,9 +80,6 @@ import { appendTeamSessionLink } from "./src/session/team-link";
 import {
   TEAM_RESUME_HINT_CUSTOM_TYPE,
   TEAM_RESUME_HINT_STATUS_KEY,
-  maybeShowInterruptedHint,
-  listTeamDirsUnderSessions,
-  isPidAlive,
   type HintCandidate,
 } from "./src/session/interrupted-hint";
 import { renderInterruptedHint } from "./src/ui/interrupted-hint-entry";
@@ -101,7 +93,6 @@ import {
   registerStopTeamSessionTool,
 } from "./src/tools/agent-session-tools";
 import { STOP_TEAM_SESSION_TOOL_NAME } from "./src/tools/agent-session-tool-names";
-import { SET_TEAM_NAME_TOOL_NAME } from "./src/tools/team-name-tool-names";
 import { buildAgentInitiatedPrompt } from "./src/prompts/agent-initiated-mode";
 import {
   createActivityTracker,
@@ -874,210 +865,52 @@ export default function (pi: ExtensionAPI) {
   // ── agent_settled: detect Escape-interrupt during team session with running members ──
   // When the user presses Escape during a team session, pi cancels the TL's turn
   // but member processes keep running. This handler notifies the user.
-  pi.on("agent_settled", async (_event, ctx) => {
-    const session = getSessionState();
-    if (!session.active) {
-      // Session already ended (e.g. /team stop) — clear stale status
-      ctx.ui.setStatus("team-members-running", undefined);
-      return;
-    }
-
-    // Check if any member processes are still running
-    const runningMembers = Array.from(memberOpsStates.entries())
-      .filter(([, state]) => state === "working" || state === "idle");
-
-    if (runningMembers.length > 0 && ctx.signal?.aborted) {
-      // User interrupted via Escape — notify that members are still running
-      ctx.ui.setStatus("team-members-running", `\u26a0 ${runningMembers.length} \u4e2a\u6210\u5458\u4ecd\u5728\u8fd0\u884c \u2014 \u4f7f\u7528 /team stop \u7ed3\u675f\u4f1a\u8bdd`);
-      ctx.ui.notify(`\u6309 Esc \u53d6\u6d88\u4e86 TL\uff0c\u4f46\u6210\u5458\u8fdb\u7a0b\u4ecd\u5728\u8fd0\u884c\u3002\u4f7f\u7528 /team stop \u7ed3\u675f\u56e2\u961f\u4f1a\u8bdd\u3002`, "warning");
-    }
-
-    // Show a subtle persistent status if members are running (even without abort)
-    if (runningMembers.length > 0 && !ctx.signal?.aborted) {
-      ctx.ui.setStatus("team-members-running", `\u56e2\u961f\u6210\u5458\u8fd0\u884c\u4e2d \u2014 \u4f7f\u7528 /team stop \u7ed3\u675f\u4f1a\u8bdd`);
-    } else if (runningMembers.length === 0) {
-      ctx.ui.setStatus("team-members-running", undefined);
-    }
+  const sessionLifecycle = createSessionLifecycleHandlers({
+    pi,
+    teamCtx,
+    memberOpsStates,
+    clearInterruptedHintFooter: () => clearInterruptedHintFooter(sessionUiRef),
+    clearInterruptedNotice: () => clearInterruptedNotice(),
+    clearOverview: () => overview.clearOverview(),
+    clearRunTracker: () => memberRunTracker.clearAll(),
+    resetGoal: () => resetGoal(),
+    setTlCurrentModel: (model) => {
+      tlCurrentModel = model;
+    },
+    setTlThinkingLevel: (level) => {
+      tlThinkingLevel = level;
+    },
+    setTlModelRegistry: (registry) => {
+      tlModelRegistry = registry;
+    },
+    setSessionUiRef: (ui) => {
+      sessionUiRef = ui;
+    },
+    setUiNotify: (notify) => {
+      uiNotify = notify;
+    },
+    registerTeamEditor: (ui) => registerTeamEditor(ui),
+    getCloudDetectOptions: () => cloudDetectOptions,
+    setInterruptedHintFooterShown: (shown) => {
+      interruptedHintFooterShown = shown;
+    },
+    setInterruptedNoticeData: (candidates, detectedAt) => {
+      interruptedHintCandidates = candidates;
+      interruptedHintDetectedAt = detectedAt;
+    },
   });
+
+  pi.on("agent_settled", sessionLifecycle.onAgentSettled);
 
   // ── session_shutdown: clean up team state on /new, /resume, /fork ──
   // The session DIRECTORY IS PRESERVED (member contexts stay resumable via
   // /team resume; manifest status stays "active" = interrupted). Member
   // processes are stopped best-effort so no orphan keeps appending to a
   // session file a later resume would reopen.
-  pi.on("session_shutdown", () => {
-    // 中断团队会话提示：无团队会话时底栏也可能存在（正是「未恢复」场景），
-    // 所以清理必须无条件执行、不得包进下方 if (_session.active) 团队会话条件内。
-    clearInterruptedHintFooter(sessionUiRef);
-    // 模型侧一次性提示同样失效（进程退出后由下次启动重新检测）
-    clearInterruptedNotice();
-
-    // Per-session settings (临时设置) 补充失效通道：无条件清内存（不清快照，快照
-    // 保留供 /team resume）。必须无条件执行——不得包进下方 if (_session.active)
-    // 团队会话条件内（无团队会话时同样要清，防止跨 /new 泄漏）。
-    clearSessionSettingsMemory();
-    overview.clearOverview();
-    memberRunTracker.clearAll();
-    const _session = getSessionState();
-    if (_session.active) {
-      teamCtx.processManager?.stopAll().catch(() => {});
-      endSession();
-      resetGoal();
-      if (teamCtx.onSessionEnd) {
-        teamCtx.onSessionEnd();
-      }
-      teamCtx.onEditEnd?.();
-      teamCtx.onCreateEnd?.();
-
-      // Deactivate team tools on session shutdown
-      const _shutdownActive = pi.getActiveTools();
-      const _shutdownToRemove = new Set([...teamCtx.tlToolNames, "add_dynamic_member", SET_TEAM_NAME_TOOL_NAME, "create_team_definition", "update_team_definition", STOP_TEAM_SESSION_TOOL_NAME]);
-      pi.setActiveTools(_shutdownActive.filter((t: string) => !_shutdownToRemove.has(t)));
-
-      teamCtx.isDynamicSession = false;
-      teamCtx.dynamicPhase = "design";
-      teamCtx.agentInitiatedTask = null;
-      teamCtx.resumedFrom = null;
-      resetManifestRuntimeContext();
-    }
-  });
+  pi.on("session_shutdown", sessionLifecycle.onSessionShutdown);
 
   // ── session_start: reset stale team state + register autocomplete/editor ──
-  pi.on("session_start", (event, ctx) => {
-    const piSessionId = ctx.sessionManager?.getSessionId?.();
-    // Per-session settings (临时设置) 主失效通道：sessionId 对比变化则清内存 overlay
-    // （派生信号，事件丢失免疫；session_shutdown 为补充通道）。空串（sessionManager
-    // 不可用）→ fail-open no-op。仅清内存、不清快照。
-    reconcileSessionSettings(piSessionId ?? "");
-
-    // 清单所有权：记下当前 pi 会话 id（供后续判断「团队会话是否已被别的 pi
-    // 会话恢复走」）。模块级状态，teardown 的 resetManifestRuntimeContext 不碰它；
-    // 拿不到 id（--no-session / 无 sessionManager）则字段缺省、不抛错。
-    setManifestPiSessionId(piSessionId);
-
-    // Track TL current model for /team setting "follow" mode
-    tlCurrentModel = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
-    // Track TL thinking level (ExtensionContext 顶层字段；getThinkingLevel() 仅
-    // 命令 ctx 可用，不作设计依赖——仅此处快照即覆盖「启动后未切级别」绝大多数场景)
-    tlThinkingLevel = ctx.thinkingLevel;
-    // Cache the model registry for member thinking-level support lookups
-    tlModelRegistry = ctx.modelRegistry;
-
-    // A brand-new conversation (/new) has no team history — a pending
-    // session-ended notice would be pure noise there, so drop it. /fork and
-    // /resume COPY/RESTORE the history (which may contain team traces where
-    // the banner is helpful), so they leave the flag alone — the content
-    // check at consumption time decides. (The flag is only ever set by
-    // teardownTeamSession; startup sessions never have it.)
-    if ((event as { reason?: string } | undefined)?.reason === "new") {
-      teamCtx.sessionEndedNotice = false;
-      // Same reason for the entry notice: a brand-new conversation must not
-      // receive "you just entered a team session" from a previous one.
-      teamCtx.entryNoticeTurnsRemaining = 0;
-    }
-
-    // Part 1: Clean up stale team state when fresh session detected
-    // (session dir preserved — resumable via /team resume; members stopped
-    // best-effort, manifest keeps "active" = interrupted status)
-    if (ctx.sessionManager) {
-      const entries = ctx.sessionManager.getEntries() ?? [];
-      const isFresh = entries.length <= 1;
-      if (isFresh && getSessionState().active) {
-        teamCtx.processManager?.stopAll().catch(() => {});
-        endSession();
-        resetGoal();
-        if (teamCtx.onSessionEnd) {
-          teamCtx.onSessionEnd();
-        }
-        teamCtx.onEditEnd?.();
-        teamCtx.onCreateEnd?.();
-
-        // Deactivate team tools on stale session cleanup
-        const _freshActive = pi.getActiveTools();
-        const _freshToRemove = new Set([...teamCtx.tlToolNames, "add_dynamic_member", SET_TEAM_NAME_TOOL_NAME, "create_team_definition", "update_team_definition", STOP_TEAM_SESSION_TOOL_NAME]);
-        pi.setActiveTools(_freshActive.filter((t: string) => !_freshToRemove.has(t)));
-
-        teamCtx.isDynamicSession = false;
-        teamCtx.dynamicPhase = "design";
-        teamCtx.agentInitiatedTask = null;
-        teamCtx.resumedFrom = null;
-        // Second entry point for the same invariant: fresh session detected →
-        // drop any armed entry notice with the rest of the stale state.
-        teamCtx.entryNoticeTurnsRemaining = 0;
-        resetManifestRuntimeContext();
-      }
-    }
-
-    // ── Part 1.5: 中断团队会话提示（恢复提示方案阶段 3）──
-    // 放在陈旧会话清理之后：清理会 endSession()，先判后清会自相矛盾。
-    // 整体 try/catch——session_start 抛错会打断 pi 的会话初始化链；提示失败只能
-    // 意味着「这次不提示」。检测同步、无网络、不 notify，不触发模型回合。
-    try {
-      maybeShowInterruptedHint({
-        rootDir: getRootDir(),
-        mode: ctx.mode,
-        reason: (event as { reason?: string } | undefined)?.reason,
-        sessionActive: getSessionState().active,
-        currentPiSessionId: ctx.sessionManager?.getSessionId?.(),
-        entries: ctx.sessionManager?.getEntries?.() ?? [],
-        contextEntries: ctx.sessionManager?.buildContextEntries?.() ?? [],
-        readManifest: readManifestFile,
-        listTeamDirs: () => listTeamDirsUnderSessions(getRootDir()),
-        isAlive: isPidAlive,
-        now: Date.now(),
-        setFooter: (text) => {
-          // 呈现取乐观方向、清除取悲观方向（与 clearInterruptedHintFooter 对称相反）：
-          // pi 的 setStatus 是「先改 footer 状态、再 requestRender」，后者抛错时
-          // 提示其实已经呈现——“先置标记”才能保证它下一回合被清掉；反之清不掉。
-          if (text === undefined) {
-            ctx.ui.setStatus(TEAM_RESUME_HINT_STATUS_KEY, undefined);
-            interruptedHintFooterShown = false;
-            return;
-          }
-          interruptedHintFooterShown = true;
-          ctx.ui.setStatus(TEAM_RESUME_HINT_STATUS_KEY, text);
-        },
-        appendEntry: (customType, data) => pi.appendEntry(customType, data),
-        // 阶段 4：同一份检测结果顺带武装/清除模型侧一次性提示
-        onDetected: (candidates, detectedAt) => {
-          teamCtx.interruptedNoticePending = candidates.length > 0;
-          interruptedHintCandidates = candidates;
-          interruptedHintDetectedAt = detectedAt;
-        },
-      });
-    } catch {
-      // fail-open：提示是辅助信息，绝不能阻断启动
-    }
-
-    // Part 2: Register autocomplete + editor component
-    // Store UI ref for session end cleanup
-    sessionUiRef = toSessionUI(ctx.ui);
-    // Capture ctx.ui.notify for UI-only route notifications
-    uiNotify = ctx.ui.notify;
-
-    // Note: addAutocompleteProvider intentionally NOT registered here.
-    // Command argument completion (subcommands + team names) is handled by
-    // getArgumentCompletions in team.ts → CombinedAutocompleteProvider in pi's TUI.
-    // A separate addAutocompleteProvider wrapper would intercept the TUI's built-in
-    // command autocomplete and could cause empty candidate lists.
-
-    // Register team mode editor factory (border color change)
-    registerTeamEditor(toSessionUI(ctx.ui));
-
-    // Part 3: 云同步启动提醒（阶段 3，方案 §7.E）
-    // 成员进程在上方的 TEAM_ROLE 早退已结构性排除（所有 handler 都不注册）；
-    // 此处同步返回，检测在 detect.ts 的游离 promise 中（自捕获 + 硬超时），
-    // 不阻塞会话初始化。进程级一次：/new、/fork、/resume 不重复，reload 跳过。
-    scheduleCloudDetection(
-      {
-        mode: ctx.mode,
-        hasUI: ctx.hasUI,
-        reason: (event as { reason?: string } | undefined)?.reason,
-        notify: (text, level) => ctx.ui.notify(text, level),
-      },
-      cloudDetectOptions
-    );
-  });
+  pi.on("session_start", sessionLifecycle.onSessionStart);
 
   // ── model_select: keep TL current model up to date ──
   pi.on("model_select", (event) => {
