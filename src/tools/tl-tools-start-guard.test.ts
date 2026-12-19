@@ -6,6 +6,7 @@
  *   stopped + PID 非空 → 拒绝（正在停止中：已置停止态、进程仍在退出）
  *   其余（stopped+PID 空 / error / idle / 无句柄 / 未接线查询）→ 放行
  */
+import { createMockManager, createMockResponseWaiter, createMockMessageQueue } from "../test/helpers/mocks";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -52,39 +53,8 @@ interface HarnessOptions {
   onDynamicPhaseTransition?: () => void;
 }
 
-function createMockManager(): ProcessManager {
-  const opsMap = new Map<string, any>();
-  return {
-    listStatus: vi.fn().mockReturnValue([]),
-    getStatus: vi.fn().mockReturnValue(null),
-    stop: vi.fn().mockResolvedValue(undefined),
-    stopAll: vi.fn().mockResolvedValue(undefined),
-    handleExit: vi.fn(),
-    addHandle: vi.fn(),
-    setOperationalState: vi.fn((name, state) => opsMap.set(name, state)),
-    getOperationalState: vi.fn((name) => opsMap.get(name)),
-    getOperationalStateMap: vi.fn(() => opsMap),
-  };
-}
 
-function createMockResponseWaiter(): ResponseWaiter {
-  return {
-    waitForResponse: vi.fn(),
-    resolveIfWaiting: vi.fn().mockReturnValue(false),
-    cancelAll: vi.fn(),
-    cancelByCorrId: vi.fn(),
-    clearCorrelation: vi.fn(),
-  };
-}
 
-function createMockMessageQueue(): MessageQueue {
-  return {
-    enqueue: vi.fn(),
-    length: vi.fn().mockReturnValue(0),
-    drain: vi.fn().mockResolvedValue(undefined),
-    stop: vi.fn(),
-  };
-}
 
 describe("start_member 重复启动保护（阶段 1）", () => {
   let rootDir: string;

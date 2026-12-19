@@ -4,6 +4,7 @@
  *  - 空闲成员发送前标记 working（释放扫描不会立刻把它当空闲休眠）；
  *  - 控制命令（abort/compact）对休眠成员 no-op + 提示。
  */
+import { makeTui, makeTheme } from "../test/helpers/mocks";
 import { describe, it, expect, vi } from "vitest";
 import { MemberInspectorComponent } from "./member-inspector";
 import { MemberInspectorState } from "./member-inspector-state";
@@ -12,13 +13,7 @@ const ENTER = "\r";
 const CTRL_A = "\x01"; // abort
 const CTRL_O = "\x0f"; // compact
 
-function makeTui() {
-  return { requestRender: vi.fn() };
-}
 
-function makeTheme() {
-  return { fg: (_c: string, t: string) => t, bold: (t: string) => t };
-}
 
 function makeHandle() {
   return {

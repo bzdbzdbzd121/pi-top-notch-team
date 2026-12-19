@@ -1,3 +1,4 @@
+import { createMockPi, createMockManager, createMockResponseWaiter, createMockMessageQueue } from "../test/helpers/mocks";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { Compile } from "typebox/compile";
 import { registerTlTools, WAIT_IDLE_CHECK_INTERVAL_MS, WAIT_IDLE_REQUIRED_CONSECUTIVE, WAIT_TIMEOUT_ADVICE, prepareTeamSendAndWaitArgs, describeUnrepliedReason } from "./tl-tools";
@@ -13,43 +14,6 @@ import type { ProcessManager } from "../process/manager";
 import type { ResponseWaiter, WaitResult } from "../channel/response-waiter";
 import type { MessageQueue } from "../channel/message-queue";
 import type { MemberOperationalState } from "../session/context";
-
-function createMockPi(): ExtensionAPI {
-  const tools: any[] = [];
-  return {
-    registerTool: vi.fn((def: any) => {
-      tools.push(def);
-    }),
-    getAllTools: vi.fn().mockReturnValue(tools),
-    getActiveTools: vi.fn().mockReturnValue(tools.map((t: any) => t.name)),
-    setActiveTools: vi.fn(),
-  } as any;
-}
-
-function createMockManager(): ProcessManager {
-  const opsMap = new Map<string, any>();
-  return {
-    listStatus: vi.fn().mockReturnValue([]),
-    getStatus: vi.fn().mockReturnValue(null),
-    stop: vi.fn().mockResolvedValue(undefined),
-    stopAll: vi.fn().mockResolvedValue(undefined),
-    handleExit: vi.fn(),
-    addHandle: vi.fn(),
-    setOperationalState: vi.fn((name, state) => opsMap.set(name, state)),
-    getOperationalState: vi.fn((name) => opsMap.get(name)),
-    getOperationalStateMap: vi.fn(() => opsMap),
-  };
-}
-
-function createMockResponseWaiter(): ResponseWaiter {
-  return {
-    waitForResponse: vi.fn(),
-    resolveIfWaiting: vi.fn().mockReturnValue(false),
-    cancelAll: vi.fn(),
-    cancelByCorrId: vi.fn(),
-    clearCorrelation: vi.fn(),
-  };
-}
 
 /**
  * P1 模拟框架校验层：用与 pi 框架同库的 TypeBox（Compile）对工具参数做
@@ -97,15 +61,6 @@ async function executeViaFramework(toolDef: any, args: unknown) {
   // 用例里均为 idle，去抖一定能满足。
   const result = await runWithSettledAllIdle(() => toolDef.execute("call-1", prepared) as Promise<any>);
   return { passed: true as const, result };
-}
-
-function createMockMessageQueue(): MessageQueue {
-  return {
-    enqueue: vi.fn(),
-    length: vi.fn().mockReturnValue(0),
-    drain: vi.fn().mockResolvedValue(undefined),
-    stop: vi.fn(),
-  };
 }
 
 /**

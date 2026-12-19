@@ -1,3 +1,4 @@
+import { makeTui, makeTheme } from "../test/helpers/mocks";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 // NOTE: we do NOT mock @earendil-works/pi-tui here — we want the real
@@ -70,13 +71,7 @@ const K = {
 
 // ── Mocks ──────────────────────────────────────────────────
 
-function makeTui() {
-  return { requestRender: vi.fn() };
-}
 
-function makeTheme() {
-  return { fg: (_c: string, t: string) => t, bold: (t: string) => t };
-}
 
 function makeHandle() {
   return {
@@ -1502,7 +1497,10 @@ describe("MemberInspectorComponent — render", () => {
       // Simulate pi's live theme mechanism: a Proxy whose reads forward to a
       // swappable target (pi replaces the theme object under a global key).
       let themeTarget: any = { fg: (_c: string, t: string) => `\x1b[31m${t}\x1b[0m`, bold: (t: string) => t };
-      const theme = new Proxy({}, { get: (_t, k) => themeTarget[k] });
+      const theme = new Proxy(
+        { fg: (_c: string, t: string) => t, bold: (t: string) => t },
+        { get: (_t, k) => themeTarget[k] }
+      );
       const comp = new MemberInspectorComponent(tui, theme, done, deps, state);
       comp.render(80);
 

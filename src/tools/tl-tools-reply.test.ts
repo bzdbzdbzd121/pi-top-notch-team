@@ -1,3 +1,4 @@
+import { createMockPi, createMockManager, createMockMessageQueue } from "../test/helpers/mocks";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, readFileSync, existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -29,42 +30,6 @@ import type { MemberOperationalState } from "../session/context";
  *    corrId 槽位，真正的结果随后只能当旁路消息。同一 corrId 的后续消息必须归入
  *    回复段。
  */
-
-function createMockPi(): ExtensionAPI {
-  const tools: any[] = [];
-  return {
-    registerTool: vi.fn((def: any) => {
-      tools.push(def);
-    }),
-    getAllTools: vi.fn().mockReturnValue(tools),
-    getActiveTools: vi.fn().mockReturnValue(tools.map((t: any) => t.name)),
-    setActiveTools: vi.fn(),
-  } as any;
-}
-
-function createMockManager(): ProcessManager {
-  const opsMap = new Map<string, any>();
-  return {
-    listStatus: vi.fn().mockReturnValue([]),
-    getStatus: vi.fn().mockReturnValue(null),
-    stop: vi.fn().mockResolvedValue(undefined),
-    stopAll: vi.fn().mockResolvedValue(undefined),
-    handleExit: vi.fn(),
-    addHandle: vi.fn(),
-    setOperationalState: vi.fn((name, state) => opsMap.set(name, state)),
-    getOperationalState: vi.fn((name) => opsMap.get(name)),
-    getOperationalStateMap: vi.fn(() => opsMap),
-  };
-}
-
-function createMockMessageQueue(): MessageQueue {
-  return {
-    enqueue: vi.fn(),
-    length: vi.fn().mockReturnValue(0),
-    drain: vi.fn().mockResolvedValue(undefined),
-    stop: vi.fn(),
-  };
-}
 
 const idleAll = (states: Map<string, MemberOperationalState>) => {
   for (const [name] of states) states.set(name, "idle");

@@ -6,6 +6,7 @@
  * 得到「实际承载多少条历史」；请求了续接但查不到就说「无法确认」，绝不在未验证时
  * 声称「已续接」。
  */
+import { createMockManager, createMockResponseWaiter, createMockMessageQueue } from "../test/helpers/mocks";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -43,39 +44,8 @@ function createHandle(
   };
 }
 
-function createMockManager(): ProcessManager {
-  const opsMap = new Map<string, any>();
-  return {
-    listStatus: vi.fn().mockReturnValue([]),
-    getStatus: vi.fn().mockReturnValue(null),
-    stop: vi.fn().mockResolvedValue(undefined),
-    stopAll: vi.fn().mockResolvedValue(undefined),
-    handleExit: vi.fn(),
-    addHandle: vi.fn(),
-    setOperationalState: vi.fn((name, state) => opsMap.set(name, state)),
-    getOperationalState: vi.fn((name) => opsMap.get(name)),
-    getOperationalStateMap: vi.fn(() => opsMap),
-  };
-}
 
-function createMockResponseWaiter(): ResponseWaiter {
-  return {
-    waitForResponse: vi.fn(),
-    resolveIfWaiting: vi.fn().mockReturnValue(false),
-    cancelAll: vi.fn(),
-    cancelByCorrId: vi.fn(),
-    clearCorrelation: vi.fn(),
-  };
-}
 
-function createMockMessageQueue(): MessageQueue {
-  return {
-    enqueue: vi.fn(),
-    length: vi.fn().mockReturnValue(0),
-    drain: vi.fn().mockResolvedValue(undefined),
-    stop: vi.fn(),
-  };
-}
 
 describe("start_member 会话事实附注（阶段 4）", () => {
   let rootDir: string;

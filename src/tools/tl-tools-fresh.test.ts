@@ -5,6 +5,7 @@
  * （含 fresh）→ 归档（同步，启动前快照）→ 创建并启动。归档必须同步且先于启动；
  * 未传 fresh 时行为与改造前逐字节一致。
  */
+import { createMockManager, createMockResponseWaiter, createMockMessageQueue, createMockHandle } from "../test/helpers/mocks";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,59 +20,6 @@ import type { ResponseWaiter } from "../channel/response-waiter";
 import type { MessageQueue } from "../channel/message-queue";
 import type { MemberOperationalState } from "../session/context";
 import type { MemberProcessHandle } from "../process/member-process";
-
-function createHandle(name: string): MemberProcessHandle {
-  let state = { name, pid: 4321 as number | null, status: "stopped" as const };
-  const handle: MemberProcessHandle = {
-    name,
-    start: vi.fn(async () => {
-      state = { ...state, status: "running" as any };
-    }),
-    stop: vi.fn(async () => {
-      state = { name, pid: null, status: "stopped" };
-      return { exited: true, exitCode: 0, exitSignal: null, escalated: false };
-    }),
-    getState: vi.fn(() => ({ ...state })),
-    onEvent: vi.fn(),
-    sendCommand: vi.fn(),
-    sendCommandAndWait: vi.fn().mockResolvedValue({}),
-  };
-  return handle;
-}
-
-function createMockManager(): ProcessManager {
-  const opsMap = new Map<string, any>();
-  return {
-    listStatus: vi.fn().mockReturnValue([]),
-    getStatus: vi.fn().mockReturnValue(null),
-    stop: vi.fn().mockResolvedValue(undefined),
-    stopAll: vi.fn().mockResolvedValue(undefined),
-    handleExit: vi.fn(),
-    addHandle: vi.fn(),
-    setOperationalState: vi.fn((name, state) => opsMap.set(name, state)),
-    getOperationalState: vi.fn((name) => opsMap.get(name)),
-    getOperationalStateMap: vi.fn(() => opsMap),
-  };
-}
-
-function createMockResponseWaiter(): ResponseWaiter {
-  return {
-    waitForResponse: vi.fn(),
-    resolveIfWaiting: vi.fn().mockReturnValue(false),
-    cancelAll: vi.fn(),
-    cancelByCorrId: vi.fn(),
-    clearCorrelation: vi.fn(),
-  };
-}
-
-function createMockMessageQueue(): MessageQueue {
-  return {
-    enqueue: vi.fn(),
-    length: vi.fn().mockReturnValue(0),
-    drain: vi.fn().mockResolvedValue(undefined),
-    stop: vi.fn(),
-  };
-}
 
 describe("start_member fresh（阶段 2）", () => {
   let rootDir: string;
@@ -124,7 +72,7 @@ describe("start_member fresh（阶段 2）", () => {
         sessionDir,
       });
     const archive = options.archive ?? vi.fn(archiveMemberSessionFiles);
-    const createMember = options.createMember ?? vi.fn(() => createHandle("coder"));
+    const createMember = options.createMember ?? vi.fn(() => createMockHandle("coder"));
 
     registerTlTools({
       pi,
@@ -282,7 +230,7 @@ describe("start_member fresh（阶段 2）", () => {
 
   it("fresh + 成员在运行 → 命中重复启动守卫，归档与创建均不被调用（验收 5 / E1）", async () => {
     writeFileSync(join(sessionDir, "old.jsonl"), "{}\n");
-    const running = createHandle("coder");
+    const running = createMockHandle("coder");
     running.getState = vi.fn(() => ({
       name: "coder",
       pid: 999,
@@ -302,7 +250,7 @@ describe("start_member fresh（阶段 2）", () => {
   it("归档成功但启动失败 → 返回启动失败原文，并附归档路径（可手工移回，§3.2.4）", async () => {
     writeFileSync(join(sessionDir, "old.jsonl"), "{}\n");
     const createMember = vi.fn(() => {
-      const handle = createHandle("coder");
+      const handle = createMockHandle("coder");
       handle.start = vi.fn().mockRejectedValue(new Error("spawn pi ENOENT"));
       return handle;
     });
@@ -326,7 +274,7 @@ describe("start_member fresh（阶段 2）", () => {
   it("未归档（非 fresh）启动失败 → 不附归档信息（回归）", async () => {
     writeFileSync(join(sessionDir, "old.jsonl"), "{}\n");
     const createMember = vi.fn(() => {
-      const handle = createHandle("coder");
+      const handle = createMockHandle("coder");
       handle.start = vi.fn().mockRejectedValue(new Error("spawn pi ENOENT"));
       return handle;
     });
@@ -349,7 +297,7 @@ describe("start_member fresh（阶段 2）", () => {
     });
     const createMember = vi.fn((config: any) => {
       order.push("create");
-      return createHandle("coder");
+      return createMockHandle("coder");
     });
     const { startMember } = register({ archive, createMember });
 

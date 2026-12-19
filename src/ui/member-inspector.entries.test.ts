@@ -1,3 +1,4 @@
+import { makeTui, makeTheme } from "../test/helpers/mocks";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { MemberInspectorComponent } from "./member-inspector";
 import { MemberInspectorState } from "./member-inspector-state";
@@ -28,12 +29,6 @@ function entriesFrom(msgs: any[], opts?: { parentId?: string | null; leafId?: st
   return { entries, leafId: opts?.leafId ?? (entries.length ? last : parent) };
 }
 
-function makeTui() {
-  return { requestRender: vi.fn() };
-}
-function makeTheme() {
-  return { fg: (_c: string, t: string) => t, bold: (t: string) => t };
-}
 function makeHandle() {
   return {
     sendCommand: vi.fn(),

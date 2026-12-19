@@ -1,3 +1,4 @@
+import { makeTui, makeTheme } from "../test/helpers/mocks";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { MemberInspectorComponent } from "./member-inspector";
 import {
@@ -22,13 +23,7 @@ const buildMsgs = (n: number) =>
     timestamp: i,
   }));
 
-function makeTui() {
-  return { requestRender: vi.fn() };
-}
 
-function makeTheme() {
-  return { fg: (_c: string, t: string) => t, bold: (t: string) => t };
-}
 
 function makeHandle() {
   return {
