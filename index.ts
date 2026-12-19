@@ -13,7 +13,6 @@ import {
 import type { TeamContext } from "./src/session/context";
 import { getRootDir } from "./src/config";
 import {
-  getSessionSettings,
   reconcileSessionSettings,
   loadEffectiveSettings,
   clearSessionSettingsMemory,
@@ -1198,8 +1197,6 @@ export default function (pi: ExtensionAPI) {
     memberRunTracker.clearAll();
     const _session = getSessionState();
     if (_session.active) {
-      const isDynamic = teamCtx.isDynamicSession;
-
       teamCtx.processManager?.stopAll().catch(() => {});
       endSession();
       resetGoal();

@@ -1,5 +1,3 @@
-import type { TeamDefinition } from "./definition";
-
 export interface ValidationResult {
   valid: boolean;
   errors: string[];

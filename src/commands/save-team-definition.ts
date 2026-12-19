@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import type { TeamWorkflow, TeamDefinition, TeamMember } from "../team/definition";
+import type { TeamWorkflow, TeamDefinition } from "../team/definition";
 import { getTeamsDir, readTeam, writeTeam } from "../team/store";
 import { validateTeamDefinition } from "../team/schema";
 

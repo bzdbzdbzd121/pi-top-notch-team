@@ -3,24 +3,6 @@ import type { TeamContext } from "../../session/context";
 import type { TeamSaveParams } from "../save-team-definition";
 import { getRootDir } from "../../config";
 
-interface ToolParameterProperty {
-  type: string;
-  description?: string;
-  items?: ToolParameterProperty;
-  properties?: Record<string, ToolParameterProperty>;
-  required?: readonly string[];
-  enum?: readonly string[];
-  oneOf?: readonly Record<string, unknown>[];
-  [key: string]: unknown;
-}
-
-interface ToolInputSchema {
-  type: "object";
-  description?: string;
-  properties: Record<string, ToolParameterProperty | Record<string, unknown>>;
-  required?: readonly string[];
-}
-
 export type DefinitionToolMode = "create" | "update";
 
 /** Dependencies for registerTeamDefinitionTool. */
