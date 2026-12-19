@@ -2576,11 +2576,16 @@ describe("per-session settings wiring (阶段 2)", () => {
       new URL("../src/setup/gateway-wiring.ts", import.meta.url),
       "utf-8"
     );
+    const runtimeSource = readFileSync(
+      new URL("../src/setup/member-runtime-wiring.ts", import.meta.url),
+      "utf-8"
+    );
     // 阶段 5：合并层入口收敛到 session-settings.loadEffectiveSettings——
     // index.ts 与拆出的 setup 接线模块内不得再有裸 loadSettings 调用点（静态扫描守卫覆盖全仓）
     const loadSettingsCallSites =
       (source.match(/\bloadSettings\(/g) ?? []).length +
-      (gatewaySource.match(/\bloadSettings\(/g) ?? []).length;
+      (gatewaySource.match(/\bloadSettings\(/g) ?? []).length +
+      (runtimeSource.match(/\bloadSettings\(/g) ?? []).length;
     expect(loadSettingsCallSites).toBe(0);
     // 唯一入口形态：委托合并层
     expect(source).toContain("loadEffectiveSettings(getRootDir())");
@@ -2597,6 +2602,7 @@ describe("per-session settings wiring (阶段 2)", () => {
     const effectiveCalls = [
       ...(source.match(/getEffectiveSettings\(\)/g) ?? []),
       ...(gatewaySource.match(/getEffectiveSettings\(\)/g) ?? []),
+      ...(runtimeSource.match(/getEffectiveSettings\(\)/g) ?? []),
     ];
     expect(effectiveCalls.length).toBe(14);
   });

@@ -39,11 +39,7 @@ import { registerSharedContextTool, SHARED_CONTEXT_TOOL_NAME } from "./src/tools
 import { ensureToolRegistered } from "./src/tools/ensure-tool";
 import { createProcessManager } from "./src/process/manager";
 import type { MemberProcessHandle, MemberProcessConfig } from "./src/process/member-process";
-import { createMemberSleepRegistry } from "./src/process/member-sleep";
-import { createIdleReleaseService } from "./src/process/idle-release";
-import { createMemberWakeService, type MemberWakeService } from "./src/process/member-wake";
 import { queryMemberRuntimeState } from "./src/process/member-session";
-import type { DispatchSleepGate } from "./src/channel/event-handler";
 import { hasAutoReplyText } from "./src/channel/event-handler";
 import { createTeamStatusWidget } from "./src/ui/team-status-widget";
 import { createEditModeWidget } from "./src/ui/edit-mode-widget";
@@ -57,6 +53,11 @@ import { splitModelRef } from "./src/settings/resolve-model";
 import { createMessageChannel } from "./src/setup/message-channel";
 import { createGatewayWiring } from "./src/setup/gateway-wiring";
 import { createOverviewSessionController } from "./src/setup/overview-wiring";
+import {
+  createIdleReleaseWiring,
+  createMemberRuntimeWiring,
+  createWakeWiring,
+} from "./src/setup/member-runtime-wiring";
 import {
   blockNonMarkdownWrite,
   blockSharedContextWrite,
@@ -106,7 +107,6 @@ import {
   createActivityTracker,
   type ActivityTracker,
 } from "./src/channel/activity-tracker";
-import { createMemberRunTracker } from "./src/channel/member-run-tracker";
 import { decideProbeStopped } from "./src/channel/quiescence-gate";
 
 /**
@@ -199,13 +199,6 @@ export default function (pi: ExtensionAPI) {
   // Auto-reply tracking: pending setTimeout refs for scheduled auto-replies
   const pendingAutoReplies = new Map<string, NodeJS.Timeout>();
 
-  // ── Member run-lifecycle tracker (decision #57, stage 2) ──
-  // 「这个成员还会不会自己产出新东西」的纯状态来源：agent_start 起、
-  // agent_settled 止；回合后的阈值压缩算已停（不产生新回答）。等待门控用它
-  // 把「4 次 × 3 秒轮询」换成事件驱动的停判定。会话结束清空，成员重启动
-  // 由 agent_start 重建（process_exit 先清零）。
-  const memberRunTracker = createMemberRunTracker();
-
   // ── Fine-grained activity display layer (phase 1/2) ─────────
   // Per-member activity tracker feeding the team-status widget's live phases
   // (thinking / tool-calling / executing / output). Lifecycle follows the
@@ -265,7 +258,7 @@ export default function (pi: ExtensionAPI) {
         // 与工具层适配器同形态：透传 options（浮窗当前只传 name，但不得成为
         // 第二处「两端各自测了、中间漏传」的漏点）。
         ensureAwake: (name: string, options?: { manual?: boolean }) =>
-          memberWakeService?.ensureAwake(name, options) ??
+          memberRuntime.wakeService?.ensureAwake(name, options) ??
           Promise.resolve({ ok: false, reason: "wake-unavailable", message: "唤醒服务未就绪" }),
       });
     },
@@ -302,30 +295,8 @@ export default function (pi: ExtensionAPI) {
     }
   };
 
-  // ── 休眠登记表：纯状态；唤醒服务与释放扫描器共用 ──────────────────────
-  // outbox 溢出（>100 条待发消息）时给 TL 一条提示：静默丢旧消息等于静默丢任务。
-  const sleepRegistry = createMemberSleepRegistry({
-    onOutboxOverflow: (name, dropped) => {
-      try {
-        pi.sendMessage({
-          customType: "team-route",
-          content:
-            `⚠ 成员 "${name}" 的待发消息已超过上限，最旧的一条被丢弃（来自 ${dropped.message.from}）。` +
-            `唤醒可能持续失败，请检查该成员状态。`,
-          display: true,
-        });
-      } catch {
-        /* fail-open */
-      }
-    },
-  });
-  // 唤醒服务晚于 message channel 创建（它需要 router 做重放），因此发送层通过
-  // 这个晚绑定适配器拿拦截能力：会话开始前恒返回 false（旧行为）。
-  let memberWakeService: MemberWakeService | null = null;
-  const sleepGate: DispatchSleepGate = {
-    interceptDispatch: (receiver, message) =>
-      memberWakeService?.interceptDispatch(receiver, message) ?? false,
-  };
+  const memberRuntime = createMemberRuntimeWiring(pi);
+  const { memberRunTracker, sleepRegistry, sleepGate } = memberRuntime;
 
   // ── Message channel: queue → router (extracted to src/setup/message-channel.ts) ──
   const { router, messageQueue, responseWaiter, autoCompact, coalescer, tlWaitGate } = createMessageChannel({
@@ -355,35 +326,28 @@ export default function (pi: ExtensionAPI) {
   // ── 闲置成员自动释放（决策 #53）────────────────────────────────────
   // 释放扫描器：默认开启（30 分钟，阶段 3）；关闭时定时器空转、零副作用，
   // 与升级前行为一致。
-  const idleReleaseService = createIdleReleaseService({
-    getSession: () => {
-      const session = getSessionState();
-      return {
-        active: session.active,
-        sessionId: session.sessionId ?? undefined,
-        members: session.teamDefinition?.members.map((m) => m.name) ?? [],
-      };
-    },
-    getSettings: () => getEffectiveSettings(),
-    getHandle: (name) => teamCtx.getHandle(name),
+  const notifyTlSafely = (text: string) => {
+    try {
+      pi.sendMessage({ customType: "team-route", content: text, display: true });
+    } catch {
+      /* fail-open */
+    }
+  };
+
+  // ── 闲置成员自动释放（决策 #53）────────────────────────────────────
+  // 释放扫描器：默认开启（30 分钟，阶段 3）；关闭时定时器空转、零副作用，
+  // 与升级前行为一致。
+  const idleReleaseService = createIdleReleaseWiring({
+    teamCtx,
+    getEffectiveSettings,
     memberOpsStates,
     lastPendingCorrId,
     coalescer,
     autoCompact,
     tlWaitGate,
-    registry: sleepRegistry,
-    probe: (handle) => queryMemberRuntimeState(handle),
-    // TL 可见通知走团队路由通道（成功路径零调用）；sendMessage 抛错不得中断释放流程。
-    notifyTl: (text) => {
-      try {
-        pi.sendMessage({ customType: "team-route", content: text, display: true });
-      } catch {
-        /* fail-open */
-      }
-    },
+    sleepRegistry,
+    notifyTl: notifyTlSafely,
     notifyUser: (text) => uiNotify?.(text, "info"),
-    // 休眠：只清 pid，保留在已启动名册（/team resume 仍会重启它）。
-    markManifestReleased: (name) => syncActiveManifest({ releasedMember: name }),
     onReleased: () => teamStatusWidget?.refresh(),
   });
 
@@ -392,7 +356,7 @@ export default function (pi: ExtensionAPI) {
   teamCtx.onTeardownStart = () => {
     idleReleaseService.stop();
     // 唤醒服务先中止（epoch++）：在飞唤醒在下一个 await 边界发现后立即停掉迟到进程。
-    memberWakeService?.clearAll();
+    memberRuntime.wakeService?.clearAll();
     sleepRegistry.clearAll();
     lastPendingCorrId.clear();
     // 停判定不再被旧的运行痕迹阻塞：成员退出事件到达时无需再等 agent_settled
@@ -471,7 +435,7 @@ export default function (pi: ExtensionAPI) {
       }
       // 唤醒生命周期：process_exit/process_error 时结算待发消息（静默，避免双通知）。
       try {
-        memberWakeService?.onMemberEvent(memberName, event);
+        memberRuntime.wakeService?.onMemberEvent(memberName, event);
       } catch {
         /* isolate */
       }
@@ -517,48 +481,25 @@ export default function (pi: ExtensionAPI) {
   // 单飞唤醒：重建配置（当前名册/设置）→ 新句柄（与 start_member 同一创建入口）
   // → 乐观 working → 启动（20s 预算）→ get_state 就绪/续接校验 → 清休眠标记 +
   // 待发队列 FIFO 重放。会话身份在 createTrackedMember 的 isCurrent 里也有一层。
-  memberWakeService = createMemberWakeService({
-    getSession: () => {
-      const session = getSessionState();
-      return { active: session.active, sessionId: session.sessionId ?? undefined };
-    },
-    registry: sleepRegistry,
-    getHandle: (name) => teamCtx.getHandle(name),
-    memberOpsStates,
-    buildConfig: (name, resumeSessionFile) => {
-      const config = buildMemberConfig(name, getSessionState(), {
+  memberRuntime.setWakeService(
+    createWakeWiring({
+      teamCtx,
+      memberOpsStates,
+      responseWaiter,
+      lastPendingCorrId,
+      router,
+      sleepRegistry,
+      buildContext: () => ({
         tlCurrentModel,
         tlThinkingLevel,
         lookupSupportedThinkingLevels,
         settings: getEffectiveSettings(),
-      });
-      return config
-        ? { ...config, ...(resumeSessionFile ? { resumeSessionFile } : {}) }
-        : null;
-    },
-    createMember: (config) => {
-      const handle = createTrackedMember(config);
-      teamCtx.setHandle(config.name, handle);
-      return handle;
-    },
-    queryState: (handle) => queryMemberRuntimeState(handle, 5000),
-    syncManifestStarted: (name, pid) => syncActiveManifest({ startedMember: { name, pid } }),
-    notifyTl: (text) => {
-      try {
-        pi.sendMessage({ customType: "team-route", content: text, display: true });
-      } catch {
-        /* fail-open */
-      }
-    },
-    cancelWait: (name, corrId, reason) => {
-      if (!corrId) return;
-      responseWaiter.resolveIfWaiting(corrId, name, reason);
-      // 值比较：同成员更新过的 corrId 不得被误删（与等待收尾一致）。
-      if (lastPendingCorrId.get(name) === corrId) lastPendingCorrId.delete(name);
-    },
-    redispatch: (receiver, message) => router.route({ ...message, to: receiver }),
-    onWoken: () => teamStatusWidget?.refresh(),
-  });
+      }),
+      createTrackedMember,
+      notifyTl: notifyTlSafely,
+      onWoken: () => teamStatusWidget?.refresh(),
+    })
+  );
 
   // ── TL current model tracking (for /team setting "follow" mode) ──────
   // Updated on session_start and model_select so buildMemberConfig can pass
@@ -701,7 +642,7 @@ export default function (pi: ExtensionAPI) {
     // 透传 options（M1）：start_member 依赖 {manual:true} 跳过「自动唤醒已暂停」，
     // 适配器丢掉第二个参数会让耗尽后的人工恢复重新被守卫拦住。
     ensureAwake: (name: string, options?: { manual?: boolean }) =>
-      memberWakeService?.ensureAwake(name, options) ??
+      memberRuntime.wakeService?.ensureAwake(name, options) ??
       Promise.resolve({ ok: false, reason: "wake-unavailable", message: "唤醒服务未就绪" }),
     onMemberStarted: (name: string) => {
       sleepRegistry.clearReleased(name);
@@ -1236,7 +1177,7 @@ export default function (pi: ExtensionAPI) {
     // 闲置释放生命周期：先清上一会话的残留（休眠登记 + corrId），再启动扫描器。
     // 顺序确保上一会话的残留不参与本会话（/team resume 也走这里）。
     lastPendingCorrId.clear();
-    memberWakeService?.clearAll();
+    memberRuntime.wakeService?.clearAll();
     sleepRegistry.clearAll();
     idleReleaseService.start();
 
@@ -1299,7 +1240,7 @@ export default function (pi: ExtensionAPI) {
     // 闲置释放：停扫描器 + 清登记（teardown 已在开头做过一次；这里兼顾
     // session_shutdown 与陈旧会话清理两条不走 teardown 的路径）。
     idleReleaseService.stop();
-    memberWakeService?.clearAll();
+    memberRuntime.wakeService?.clearAll();
     sleepRegistry.clearAll();
     lastPendingCorrId.clear();
     // 会话结束清空运行跟踪表（/team stop、session_shutdown、陈旧会话清理
