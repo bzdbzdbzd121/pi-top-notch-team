@@ -258,4 +258,3 @@ async function countCommitsBehind(ctx: SyncContext, remoteSha: string, branch: s
   const behind = Number.parseInt(all.stdout.trim(), 10);
   return Number.isFinite(behind) && behind > 0 ? behind : 0;
 }
-
