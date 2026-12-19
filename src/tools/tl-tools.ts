@@ -20,7 +20,7 @@ import {
 import type { MemberOperationalState } from "../session/context";
 import { getSessionState } from "../session/state";
 import { syncActiveManifest } from "../session/manifest";
-import { detectDuplicateStart, type DuplicateStartBlock } from "../setup/member-lifecycle";
+import { detectDuplicateStart, type DuplicateStartBlock } from "../process/duplicate-start";
 import { isHandleDefinitelyNotRunning } from "../channel/event-handler";
 import type { MemberDisposition, WakeOutcome } from "../process/member-sleep";
 import {
