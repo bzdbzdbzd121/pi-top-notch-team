@@ -3,7 +3,7 @@ import type { TeamContext, MemberOperationalState } from "../session/context";
 import type { TeamMember } from "../team/definition";
 import { UNNAMED_TEAM_DISPLAY, TEAM_NAME_MAX_WIDTH, isSyntheticTeamName } from "../team/team-name";
 import type { ActivityTracker } from "../channel/activity-tracker";
-import { nextStreamFlushDelay } from "./member-inspector-state";
+import { nextStreamFlushDelay } from "./stream-flush";
 
 // ── Types ─────────────────────────────────────────────────
 

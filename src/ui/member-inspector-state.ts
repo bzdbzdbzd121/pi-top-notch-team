@@ -1095,28 +1095,8 @@ export const INCREMENTAL_TAIL = 1;
 /** Keys whose value never affects rendering (excluded from fingerprints). */
 const FINGERPRINT_IGNORED_KEYS = new Set(["id", "timestamp", "corrId", "sessionId"]);
 
-/**
- * P2 adaptive stream-flush cadence. Hysteresis band between 1/8 and 1/2 of
- * the current interval: a rebuild eating over half the interval doubles the
- * delay (bounded by maxMs); a rebuild cheaper than an eighth of it recovers
- * toward minMs. Keeps the rebuild CPU fraction bounded under pathological
- * loads (huge single deltas, cold caches) without sacrificing the 100ms
- * snappiness of the common case.
- */
-export function nextStreamFlushDelay(
-  currentMs: number,
-  buildMs: number,
-  minMs: number,
-  maxMs: number
-): number {
-  if (buildMs > currentMs / 2 && currentMs < maxMs) {
-    return Math.min(maxMs, currentMs * 2);
-  }
-  if (buildMs < currentMs / 8 && currentMs > minMs) {
-    return Math.max(minMs, Math.floor(currentMs / 2));
-  }
-  return currentMs;
-}
+/** 兼容再导出：实现已迁至 ./stream-flush.ts（team-status-widget 直接引用叶子）。 */
+export { nextStreamFlushDelay } from "./stream-flush";
 
 /** FNV-1a 64-bit (two interleaved 32-bit lanes), hex string. */
 function fnv1a64(s: string): string {
