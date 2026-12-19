@@ -318,7 +318,7 @@ describe("waitForQuiescence — 定时器与订阅生命周期", () => {
       tick = cb;
       return { unref: unrefInterval, ref: vi.fn() } as any;
     }) as any);
-    vi.spyOn(globalThis, "setTimeout").mockImplementation((((cb: () => void) => {
+    vi.spyOn(globalThis, "setTimeout").mockImplementation((((_cb: () => void) => {
       return { unref: unrefTimeout, ref: vi.fn() } as any;
     }) as any) as any);
 

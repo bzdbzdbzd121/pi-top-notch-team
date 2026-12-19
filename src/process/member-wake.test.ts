@@ -660,7 +660,7 @@ describe("member-wake — 多目标并发（广播场景，验收 6）", () => {
       ["d", "stopped"],
       ["c", "idle"],
     ]);
-    const stoppedHandle = (name: string) => makeHandle({ start: () => new Promise<void>(() => {}) });
+    const stoppedHandle = (_name: string) => makeHandle({ start: () => new Promise<void>(() => {}) });
     const handles = new Map<string, MemberProcessHandle>([
       ["a", stoppedHandle("a")],
       ["b", stoppedHandle("b")],

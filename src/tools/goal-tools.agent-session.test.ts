@@ -299,7 +299,7 @@ async function createHarness(
     baseUrl: "http://goal-test.invalid",
     apiKey: "in-process-test-key",
     models: [modelConfig],
-    streamSimple: (_model, context, options) => {
+    streamSimple: (_model, _context, options) => {
       const index = state.streamCalls++;
       return responseStream(responses[index] ?? { kind: "stop" }, options?.signal);
     },

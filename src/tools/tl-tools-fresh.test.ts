@@ -291,7 +291,7 @@ describe("start_member fresh（阶段 2）", () => {
       order.push("archive");
       return archiveMemberSessionFiles(params);
     });
-    const createMember = vi.fn((config: any) => {
+    const createMember = vi.fn((_config: any) => {
       order.push("create");
       return createMockHandle("coder");
     });

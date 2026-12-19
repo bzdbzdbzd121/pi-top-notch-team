@@ -17,7 +17,7 @@ function createMockTheme() {
 function createMockTeamCtx() {
   return {
     memberHandles: new Map(),
-    getHandle: (name: string) => undefined,
+    getHandle: (_name: string) => undefined,
     setHandle: vi.fn(),
     clearHandles: vi.fn(),
   };
