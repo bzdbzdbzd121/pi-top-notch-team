@@ -35,6 +35,18 @@ describe("createEditModeWidget", () => {
     expect(lines[0]).toContain("test-team");
   });
 
+  it("输出与重构前逐字节一致（边框/填充/文案）", async () => {
+    const { createEditModeWidget } = await loadModule();
+    const setWidget = vi.fn();
+    const widget = createEditModeWidget("test-team");
+    widget.install({ setWidget }, createMockTheme());
+    expect(setWidget.mock.calls[0][1]).toEqual([
+      "┌─ ✏ EDIT MODE — test-team ─────────────",
+      "│ 用自然语言描述修改, TL 引导完成 | /team done 退出    ",
+      "└───────────────────────────────────────",
+    ]);
+  });
+
   it("should uninstall widget and remove it from UI", async () => {
     const { createEditModeWidget } = await loadModule();
     const setWidget = vi.fn();

@@ -34,6 +34,18 @@ describe("createCreateModeWidget", () => {
     expect(lines[0]).toContain("CREATE MODE");
   });
 
+  it("输出与重构前逐字节一致（边框/填充/文案）", async () => {
+    const { createCreateModeWidget } = await loadModule();
+    const setWidget = vi.fn();
+    const widget = createCreateModeWidget();
+    widget.install({ setWidget }, createMockTheme());
+    expect(setWidget.mock.calls[0][1]).toEqual([
+      "┌─ 🆕 CREATE MODE ────",
+      "│ 描述你的团队, TL 引导完成     ",
+      "└─────────────────────",
+    ]);
+  });
+
   it("should uninstall widget and clear the widget", async () => {
     const { createCreateModeWidget } = await loadModule();
     const setWidget = vi.fn();
