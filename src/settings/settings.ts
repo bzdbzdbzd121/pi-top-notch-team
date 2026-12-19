@@ -1,7 +1,6 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
-import { parseMemberThinkingSetting } from "./resolve-thinking";
 import {
   DEFAULT_TL_SELF_WORK_GUARD_THRESHOLD,
   MIN_TL_SELF_WORK_GUARD_THRESHOLD,
@@ -14,6 +13,16 @@ import {
   normalizeIdleReleaseMinutes,
 } from "./idle-release-constants";
 import type { TeamSettings } from "./types";
+import {
+  parseAutoCompactField,
+  parseBooleanField,
+  parseIdleReleaseField,
+  parseMemberModelField,
+  parseMemberThinkingField,
+  parseMessageCoalescingField,
+  parseTlSelfWorkGuardField,
+  parseWaitTimeoutField,
+} from "./validate-fields";
 
 export type {
   MemberModelMode,
@@ -37,15 +46,6 @@ export const DEFAULT_SETTINGS: TeamSettings = {
 };
 
 const SETTINGS_FILE = "settings.yaml";
-
-/**
- * 纯对象判定（与 session-settings.sanitizeSnapshotData 的 isPlainObject 同语义）：
- * 数组/null 都不算对象。`typeof x === "object"` 会把 `idleRelease: []` 当合法对象
- * 静默忽略且不告警（S7）。
- */
-function isPlainSettingsObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 /** 近似意图非法值 warn 去重（每文件路径一次；loadSettings 每 dispatch 高频调用，防刷屏）。 */
 const warnedApproximatePeerMessaging = new Set<string>();
@@ -116,140 +116,84 @@ export function loadSettings(rootDir: string): TeamSettings {
     }
 
     const settings: TeamSettings = structuredClone(DEFAULT_SETTINGS);
-    const mm = (data as Record<string, unknown>).memberModel;
-    if (typeof mm === "object" && mm !== null) {
-      const mmObj = mm as Record<string, unknown>;
-      if (mmObj.mode === "follow" || mmObj.mode === "fixed") {
-        settings.memberModel.mode = mmObj.mode;
-      }
-      if (typeof mmObj.model === "string" && mmObj.model.length > 0) {
-        settings.memberModel.model = mmObj.model;
-      }
+    const rawData = data as Record<string, unknown>;
+
+    const mm = parseMemberModelField(rawData.memberModel);
+    if (mm.isObjectLike) {
+      if (mm.value.mode !== undefined) settings.memberModel.mode = mm.value.mode;
+      if (mm.value.model !== undefined) settings.memberModel.model = mm.value.model;
     }
     // A "fixed" mode without a model is meaningless — fall back to follow.
     if (settings.memberModel.mode === "fixed" && !settings.memberModel.model) {
       settings.memberModel.mode = "follow";
     }
 
-    const ac = (data as Record<string, unknown>).autoCompact;
-    if (typeof ac === "object" && ac !== null) {
-      const acObj = ac as Record<string, unknown>;
-      if (typeof acObj.enabled === "boolean") {
-        settings.autoCompact.enabled = acObj.enabled;
-      }
+    const ac = parseAutoCompactField(rawData.autoCompact);
+    if (ac.isObjectLike) {
+      if (ac.value.enabled !== undefined) settings.autoCompact.enabled = ac.value.enabled;
       // Thresholds: absent/undefined = unrestricted. Invalid values are dropped
       // (fall back to unrestricted for that dimension).
-      if (acObj.thresholdPercent === null || acObj.thresholdPercent === undefined) {
-        settings.autoCompact.thresholdPercent = undefined;
-      } else if (
-        typeof acObj.thresholdPercent === "number" &&
-        Number.isInteger(acObj.thresholdPercent) &&
-        acObj.thresholdPercent >= 1 &&
-        acObj.thresholdPercent <= 100
-      ) {
-        settings.autoCompact.thresholdPercent = acObj.thresholdPercent;
-      } else {
-        settings.autoCompact.thresholdPercent = undefined;
-      }
-      if (acObj.thresholdTokens === null || acObj.thresholdTokens === undefined) {
-        settings.autoCompact.thresholdTokens = undefined;
-      } else if (
-        typeof acObj.thresholdTokens === "number" &&
-        Number.isInteger(acObj.thresholdTokens) &&
-        acObj.thresholdTokens > 0
-      ) {
-        settings.autoCompact.thresholdTokens = acObj.thresholdTokens;
-      } else {
-        settings.autoCompact.thresholdTokens = undefined;
-      }
-      if (
-        typeof acObj.timeoutMinutes === "number" &&
-        Number.isInteger(acObj.timeoutMinutes) &&
-        acObj.timeoutMinutes >= 1
-      ) {
-        settings.autoCompact.timeoutMinutes = acObj.timeoutMinutes;
+      settings.autoCompact.thresholdPercent = ac.value.thresholdPercent;
+      settings.autoCompact.thresholdTokens = ac.value.thresholdTokens;
+      if (ac.value.timeoutMinutes !== undefined) {
+        settings.autoCompact.timeoutMinutes = ac.value.timeoutMinutes;
       }
     }
 
     // waitTimeoutMinutes (top-level, generic wait budget): 0 = unlimited is
     // meaningful; negative / non-integer values are dropped (default applies).
-    const rawData = data as Record<string, unknown>;
-    const wt = rawData.waitTimeoutMinutes;
-    if (typeof wt === "number" && Number.isInteger(wt) && wt >= 0) {
-      settings.waitTimeoutMinutes = wt;
+    const wt = parseWaitTimeoutField(rawData.waitTimeoutMinutes);
+    if (wt.value !== undefined) {
+      settings.waitTimeoutMinutes = wt.value;
     }
 
     // memberThinkingLevel (top-level): members' preferred thinking level.
     // 迁移守卫用**原始 YAML 值**（settings 克隆恒带新形态缺省，用克隆判断永不迁移
     // ——决策 #34 教训）；旧字符串形态（7 级别）→ fixed 对象，"follow" 字符串 →
     // follow 对象，新对象形态幂等通过；非法值丢弃（undefined = 用模型 pi 默认）。
-    const mtl = rawData.memberThinkingLevel;
-    const parsedMtl = parseMemberThinkingSetting(mtl);
-    if (parsedMtl) {
-      settings.memberThinkingLevel = parsedMtl;
+    const mtl = parseMemberThinkingField(rawData.memberThinkingLevel);
+    if (mtl.value) {
+      settings.memberThinkingLevel = mtl.value;
     }
 
     // messageCoalescing (top-level): member→member message batching. Invalid
     // values are dropped (fall back to defaults); explicit null clears a
     // field (default applies at resolve time).
-    const mc = rawData.messageCoalescing;
-    if (typeof mc === "object" && mc !== null) {
-      const mcObj = mc as Record<string, unknown>;
-      if (typeof mcObj.enabled === "boolean") {
-        settings.messageCoalescing!.enabled = mcObj.enabled;
-      }
-      if (mcObj.maxBatchSize === null || mcObj.maxBatchSize === undefined) {
-        settings.messageCoalescing!.maxBatchSize = undefined;
-      } else if (
-        typeof mcObj.maxBatchSize === "number" &&
-        Number.isInteger(mcObj.maxBatchSize) &&
-        mcObj.maxBatchSize >= 1
-      ) {
-        settings.messageCoalescing!.maxBatchSize = mcObj.maxBatchSize;
-      } else {
-        settings.messageCoalescing!.maxBatchSize = undefined;
-      }
-      if (mcObj.maxBatchChars === null || mcObj.maxBatchChars === undefined) {
-        settings.messageCoalescing!.maxBatchChars = undefined;
-      } else if (
-        typeof mcObj.maxBatchChars === "number" &&
-        Number.isInteger(mcObj.maxBatchChars) &&
-        mcObj.maxBatchChars >= 1
-      ) {
-        settings.messageCoalescing!.maxBatchChars = mcObj.maxBatchChars;
-      } else {
-        settings.messageCoalescing!.maxBatchChars = undefined;
-      }
+    const mc = parseMessageCoalescingField(rawData.messageCoalescing);
+    if (mc.isObjectLike) {
+      if (mc.value.enabled !== undefined) settings.messageCoalescing!.enabled = mc.value.enabled;
+      settings.messageCoalescing!.maxBatchSize = mc.value.maxBatchSize;
+      settings.messageCoalescing!.maxBatchChars = mc.value.maxBatchChars;
     }
 
     // allowPeerMessaging (top-level): member-to-member messaging toggle.
     // 严格姿态：仅接受 boolean，其余丢弃回退默认（DEFAULT true = 允许）。
-    const apm = rawData.allowPeerMessaging;
-    if (typeof apm === "boolean") {
-      settings.allowPeerMessaging = apm;
-    } else if (apm !== undefined && !warnedApproximatePeerMessaging.has(filePath)) {
+    const apm = parseBooleanField(rawData.allowPeerMessaging);
+    if (apm.value !== undefined) {
+      settings.allowPeerMessaging = apm.value;
+    } else if (apm.invalid && !warnedApproximatePeerMessaging.has(filePath)) {
       // 近似意图非法值（如 YAML 引号包裹的 "false"、数字 0）被严格丢弃后，
       // 用户的「禁用」意图会静默变回允许——补一次性 console.warn 让意图不被
       // 吞掉（P2 建议，采 adherence：warn 只补信号不改行为；每文件路径一次）。
       warnedApproximatePeerMessaging.add(filePath);
       console.warn(
-        `[top-notch-team] settings: allowPeerMessaging 值 ${JSON.stringify(apm)} 非法（需要 true/false），已忽略并按「允许成员互发」处理——请经 /team setting 或编辑 ${filePath} 修正。`
+        `[top-notch-team] settings: allowPeerMessaging 值 ${JSON.stringify(rawData.allowPeerMessaging)} 非法（需要 true/false），已忽略并按「允许成员互发」处理——请经 /team setting 或编辑 ${filePath} 修正。`
       );
     }
 
     // allowAgentInitiatedSessions (top-level): agent-initiated session toggle
     // (start_team_session, ADR-0003). 严格姿态与 allowPeerMessaging 一致：仅接受
     // boolean，其余丢弃回退默认（DEFAULT true = 允许，现状行为）。
-    const aais = rawData.allowAgentInitiatedSessions;
-    if (typeof aais === "boolean") {
-      settings.allowAgentInitiatedSessions = aais;
-    } else if (aais !== undefined && !warnedApproximateAgentSession.has(filePath)) {
+    const aais = parseBooleanField(rawData.allowAgentInitiatedSessions);
+    if (aais.value !== undefined) {
+      settings.allowAgentInitiatedSessions = aais.value;
+    } else if (aais.invalid && !warnedApproximateAgentSession.has(filePath)) {
       // 近似意图非法值（如 YAML 引号包裹的 "false"、数字 0）被严格丢弃后，
       // 用户的「禁用」意图会静默变回允许——补一次性 console.warn 让意图不被
       // 吞掉（复刻 allowPeerMessaging 的 warn-once 模式）。
       warnedApproximateAgentSession.add(filePath);
       console.warn(
-        `[top-notch-team] settings: allowAgentInitiatedSessions 值 ${JSON.stringify(aais)} 非法（需要 true/false），已忽略并按「允许」处理——请经 /team setting 或编辑 ${filePath} 修正。`
+        `[top-notch-team] settings: allowAgentInitiatedSessions 值 ${JSON.stringify(rawData.allowAgentInitiatedSessions)} 非法（需要 true/false），已忽略并按「允许」处理——请经 /team setting 或编辑 ${filePath} 修正。`
       );
     }
 
@@ -259,40 +203,32 @@ export function loadSettings(rootDir: string): TeamSettings {
     // 回退 3。warn-once 按 (filePath, kind) 去重（形态错 / enabled 非法 / threshold
     // 越界三类各自独立），warning 文案均带文件路径与修复建议，避免用户把 0/1 当成
     // 关闭手段、也避免误改后的第二个问题被吞掉。
-    const sg = rawData.tlSelfWorkGuard;
-    if (typeof sg === "object" && sg !== null) {
-      const sgObj = sg as Record<string, unknown>;
-      if (typeof sgObj.enabled === "boolean") {
-        settings.tlSelfWorkGuard!.enabled = sgObj.enabled;
-      } else if (sgObj.enabled !== undefined && !warnedSelfWorkEnabled.has(filePath)) {
+    const sg = parseTlSelfWorkGuardField(rawData.tlSelfWorkGuard);
+    if (sg.isObjectLike) {
+      const sgRaw = rawData.tlSelfWorkGuard as Record<string, unknown>;
+      if (sg.value.enabled !== undefined) {
+        settings.tlSelfWorkGuard!.enabled = sg.value.enabled;
+      } else if (sg.invalidEnabled && !warnedSelfWorkEnabled.has(filePath)) {
         warnedSelfWorkEnabled.add(filePath);
         console.warn(
-          `[top-notch-team] settings: tlSelfWorkGuard.enabled 值 ${JSON.stringify(sgObj.enabled)} 非法（需要 true/false），已忽略并按「开启」处理——请经 /team setting 或编辑 ${filePath} 修正。`
+          `[top-notch-team] settings: tlSelfWorkGuard.enabled 值 ${JSON.stringify(sgRaw.enabled)} 非法（需要 true/false），已忽略并按「开启」处理——请经 /team setting 或编辑 ${filePath} 修正。`
         );
       }
-      const t = sgObj.threshold;
-      if (t === null || t === undefined) {
+      if (sg.thresholdExplicitDefault) {
         // 显式清空/缺省 = 默认次数（3），不是非法值，不 warn
         settings.tlSelfWorkGuard!.threshold = DEFAULT_TL_SELF_WORK_GUARD_THRESHOLD;
-      } else if (
-        typeof t === "number" &&
-        Number.isInteger(t) &&
-        t >= MIN_TL_SELF_WORK_GUARD_THRESHOLD &&
-        // 上界与 session-settings 的快照区间校验（≤ Number.MAX_SAFE_INTEGER）同语义：
-        // 超出安全整数区间的次数不可能是真实配置，静默接受等于静默关闭约束。
-        t <= Number.MAX_SAFE_INTEGER
-      ) {
-        settings.tlSelfWorkGuard!.threshold = t;
-      } else {
+      } else if (sg.value.threshold !== undefined) {
+        settings.tlSelfWorkGuard!.threshold = sg.value.threshold;
+      } else if (sg.invalidThreshold) {
         settings.tlSelfWorkGuard!.threshold = DEFAULT_TL_SELF_WORK_GUARD_THRESHOLD;
         if (!warnedSelfWorkThreshold.has(filePath)) {
           warnedSelfWorkThreshold.add(filePath);
           console.warn(
-            `[top-notch-team] settings: tlSelfWorkGuard.threshold 值 ${JSON.stringify(t)} 非法（需要 ≥ ${MIN_TL_SELF_WORK_GUARD_THRESHOLD} 的整数，默认 ${DEFAULT_TL_SELF_WORK_GUARD_THRESHOLD}）——要关闭限制请用 enabled: false。请编辑 ${filePath} 修正。`
+            `[top-notch-team] settings: tlSelfWorkGuard.threshold 值 ${JSON.stringify(sgRaw.threshold)} 非法（需要 ≥ ${MIN_TL_SELF_WORK_GUARD_THRESHOLD} 的整数，默认 ${DEFAULT_TL_SELF_WORK_GUARD_THRESHOLD}）——要关闭限制请用 enabled: false。请编辑 ${filePath} 修正。`
           );
         }
       }
-    } else if (sg !== undefined && !warnedSelfWorkShape.has(filePath)) {
+    } else if (sg.invalidShape && !warnedSelfWorkShape.has(filePath)) {
       warnedSelfWorkShape.add(filePath);
       console.warn(
         `[top-notch-team] settings: tlSelfWorkGuard 需要对象 { enabled, threshold }，已忽略并按默认（开启、${DEFAULT_TL_SELF_WORK_GUARD_THRESHOLD} 次）处理——请编辑 ${filePath} 修正。`
@@ -304,35 +240,29 @@ export function loadSettings(rootDir: string): TeamSettings {
     // idleMinutes 仅接受 [1, 1440] 内的整数，其余丢弃回默认 30。warn-once 按
     // (filePath, kind) 去重：形态错 / enabled 非法两类独立，避免后一个问题被吞掉。
     // 文案不引导「用 0 关闭」——关闭只能走 enabled: false（0 不是合法分钟数）。
-    const ir = rawData.idleRelease;
-    if (isPlainSettingsObject(ir)) {
-      const irObj = ir as Record<string, unknown>;
-      if (typeof irObj.enabled === "boolean") {
-        settings.idleRelease!.enabled = irObj.enabled;
-      } else if (
-        irObj.enabled !== undefined &&
-        irObj.enabled !== null &&
-        !warnedIdleReleaseEnabled.has(filePath)
-      ) {
+    const ir = parseIdleReleaseField(rawData.idleRelease);
+    if (ir.isPlain) {
+      const irRaw = rawData.idleRelease as Record<string, unknown>;
+      if (ir.value.enabled !== undefined) {
+        settings.idleRelease!.enabled = ir.value.enabled;
+      } else if (ir.invalidEnabled && !warnedIdleReleaseEnabled.has(filePath)) {
         warnedIdleReleaseEnabled.add(filePath);
         console.warn(
-          `[top-notch-team] settings: idleRelease.enabled 值 ${JSON.stringify(irObj.enabled)} 非法（需要 true/false），已忽略并按默认（${DEFAULT_IDLE_RELEASE_ENABLED ? "开启" : "关闭"}）处理——请经 /team setting 或编辑 ${filePath} 修正。`
+          `[top-notch-team] settings: idleRelease.enabled 值 ${JSON.stringify(irRaw.enabled)} 非法（需要 true/false），已忽略并按默认（${DEFAULT_IDLE_RELEASE_ENABLED ? "开启" : "关闭"}）处理——请经 /team setting 或编辑 ${filePath} 修正。`
         );
       }
-      const minutes = irObj.idleMinutes;
-      if (minutes !== null && minutes !== undefined) {
-        const normalized = normalizeIdleReleaseMinutes(minutes);
-        settings.idleRelease!.idleMinutes = normalized;
+      if (ir.normalizedMinutes !== undefined) {
+        settings.idleRelease!.idleMinutes = ir.normalizedMinutes;
         // 越界/非整数阈值回退默认（不 clamp）；但必须留一次信号，否则用户
         // 把 30 写成 0/5000 时会静默按 30 运行（「静默改值不可见」）。
-        if (normalized !== minutes && !warnedIdleReleaseMinutes.has(filePath)) {
+        if (ir.minutesChanged && !warnedIdleReleaseMinutes.has(filePath)) {
           warnedIdleReleaseMinutes.add(filePath);
           console.warn(
-            `[top-notch-team] settings: idleRelease.idleMinutes 值 ${JSON.stringify(minutes)} 非法（需要 ${MIN_IDLE_RELEASE_MINUTES}–${MAX_IDLE_RELEASE_MINUTES} 的整数），已按默认 ${DEFAULT_IDLE_RELEASE_MINUTES} 分钟处理——请经 /team setting 或编辑 ${filePath} 修正。`
+            `[top-notch-team] settings: idleRelease.idleMinutes 值 ${JSON.stringify(irRaw.idleMinutes)} 非法（需要 ${MIN_IDLE_RELEASE_MINUTES}–${MAX_IDLE_RELEASE_MINUTES} 的整数），已按默认 ${DEFAULT_IDLE_RELEASE_MINUTES} 分钟处理——请经 /team setting 或编辑 ${filePath} 修正。`
           );
         }
       }
-    } else if (ir !== undefined && !warnedIdleReleaseShape.has(filePath)) {
+    } else if (ir.invalidShape && !warnedIdleReleaseShape.has(filePath)) {
       warnedIdleReleaseShape.add(filePath);
       console.warn(
         `[top-notch-team] settings: idleRelease 需要对象 { enabled, idleMinutes }，已忽略并按默认（${DEFAULT_IDLE_RELEASE_ENABLED ? "开启" : "关闭"}、${DEFAULT_IDLE_RELEASE_MINUTES} 分钟）处理——请编辑 ${filePath} 修正。`
@@ -344,17 +274,8 @@ export function loadSettings(rootDir: string): TeamSettings {
     // old value over to the top-level waitTimeoutMinutes once when the file
     // has no top-level key (the settings clone always carries the default,
     // so the guard must check the raw file value, not the resolved object).
-    const legacyAc = rawData.autoCompact;
-    const legacyBatch = (legacyAc as Record<string, unknown> | null)
-      ? ((legacyAc as Record<string, unknown>).batchMaxWaitMinutes as unknown)
-      : undefined;
-    if (
-      wt === undefined &&
-      typeof legacyBatch === "number" &&
-      Number.isInteger(legacyBatch) &&
-      legacyBatch >= 0
-    ) {
-      settings.waitTimeoutMinutes = legacyBatch;
+    if (!wt.present && ac.legacyBatchMaxWaitMinutes !== undefined) {
+      settings.waitTimeoutMinutes = ac.legacyBatchMaxWaitMinutes;
     }
     return settings;
   } catch (err) {

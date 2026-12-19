@@ -1,21 +1,22 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
-import { parseMemberThinkingSetting } from "./resolve-thinking";
-import { MIN_TL_SELF_WORK_GUARD_THRESHOLD } from "./resolve-tl-self-work-guard";
-import {
-  MAX_IDLE_RELEASE_MINUTES,
-  MIN_IDLE_RELEASE_MINUTES,
-} from "./resolve-idle-release";
 import {
   loadSettings,
-  type AutoCompactSetting,
-  type IdleReleaseSetting,
-  type MemberModelSetting,
-  type MessageCoalescingSetting,
   type TeamSettings,
-  type TlSelfWorkGuardSetting,
 } from "./settings";
+import {
+  isPlainObject,
+  parseAutoCompactField,
+  parseBooleanField,
+  parseIdleReleaseField,
+  parseMemberModelField,
+  parseMemberThinkingField,
+  parseMessageCoalescingField,
+  parseTlSelfWorkGuardField,
+  parseWaitTimeoutField,
+  TEAM_SETTINGS_FIELD_KEYS,
+} from "./validate-fields";
 
 /**
  * 临时设置（per-session settings）数据层。
@@ -69,10 +70,6 @@ let activeSessionDir: string | null = null;
  * （恢复值仍与后续编辑共存，来源标注保持准确）。
  */
 let snapshotRestored = false;
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 /** 快照文件路径：<sessionDir>/session-settings.yaml（与 manifest 同目录，/team delete 时随目录删除）。 */
 export function getSessionSettingsSnapshotPath(sessionDir: string): string {
@@ -215,135 +212,69 @@ export function resolveEffectiveSettings(
   return result as unknown as TeamSettings;
 }
 
-/** 整数区间校验（含边界）。 */
-function isIntInRange(value: unknown, min: number, max: number): value is number {
-  return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max;
-}
-
-/** 正整数校验。 */
-function isPositiveInt(value: unknown): value is number {
-  return typeof value === "number" && Number.isInteger(value) && value > 0;
-}
+/** 快照允许的顶层键集合（登记守卫断言 9 个 TeamSettings 键全覆盖）。 */
+export const SNAPSHOT_FIELD_KEYS = TEAM_SETTINGS_FIELD_KEYS;
 
 /**
- * 快照内容字段级校验（镜像全局 loadSettings 的逐字段严格姿态）：
+ * 快照内容字段级校验（与全局 loadSettings 共用 validate-fields 的同一套字段
+ * 校验函数；差异仅在处置策略）：
  * 只保留已知顶层键中语义合法的字段，非法字段/非法值整体丢弃（fail-open 不变）。
  * 未知键与 null 不进入 overlay（overlay 类型无 null 魔法；undefined = 不覆盖）。
+ * 导出供行为矩阵与字段登记守卫测试直接调用。
  */
-function sanitizeSnapshotData(data: Record<string, unknown>): DeepPartial<TeamSettings> {
+export function sanitizeSnapshotData(data: Record<string, unknown>): DeepPartial<TeamSettings> {
   const out: DeepPartial<TeamSettings> = {};
 
-  const mm = data.memberModel;
-  if (isPlainObject(mm)) {
-    const m: DeepPartial<MemberModelSetting> = {};
-    if (mm.mode === "follow" || mm.mode === "fixed") {
-      m.mode = mm.mode;
-    }
-    if (typeof mm.model === "string" && mm.model.length > 0) {
-      m.model = mm.model;
-    }
-    if (Object.keys(m).length > 0) {
-      out.memberModel = m;
-    }
+  const mm = parseMemberModelField(data.memberModel);
+  if (mm.isPlain && Object.keys(mm.value).length > 0) {
+    out.memberModel = mm.value;
   }
 
-  const ac = data.autoCompact;
-  if (isPlainObject(ac)) {
-    const a: DeepPartial<AutoCompactSetting> = {};
-    if (typeof ac.enabled === "boolean") {
-      a.enabled = ac.enabled;
-    }
-    if (isIntInRange(ac.thresholdPercent, 1, 100)) {
-      a.thresholdPercent = ac.thresholdPercent;
-    }
-    if (isPositiveInt(ac.thresholdTokens)) {
-      a.thresholdTokens = ac.thresholdTokens;
-    }
-    if (isPositiveInt(ac.timeoutMinutes)) {
-      a.timeoutMinutes = ac.timeoutMinutes;
-    }
-    if (Object.keys(a).length > 0) {
-      out.autoCompact = a;
-    }
+  const ac = parseAutoCompactField(data.autoCompact);
+  if (ac.isPlain && Object.keys(ac.value).length > 0) {
+    out.autoCompact = ac.value;
   }
 
-  // waitTimeoutMinutes：0 = 不限（合法值），负值/非整数丢弃
-  if (isIntInRange(data.waitTimeoutMinutes, 0, Number.MAX_SAFE_INTEGER)) {
-    out.waitTimeoutMinutes = data.waitTimeoutMinutes;
+  const wt = parseWaitTimeoutField(data.waitTimeoutMinutes);
+  if (wt.value !== undefined) {
+    out.waitTimeoutMinutes = wt.value;
+  } else if (!wt.present && ac.legacyBatchMaxWaitMinutes !== undefined) {
+    out.waitTimeoutMinutes = ac.legacyBatchMaxWaitMinutes;
   }
 
-  // memberThinkingLevel：与全局 loadSettings 同守卫（原始 YAML 值）——旧字符串
-  // 形态（7 级别）→ fixed 对象、"follow" 字符串 → follow 对象（R3 快照兼容），
-  // 新对象幂等通过；非法值丢弃（undefined = 不覆盖，跟随全局）。
-  const mtl = data.memberThinkingLevel;
-  const parsedMtl = parseMemberThinkingSetting(mtl);
-  if (parsedMtl) {
-    out.memberThinkingLevel = parsedMtl;
+  const mtl = parseMemberThinkingField(data.memberThinkingLevel);
+  if (mtl.value) {
+    out.memberThinkingLevel = mtl.value;
   }
 
-  const mc = data.messageCoalescing;
-  if (isPlainObject(mc)) {
-    const c: DeepPartial<MessageCoalescingSetting> = {};
-    if (typeof mc.enabled === "boolean") {
-      c.enabled = mc.enabled;
-    }
-    if (isPositiveInt(mc.maxBatchSize)) {
-      c.maxBatchSize = mc.maxBatchSize;
-    }
-    if (isPositiveInt(mc.maxBatchChars)) {
-      c.maxBatchChars = mc.maxBatchChars;
-    }
-    if (Object.keys(c).length > 0) {
-      out.messageCoalescing = c;
-    }
+  const mc = parseMessageCoalescingField(data.messageCoalescing);
+  if (mc.isPlain && Object.keys(mc.value).length > 0) {
+    out.messageCoalescing = mc.value;
   }
 
-  // allowPeerMessaging：成员互发开关（标量 boolean；非 boolean 丢弃 = 不覆盖，
-  // 跟随全局）。**必须登记**——未登记则 /team resume 静默丢失该键（S3 场景破坏）。
-  if (typeof data.allowPeerMessaging === "boolean") {
-    out.allowPeerMessaging = data.allowPeerMessaging;
+  // allowPeerMessaging / allowAgentInitiatedSessions：非 boolean 丢弃 = 不覆盖，
+  // 跟随全局。**必须登记**——未登记则 /team resume 静默丢失该键。
+  const apm = parseBooleanField(data.allowPeerMessaging);
+  if (apm.value !== undefined) {
+    out.allowPeerMessaging = apm.value;
+  }
+  const aais = parseBooleanField(data.allowAgentInitiatedSessions);
+  if (aais.value !== undefined) {
+    out.allowAgentInitiatedSessions = aais.value;
   }
 
-  // allowAgentInitiatedSessions：agent 自主会话开关（start_team_session，ADR-0003；
-  // 标量 boolean；非 boolean 丢弃 = 不覆盖，跟随全局）。**必须登记**——未登记则
-  // /team resume 静默丢失该键（S3 场景破坏，验收 checklist 第一项）。
-  if (typeof data.allowAgentInitiatedSessions === "boolean") {
-    out.allowAgentInitiatedSessions = data.allowAgentInitiatedSessions;
+  // tlSelfWorkGuard：TL 亲自分析限制（对象两字段；非 boolean / 越界次数丢弃 =
+  // 不覆盖，跟随全局）。**必须登记**——未登记则 /team resume 静默丢失该键。
+  const sg = parseTlSelfWorkGuardField(data.tlSelfWorkGuard);
+  if (sg.isPlain && Object.keys(sg.value).length > 0) {
+    out.tlSelfWorkGuard = sg.value;
   }
 
-  // tlSelfWorkGuard：TL 亲自分析限制（对象两字段；非 boolean / 越界次数丢弃 = 不覆盖，
-  // 跟随全局；次数下限与全局 loadSettings 同源——MIN_TL_SELF_WORK_GUARD_THRESHOLD）。
-  // **必须登记**——未登记则 /team resume 静默丢失该键（同 allowAgentInitiatedSessions
-  // 的验收教训）。
-  const sg = data.tlSelfWorkGuard;
-  if (isPlainObject(sg)) {
-    const s: DeepPartial<TlSelfWorkGuardSetting> = {};
-    if (typeof sg.enabled === "boolean") {
-      s.enabled = sg.enabled;
-    }
-    if (isIntInRange(sg.threshold, MIN_TL_SELF_WORK_GUARD_THRESHOLD, Number.MAX_SAFE_INTEGER)) {
-      s.threshold = sg.threshold;
-    }
-    if (Object.keys(s).length > 0) {
-      out.tlSelfWorkGuard = s;
-    }
-  }
-
-  // idleRelease：闲置成员自动释放（对象两字段；非 boolean / 越界分钟丢弃 = 不覆盖，
-  // 跟随全局；分钟校验与全局 loadSettings 同源——normalizeIdleReleaseMinutes）。
-  // **必须登记**——未登记则 /team resume 静默丢失该键（同 tlSelfWorkGuard 的验收教训）。
-  const ir = data.idleRelease;
-  if (isPlainObject(ir)) {
-    const r: DeepPartial<IdleReleaseSetting> = {};
-    if (typeof ir.enabled === "boolean") {
-      r.enabled = ir.enabled;
-    }
-    if (isIntInRange(ir.idleMinutes, MIN_IDLE_RELEASE_MINUTES, MAX_IDLE_RELEASE_MINUTES)) {
-      r.idleMinutes = ir.idleMinutes;
-    }
-    if (Object.keys(r).length > 0) {
-      out.idleRelease = r;
-    }
+  // idleRelease：闲置成员自动释放（对象两字段；非 boolean / 越界分钟丢弃 =
+  // 不覆盖，跟随全局）。**必须登记**。
+  const ir = parseIdleReleaseField(data.idleRelease);
+  if (ir.isPlain && Object.keys(ir.value).length > 0) {
+    out.idleRelease = ir.value;
   }
 
   return out;
