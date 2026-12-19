@@ -4,17 +4,12 @@ import type { TeamMember } from "../team/definition";
 import { UNNAMED_TEAM_DISPLAY, TEAM_NAME_MAX_WIDTH, isSyntheticTeamName } from "../team/team-name";
 import type { ActivityTracker } from "../channel/activity-tracker";
 import { nextStreamFlushDelay } from "./stream-flush";
+import type { MemberContextInfo } from "./member-inspector-state";
 
 // ── Types ─────────────────────────────────────────────────
 
-export interface MemberContextInfo {
-  // percent can be null: pi 上游 getContextUsage() 在压缩完成后返回 percent:null
-  // （合法「未知」，见 auto-compact.ts queryStats 注释）——显示层渲染 "?"，
-  // 不得 Math.round(null)===0 显示误导性 "0%"。
-  percent: number | null;
-  tokens: number | null;
-  contextWindow: number;
-}
+/** 兼容再导出：单一来源在 ./member-inspector-state.ts。 */
+export type { MemberContextInfo };
 
 // ── Helpers ───────────────────────────────────────────────
 
