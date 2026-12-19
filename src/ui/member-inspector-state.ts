@@ -714,7 +714,7 @@ export function extractText(content: unknown): string {
  * (truncation is visible-width aware via truncateLine, CJK-safe).
  */
 export function summarizeArgs(
-  name: string,
+  _name: string,
   args: Record<string, any> | undefined,
   maxWidth = 60
 ): string {

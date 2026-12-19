@@ -247,7 +247,7 @@ export function createAutoCompactRuntime(
 
   return {
     async queryStats(
-      name: string,
+      _name: string,
       handle: MemberProcessHandle
     ): Promise<QueryStatsResult> {
       try {
@@ -405,14 +405,14 @@ export function createAutoCompactRuntime(
             resolve({ ok: false, error: "压缩超时上限" });
             return;
           }
-          timer = schedulePoll();
+          schedulePoll();
         };
-        let timer: NodeJS.Timeout = schedulePoll();
+        schedulePoll();
       });
     },
 
     async queryCompactionState(
-      name: string,
+      _name: string,
       handle: MemberProcessHandle
     ): Promise<boolean | null> {
       return queryCompactionStateRpc(handle);

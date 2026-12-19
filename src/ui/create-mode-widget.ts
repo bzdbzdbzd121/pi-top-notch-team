@@ -18,7 +18,6 @@ export interface CreateModeWidget {
 
 export function createCreateModeWidget(): CreateModeWidget {
   let currentUi: { setWidget: (key: string, content: any) => void } | null = null;
-  let currentTheme: { fg: (...args: any[]) => string } | null = null;
 
   function buildLines(theme: { fg: (...args: any[]) => string }): string[] {
     const title = `🆕 CREATE MODE`;
@@ -40,7 +39,6 @@ export function createCreateModeWidget(): CreateModeWidget {
   return {
     install(ui, theme) {
       currentUi = ui;
-      currentTheme = theme;
       try {
         ui.setWidget("team-create-mode", buildLines(theme));
       } catch {
@@ -57,7 +55,6 @@ export function createCreateModeWidget(): CreateModeWidget {
         }
         currentUi = null;
       }
-      currentTheme = null;
     },
   };
 }

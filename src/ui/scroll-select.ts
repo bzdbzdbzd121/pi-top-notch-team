@@ -109,7 +109,7 @@ export class ScrollSelectComponent extends Container {
   private readonly maxVisible: number;
 
   constructor(
-    private tui: any,
+    _tui: any,
     private theme: any,
     private done: (result: string | undefined) => void,
     options: ScrollSelectOptions

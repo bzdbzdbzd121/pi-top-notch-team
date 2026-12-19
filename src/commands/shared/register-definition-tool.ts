@@ -74,7 +74,7 @@ function buildParametersRequired(mode: DefinitionToolMode): string[] {
  * Unified replacement for registerCreateDefinitionTool and registerUpdateDefinitionTool.
  */
 export function registerTeamDefinitionTool(deps: RegisterDefinitionDeps): void {
-  const { pi, saveFn, ctx, wfSchema, mode } = deps;
+  const { pi, saveFn, wfSchema, mode } = deps;
   const cfg = TOOL_CONFIG[mode];
 
   pi.registerTool({

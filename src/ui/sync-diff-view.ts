@@ -198,7 +198,6 @@ export function formatSyncDiffHints(): string {
 
 export class SyncDiffViewComponent extends Container {
   private state: SyncDiffViewState;
-  private readonly input: SyncDiffViewInput;
   private renderWidth: number;
 
   constructor(
@@ -208,7 +207,6 @@ export class SyncDiffViewComponent extends Container {
     input: SyncDiffViewInput
   ) {
     super();
-    this.input = input;
     this.state = createSyncDiffViewState(input);
     this.renderWidth = input.width ?? 100;
     this.renderAll();

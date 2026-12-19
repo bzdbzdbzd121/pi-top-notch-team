@@ -121,7 +121,7 @@ export function detectDuplicateStart(
 //   - Pending correlation ID cleanup on member failure
 
 export function createAndRegisterMember(
-  pi: ExtensionAPI,
+  _pi: ExtensionAPI,
   config: MemberProcessConfig,
   deps: MemberLifecycleDeps
 ): MemberProcessHandle {

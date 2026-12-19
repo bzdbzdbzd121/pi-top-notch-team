@@ -18,7 +18,6 @@ export interface EditModeWidget {
 
 export function createEditModeWidget(teamName: string): EditModeWidget {
   let currentUi: { setWidget: (key: string, content: any) => void } | null = null;
-  let currentTheme: { fg: (...args: any[]) => string } | null = null;
 
   function buildLines(theme: { fg: (...args: any[]) => string }): string[] {
     const title = `✏ EDIT MODE — ${teamName}`;
@@ -40,7 +39,6 @@ export function createEditModeWidget(teamName: string): EditModeWidget {
   return {
     install(ui, theme) {
       currentUi = ui;
-      currentTheme = theme;
       try {
         ui.setWidget("team-edit-mode", buildLines(theme));
       } catch {
@@ -57,7 +55,6 @@ export function createEditModeWidget(teamName: string): EditModeWidget {
         }
         currentUi = null;
       }
-      currentTheme = null;
     },
   };
 }

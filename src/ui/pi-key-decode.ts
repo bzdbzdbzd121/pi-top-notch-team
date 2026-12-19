@@ -75,7 +75,6 @@ const KITTY_COMMAND = /^\x1b\[(\d+)(?::[\d:]*)?;(\d+)(?::(\d+))?u$/;
 const MODIFY_OTHER_KEYS = /^\x1b\[27;(\d+);(\d+)~$/;
 /** kitty 事件类型：1 = press、2 = repeat、3 = release。命令键只认 press。 */
 const KITTY_EVENT_PRESS = 1;
-const KITTY_EVENT_RELEASE = 3;
 
 /** 修饰位只允许 Shift（+ Caps/Num Lock）；其他修饰返回 undefined。 */
 function shiftOnly(modifier: number): boolean | undefined {

@@ -2243,7 +2243,7 @@ async function sendAndWaitExecute(
   params: { tasks: unknown; nextSteps: string },
   ctx: SendAndWaitCtx
 ): Promise<ToolResult> {
-  const { responseWaiter, lastPendingCorrId, messageQueue, memberOpsStates } = ctx;
+  const { lastPendingCorrId, messageQueue, memberOpsStates } = ctx;
 
   const { tasks, recoveryNote, droppedDetails } = parseTasks(params.tasks);
 
