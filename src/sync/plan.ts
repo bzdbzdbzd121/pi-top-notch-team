@@ -13,6 +13,7 @@
  * HEAD 对齐 / fetch），绝不写工作区、不改索引、不动分支引用内容。
  */
 import { errorMessage } from "../shared/errors";
+import { normalizePathSlashes, normalizeRemoteUrlForComparison } from "./remote-url";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { parse as parseYaml } from "yaml";
@@ -123,7 +124,7 @@ export interface RepoState {
 
 function normalizePath(path: string): string {
   // 去掉尾部分隔符；realpath 已解析符号链接
-  return path.replace(/[\\/]+$/, "");
+  return normalizePathSlashes(path);
 }
 
 /** 探测 teams/ 的仓库状态（只读）。 */
@@ -276,18 +277,6 @@ export async function discoverRemoteBranch(
       "在 /team setting → 云同步（机器级）中显式设置分支后重试"
     ),
   };
-}
-
-function normalizeRemoteUrlForComparison(url: string): string {
-  const trimmed = url.trim().replace(/\/+$/, "");
-  if (trimmed.startsWith("/")) {
-    try {
-      return normalizePath(realpathSync(trimmed));
-    } catch {
-      return trimmed; // 路径尚不存在：保持字面值
-    }
-  }
-  return trimmed;
 }
 
 /**

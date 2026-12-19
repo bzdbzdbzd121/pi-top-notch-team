@@ -15,7 +15,8 @@
  *    认证/权限、仓库不存在、地址不一致）→ 恰好一次通知 + 修法；需人工 → 静默（留给命令处理）。
  *  - **无用户在场的 UI**（rpc/json/print）→ 静默降级：不检测、不通知、不抛错。
  */
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { sameRemoteUrl } from "./remote-url";
 import { getRootDir } from "../config";
 import { getTeamsDir } from "../team/store";
 import { loadSyncConfig, maskRemoteUrl, type SyncConfig } from "./config";
@@ -257,23 +258,3 @@ async function countCommitsBehind(ctx: SyncContext, remoteSha: string, branch: s
   return Number.isFinite(behind) && behind > 0 ? behind : 0;
 }
 
-/**
- * 地址等价判定（尾斜杠与本地路径 realpath 归一）。
- * 与 `plan.ts` 的 `normalizeRemoteUrlForComparison` 同一规则；本阶段不改 plan.ts，
- * 故此处保留同规则实现（后续若提取共享工具，两处需一起迁移）。
- */
-function sameRemoteUrl(a: string, b: string): boolean {
-  return normalizeComparableUrl(a) === normalizeComparableUrl(b);
-}
-
-function normalizeComparableUrl(url: string): string {
-  const trimmed = url.trim().replace(/\/+$/, "");
-  if (trimmed.startsWith("/")) {
-    try {
-      return realpathSync(trimmed);
-    } catch {
-      return trimmed; // 路径尚不存在：保持字面值
-    }
-  }
-  return trimmed;
-}
