@@ -19,13 +19,13 @@ import {
 } from "./message-coalescer";
 import type { ResolvedMessageCoalescing } from "../settings/resolve-message-coalescing";
 import { markDedupProcessed, wasDedupProcessed } from "./dedup";
+import { parseTeamMessageTag } from "./team-message-tag";
+
+export { parseTeamMessageTag } from "./team-message-tag";
 
 export { markDedupProcessed, wasDedupProcessed } from "./dedup";
 
 // ── Constants ──────────────────────────────────────────────
-
-/** Max input length for parseTeamMessageTag (prevents regex backtracking). */
-const MAX_PARSE_LENGTH = 100_000;
 
 // ── EventHandlerDeps ──────────────────────────────────────
 
@@ -100,29 +100,6 @@ export interface EventHandlerDeps {
    * Absent = 旧行为。
    */
   sleep?: DispatchSleepGate | undefined;
-}
-
-// ── parseTeamMessageTag ────────────────────────────────────
-// R1-M-2: Strict non-greedy regex with input length guard.
-// R1-L-7: Input length check to prevent regex backtracking DoS.
-
-export function parseTeamMessageTag(
-  text: string
-): { to: string; subject?: string | undefined; content: string } | null {
-  // R1-L-7: Guard against excessively long input to prevent regex backtracking
-  if (text.length > MAX_PARSE_LENGTH) {
-    return null;
-  }
-
-  // R1-M-2: Strict non-greedy pattern
-  //   - to="..." is required and must be a non-empty quoted string
-  //   - subject="..." is optional
-  //   - [\s\S]*? is non-greedy so </team-message> closes at the first occurrence
-  const m = text.match(
-    /<team-message\s+to="([^"]+)"(?:\s+subject="([^"]*)")?>([\s\S]*?)<\/team-message>/
-  );
-  if (!m) return null;
-  return { to: m[1], subject: m[2] || undefined, content: m[3].trim() };
 }
 
 // ── Helper: extract assistant text from message_end event ──
