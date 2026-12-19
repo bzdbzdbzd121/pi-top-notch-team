@@ -242,7 +242,7 @@ describe("模型侧一次性提示（恢复提示阶段 4）", () => {
 
   it("不把新 customType 加进退场横幅的痕迹判定（否则退场横幅会多一个触发源）", async () => {
     const { readFileSync } = await import("node:fs");
-    const source = readFileSync(new URL("../index.ts", import.meta.url), "utf-8");
+    const source = readFileSync(new URL("./session/team-traces.ts", import.meta.url), "utf-8");
     const start = source.indexOf("const TEAM_TRACE_CUSTOM_TYPES: ReadonlySet<string> = new Set([");
     expect(start).toBeGreaterThan(-1);
     const block = source.slice(start, source.indexOf("]);", start));
