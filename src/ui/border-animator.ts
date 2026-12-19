@@ -25,6 +25,7 @@
  */
 
 import { unrefTimer } from "../shared/timers";
+import { normalizeEnvValue } from "../shared/env";
 import { CYCLE_CHARS } from "./border-gradient";
 
 /** Set to `0`, `false` or `off` to keep the static gradient and create no timer. */
@@ -100,7 +101,7 @@ export interface BorderAnimator {
 export function borderAnimationEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   const raw = env[BORDER_ANIMATION_ENV];
   if (typeof raw !== "string") return true;
-  const value = raw.trim().toLowerCase();
+  const value = normalizeEnvValue(raw);
   return !(value === "0" || value === "false" || value === "off");
 }
 

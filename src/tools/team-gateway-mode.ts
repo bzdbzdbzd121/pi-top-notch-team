@@ -11,6 +11,8 @@
  * 关闭。变量解析放在叶子模块里（零依赖、零 IO），生产与测试共用同一实现。
  */
 
+import { normalizeEnvValue } from "../shared/env";
+
 /** 当前开关变量：`0|false|off` 关闭网关（大小写与首尾空白不敏感）。 */
 export const TEAM_GATEWAY_DISABLE_ENV = "TOP_NOTCH_TEAM_TEAM_GATEWAY";
 
@@ -23,19 +25,15 @@ export const PREFIX_CACHE_LEGACY_ENV = "TOP_NOTCH_TEAM_EXPERIMENTAL_PREFIX_CACHE
 const OFF_VALUES = new Set(["0", "false", "off"]);
 const ON_VALUES = new Set(["1", "true", "on"]);
 
-function normalize(value: string | undefined): string {
-  return (value ?? "").trim().toLowerCase();
-}
-
 /**
  * 是否启用团队工具网关。优先级：新变量 > 旧变量 > 默认（开启）。
  * 未识别的值一律不改变默认——关闭必须显式，避免拼写错误静默退化成旧形态。
  */
 export function isTeamGatewayEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  const explicit = normalize(env[TEAM_GATEWAY_DISABLE_ENV]);
+  const explicit = normalizeEnvValue(env[TEAM_GATEWAY_DISABLE_ENV]);
   if (explicit) return !OFF_VALUES.has(explicit);
 
-  const legacy = normalize(env[PREFIX_CACHE_LEGACY_ENV]);
+  const legacy = normalizeEnvValue(env[PREFIX_CACHE_LEGACY_ENV]);
   if (OFF_VALUES.has(legacy)) return false;
   if (ON_VALUES.has(legacy)) return true;
 
