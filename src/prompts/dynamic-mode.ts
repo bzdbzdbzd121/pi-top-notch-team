@@ -15,6 +15,9 @@ import { getSharedContextPath } from "../session/shared-context";
  * Load the orchestration playbook (src/prompts/orchestration-playbook.md).
  * Resolved relative to this module so it works regardless of install location.
  * Cached after first read; falls back to a minimal inline summary if missing.
+ *
+ * 同目录约束：orchestration-playbook.md 必须与 dynamic-mode.ts 同目录同移；
+ * 单独移动 .ts 会静默降级为摘要（dynamic-mode.test.ts 的完整版断言会报红）。
  */
 let playbookCache: string | null = null;
 function loadOrchestrationPlaybook(): string {

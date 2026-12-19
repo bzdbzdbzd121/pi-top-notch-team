@@ -1,4 +1,7 @@
 import { describe, it, expect } from "vitest";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { buildDynamicModePrompt } from "./dynamic-mode";
 import type { TeamDefinition } from "../team/definition";
 import { DESIGN_READ_GUARD_THRESHOLD } from "../settings/tl-self-work-guard-constants";
@@ -56,6 +59,15 @@ describe("buildDynamicModePrompt — design phase", () => {
 
   it("包含确认门硬性规则（用户确认前禁止注册/启动成员）", () => {
     expect(prompt).toContain("禁止调用 `add_dynamic_member` 和 `start_member`");
+  });
+
+  it("加载完整 orchestration-playbook.md（同目录约束，非摘要回退）", () => {
+    const mdPath = join(dirname(fileURLToPath(import.meta.url)), "orchestration-playbook.md");
+    const md = readFileSync(mdPath, "utf-8");
+    expect(md).toContain("## 第一部分：需求对齐（Grilling）");
+    const p = buildPrompt(emptyTeam, "design");
+    expect(p).not.toContain("完整版 orchestration-playbook.md 缺失");
+    expect(p).toContain(md.trim());
   });
 
   it("注入 orchestration playbook 内容", () => {
