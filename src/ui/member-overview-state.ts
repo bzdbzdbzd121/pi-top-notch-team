@@ -9,9 +9,9 @@ export interface OverviewRow {
   name: string;
   label: string;
   state: MemberOperationalState;
-  phase?: ActivityPhase;
+  phase?: ActivityPhase | undefined;
   percent: number | null | undefined;
-  contextStale?: boolean;
+  contextStale?: boolean | undefined;
   actions: readonly OverviewAction[];
   /** 休眠（进程已释放、可自动唤醒）：状态词显示「休眠」，百分比仍为「—」。 */
   asleep?: boolean;

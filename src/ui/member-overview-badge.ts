@@ -61,8 +61,8 @@ export function pickTier(laneWith: (badgeWidth: number) => number): BadgeTier | 
 
 export interface StatusInput {
   state: MemberOperationalState;
-  phase?: ActivityPhase;
-  latest?: OverviewAction;
+  phase?: ActivityPhase | undefined;
+  latest?: OverviewAction | undefined;
   /** The newest turn has no recorded end (`TimelineInfo.openTurnStart`). */
   turnOpen: boolean;
   /** A record exists at or after the last turn's start. */

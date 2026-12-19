@@ -84,13 +84,13 @@ interface Member {
   compacting: boolean;
   compactionEnded: boolean;
   compactionTurn: boolean;
-  compaction?: Entry;
+  compaction?: Entry | undefined;
   /** First instant this member was observed at all; survives restarts and eviction. */
   firstObservedAt: number;
   /** Closed turn intervals, oldest first, bounded by TURN_CAPACITY. */
   turns: { start: number; end: number }[];
   /** Start of the open turn, or undefined when no turn is running. */
-  turnStart?: number;
+  turnStart?: number | undefined;
 }
 
 function toolId(value: unknown): string | undefined {

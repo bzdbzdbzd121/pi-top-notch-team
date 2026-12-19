@@ -908,7 +908,7 @@ function buildBodyRaw(
   opts: BuildBodyOptions,
   initialNeedSeparator: boolean,
   snapshotBeforeIndex = -1
-): { lines: string[]; needSeparator: boolean; snapshotLen?: number; snapshotSep?: boolean } {
+): { lines: string[]; needSeparator: boolean; snapshotLen?: number | undefined; snapshotSep?: boolean | undefined } {
   const { width, expanded, showThinking = false } = opts;
   const theme = opts.theme ?? IDENTITY_THEME;
   const lines: string[] = [];

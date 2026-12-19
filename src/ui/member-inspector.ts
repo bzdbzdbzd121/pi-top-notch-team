@@ -65,21 +65,21 @@ export interface MemberInspectorDeps {
   getMembers: () => { name: string; label?: string }[];
   getHandle: (name: string) => MemberProcessHandle | undefined;
   memberOpsStates: Map<string, MemberOperationalState>;
-  getActivity?: (name: string) => MemberActivity | undefined;
-  getRecentActions?: (name: string) => readonly OverviewAction[];
+  getActivity?: ((name: string) => MemberActivity | undefined) | undefined;
+  getRecentActions?: ((name: string) => readonly OverviewAction[]) | undefined;
   /** Real member-side compaction, not the stats-preflight reservation. */
-  isCompacting?: (name: string) => boolean;
+  isCompacting?: ((name: string) => boolean) | undefined;
   /** P1 timeline evidence: observation horizon, truncation, turns. */
-  getTimelineInfo?: (name: string) => TimelineInfo;
+  getTimelineInfo?: ((name: string) => TimelineInfo) | undefined;
   /** Team-wide last activity for the frozen-window anchor (P1 store query). */
-  getLastActivityAt?: () => number | undefined;
+  getLastActivityAt?: (() => number | undefined) | undefined;
   /**
    * 休眠视角（阶段 2）：休眠成员直发时先唤醒再发送；控制命令对休眠成员 no-op。
    * Absent = 旧的「未运行，无法发送」行为。
    */
-  isReleased?: (name: string) => boolean;
+  isReleased?: ((name: string) => boolean) | undefined;
   /** 唤醒（单飞，与派发路径同一服务）。Absent = 无法从浮窗唤醒。 */
-  ensureAwake?: (name: string) => Promise<{ ok: boolean; reason?: string; message?: string }>;
+  ensureAwake?: ((name: string) => Promise<{ ok: boolean; reason?: string; message?: string }>) | undefined;
 }
 
 /** Handle exposed to index.ts for event-hook + lifecycle integration. */
