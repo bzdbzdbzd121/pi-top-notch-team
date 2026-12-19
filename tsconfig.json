@@ -12,7 +12,8 @@
     "declaration": true,
     "verbatimModuleSyntax": true,
     "noFallthroughCasesInSwitch": true,
-    "noImplicitOverride": true
+    "noImplicitOverride": true,
+    "noImplicitReturns": true
   },
   "include": [
     "index.ts",

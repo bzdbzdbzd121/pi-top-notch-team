@@ -2112,6 +2112,7 @@ ${TASK_DISPATCH_PROTOCOL_PROMPT}
         ...(extraPrompt ? { systemPrompt: event.systemPrompt + extraPrompt } : {}),
       };
     }
+    return undefined;
   });
 
   // Register goal lifecycle handlers after the TL before_agent_start handler.
