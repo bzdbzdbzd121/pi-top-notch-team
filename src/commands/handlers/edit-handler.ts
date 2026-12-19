@@ -1,5 +1,6 @@
+import { toSessionUI } from "../../session/session-ui";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import type { TeamContext, SessionUI } from "../../session/context";
+import type { TeamContext } from "../../session/context";
 import { readTeam, listTeams } from "../../team/store";
 import { getRootDir } from "../../config";
 import { saveTeamDefinition } from "../save-team-definition";
@@ -44,7 +45,7 @@ export async function handleEdit(
   teamCtx.onCreateEnd?.();
 
   // Install edit-mode widget
-  teamCtx.onEditStart?.(ctx.ui as unknown as SessionUI);
+  teamCtx.onEditStart?.(toSessionUI(ctx.ui));
 
   // Register update_team_definition tool dynamically
   ensureToolRegistered(pi, "update_team_definition", () => {

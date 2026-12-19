@@ -1,8 +1,12 @@
 import { sessionDir } from "./src/session/paths";
+import { toSessionUI } from "./src/session/session-ui";
+import { isRecord } from "./src/process/rpc-types";
+import type { MemberRpcEvent } from "./src/process/rpc-types";
+import type { SessionUI } from "./src/session/context";
 import { errorMessage } from "./src/shared/errors";
 import type { ExtensionAPI, ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { registerTeamCommand } from "./src/commands/team";
-import { TeamModeEditor } from "./src/ui/team-mode-editor";
+import { TeamModeEditor, toBorderTheme } from "./src/ui/team-mode-editor";
 import { getSessionState, endSession } from "./src/session/state";
 import {
   setManifestRuntimeContext,
@@ -146,17 +150,19 @@ function historyHasTeamTraces(ctx: {
 } | null | undefined): boolean {
   const entries = ctx?.sessionManager?.getEntries?.() ?? null;
   if (!entries) return true; // no session manager → fail open (inject)
-  return entries.some((e: any) => {
-    if (!e) return false;
-    if (e.type === "custom_message") {
-      return TEAM_TRACE_CUSTOM_TYPES.has(e.customType) ||
-        (e.customType === TEAM_MODE_SNAPSHOT && e.details?.sessionActive === true);
+  return entries.some((entry) => {
+    if (!isRecord(entry)) return false;
+    if (entry.type === "custom_message") {
+      if (typeof entry.customType === "string" && TEAM_TRACE_CUSTOM_TYPES.has(entry.customType)) return true;
+      return entry.customType === TEAM_MODE_SNAPSHOT && isRecord(entry.details) && entry.details.sessionActive === true;
     }
-    if (e.type !== "message" || e.message?.role !== "assistant") return false;
-    return Array.isArray(e.message.content) && e.message.content.some(
-      (c: any) => c?.type === "toolCall" && (TEAM_TRACE_TOOL_NAMES.has(c.name) ||
-        (c.name === TEAM_GATEWAY && c.arguments?.action === START_TEAM_SESSION_TOOL_NAME))
-    );
+    if (entry.type !== "message" || !isRecord(entry.message) || entry.message.role !== "assistant") return false;
+    const content = entry.message.content;
+    return Array.isArray(content) && content.some((c) => {
+      if (!isRecord(c) || c.type !== "toolCall") return false;
+      if (typeof c.name === "string" && TEAM_TRACE_TOOL_NAMES.has(c.name)) return true;
+      return c.name === TEAM_GATEWAY && isRecord(c.arguments) && c.arguments.action === START_TEAM_SESSION_TOOL_NAME;
+    });
   });
 }
 
@@ -184,7 +190,7 @@ export default function (pi: ExtensionAPI) {
 
   // ── Team mode editor (border color change) ────────────────
   let teamModeEditorInstance: TeamModeEditor | null = null;
-  let sessionUiRef: any = null;
+  let sessionUiRef: SessionUI | null = null;
 
   // ── Shared mutable state ──────────────────────────────────
   const memberHandles = new Map<string, MemberProcessHandle>();
@@ -287,9 +293,9 @@ export default function (pi: ExtensionAPI) {
   // editor, leaving teamModeEditorInstance as a dangling reference — without
   // re-registration, /team resume (or /team start after /team stop in the
   // same process) would leave the border uncolored.
-  const registerTeamEditor = (ui: any) => {
-    ui.setEditorComponent((tui: any, theme: any, kb: any) => {
-      teamModeEditorInstance = new TeamModeEditor(tui, theme, kb, ui.theme);
+  const registerTeamEditor = (ui: SessionUI) => {
+    ui.setEditorComponent?.((tui, theme, kb) => {
+      teamModeEditorInstance = new TeamModeEditor(tui, theme, kb, toBorderTheme(ui.theme));
       if (getSessionState().active) {
         teamModeEditorInstance.setTeamMode(true);
       }
@@ -533,10 +539,10 @@ export default function (pi: ExtensionAPI) {
     coalescer,
     // 阶段 2：主处理器之后的原始事件观察者——喂成员运行生命周期跟踪器
     // （等待门控的「已停」信号）。必须在主处理器之后注册（构造函数内保证）。
-    onMemberRawEvent: (memberName: string, event: any) => {
+    onMemberRawEvent: (memberName: string, event: MemberRpcEvent) => {
       memberRunTracker.onEvent(memberName, event);
     },
-    onMemberActivity: (memberName: string, event: any) => {
+    onMemberActivity: (memberName: string, event: MemberRpcEvent) => {
       // Multi-cast to all activity consumers with PER-CONSUMER isolation (N4):
       // a throwing observer must never break the other observers — and the
       // event-handler call site also guards the state machine updates that
@@ -1330,7 +1336,7 @@ export default function (pi: ExtensionAPI) {
 
     // Part 2: Register autocomplete + editor component
     // Store UI ref for session end cleanup
-    sessionUiRef = ctx.ui;
+    sessionUiRef = toSessionUI(ctx.ui);
     // Capture ctx.ui.notify for UI-only route notifications
     uiNotify = ctx.ui.notify;
 
@@ -1341,7 +1347,7 @@ export default function (pi: ExtensionAPI) {
     // command autocomplete and could cause empty candidate lists.
 
     // Register team mode editor factory (border color change)
-    registerTeamEditor(ctx.ui);
+    registerTeamEditor(toSessionUI(ctx.ui));
 
     // Part 3: 云同步启动提醒（阶段 3，方案 §7.E）
     // 成员进程在上方的 TEAM_ROLE 早退已结构性排除（所有 handler 都不注册）；
@@ -1554,9 +1560,7 @@ export default function (pi: ExtensionAPI) {
     if (teamModeEditorInstance) {
       teamModeEditorInstance.setTeamMode(false);
     }
-    if (sessionUiRef) {
-      sessionUiRef.setEditorComponent(undefined);
-    }
+    sessionUiRef?.setEditorComponent?.(undefined);
   };
 
   // ── Edit mode widget (visual indicator for /team edit) ───
@@ -1856,10 +1860,7 @@ ${TASK_DISPATCH_PROTOCOL_PROMPT}
       // resolver fail-open（异常/缺省 → true）。
       startTeamSessionVisible: resolveAgentSessionAllowed(getEffectiveSettings()),
       activeTools: pi.getActiveTools(),
-      isRegistered: (name) =>
-        (((pi as any).getAllTools?.() ?? []) as Array<{ name: string }>).some(
-          (t) => t.name === name
-        ),
+      isRegistered: (name) => pi.getAllTools().some((t) => t.name === name),
       registerTools: ensureSessionToolsRegistered,
       setActiveTools: (names) => pi.setActiveTools(names),
     });

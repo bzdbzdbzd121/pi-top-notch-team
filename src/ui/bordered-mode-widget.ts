@@ -1,11 +1,9 @@
 import { visibleWidth } from "@earendil-works/pi-tui";
+import type { WidgetUI, WidgetTheme } from "./widget-types";
 
 /** 模式边框 widget 的共用接口（create/edit 模式包装器保持同签名）。 */
 export interface BorderedModeWidget {
-  install(
-    ui: { setWidget: (key: string, content: any) => void },
-    theme: { fg: (...args: any[]) => string }
-  ): void;
+  install(ui: WidgetUI, theme: WidgetTheme): void;
   uninstall(): void;
 }
 
@@ -26,9 +24,9 @@ function repeat(ch: string, n: number): string {
  */
 export function createBorderedModeWidget(options: BorderedModeWidgetOptions): BorderedModeWidget {
   const { widgetKey, title, hint } = options;
-  let currentUi: { setWidget: (key: string, content: any) => void } | null = null;
+  let currentUi: WidgetUI | null = null;
 
-  function buildLines(theme: { fg: (...args: any[]) => string }): string[] {
+  function buildLines(theme: WidgetTheme): string[] {
     const titleVw = visibleWidth(title);
     const hintVw = visibleWidth(hint);
     const lineWidth = Math.max(titleVw + 4, hintVw + 2) + 4;

@@ -1,5 +1,6 @@
 import { visibleWidth } from "@earendil-works/pi-tui";
 import type { MemberOperationalState } from "../session/state-machine";
+import { isRpcDelta, isRpcMessage, isRecord, type RpcContentBlock,  type RpcMessage } from "../process/rpc-types";
 
 // ── Member Inspector State (pure logic, no TUI dependencies) ──
 //
@@ -356,8 +357,10 @@ export function wrapAppendOnlyThemed(
 // ── Theme shape (identity-compatible for tests) ────────────
 
 export interface InspectorTheme {
-  fg: (color: string, text: string) => string;
-  bold?: (text: string) => string;
+  fg(color: string, text: string): string;
+  bold?(text: string): string;
+  getColorMode?(): "truecolor" | "256color";
+  getFgAnsi?(color: string): string;
 }
 
 export const IDENTITY_THEME: InspectorTheme = {
@@ -404,7 +407,7 @@ export interface InspectorTab {
    * messages so a message never vanishes between message_end and the next
    * get_messages refetch; reconcilePending drops them once confirmed.
    */
-  pendingCompletions: any[];
+  pendingCompletions: RpcMessage[];
 }
 
 export type MemberOpState = MemberOperationalState;
@@ -696,10 +699,11 @@ export function extractText(content: unknown): string {
   if (typeof content === "string") return content;
   if (Array.isArray(content)) {
     return content
-      .map((c: any) => {
+      .map((c: unknown) => {
         if (typeof c !== "object" || c === null) return String(c);
-        if (c.type === "text") return c.text ?? "";
-        if (c.type === "image") return "[图片]";
+        const block = c as { type?: unknown; text?: unknown };
+        if (block.type === "text") return typeof block.text === "string" ? block.text : "";
+        if (block.type === "image") return "[图片]";
         return "";
       })
       .filter(Boolean)
@@ -715,19 +719,20 @@ export function extractText(content: unknown): string {
  * (truncation is visible-width aware via truncateLine, CJK-safe).
  */
 export function summarizeArgs(
-  _name: string,
-  args: Record<string, any> | undefined,
+  _name: string | undefined,
+  args: unknown,
   maxWidth = 60
 ): string {
   if (!args || typeof args !== "object") return "";
+  const record = args as Record<string, unknown>;
   // Prefer a path/command-like argument for a meaningful one-liner
   const preferred =
-    args.path ?? args.command ?? args.file ?? args.query ?? args.content;
+    record.path ?? record.command ?? record.file ?? record.query ?? record.content;
   let raw: string;
   if (typeof preferred === "string") {
     raw = preferred;
   } else {
-    const keys = Object.keys(args);
+    const keys = Object.keys(record);
     raw = keys.length > 0 ? keys.join(", ") : "";
   }
   raw = raw.replace(/\s+/g, " ").trim();
@@ -748,14 +753,15 @@ export function summarizeArgs(
 /** Live in-progress assistant message assembled from stream deltas. */
 export interface LiveAssistantMessage {
   role: "assistant";
-  content: any[];
+  content: RpcContentBlock[];
+  [key: string]: unknown;
 }
 
 /** Shallow-clone a content block (arguments included) so live mutation never touches the event object. */
-function cloneBlock(b: any): any {
-  if (!b || typeof b !== "object") return b;
-  const copy: any = { ...b };
-  if (b.arguments && typeof b.arguments === "object") copy.arguments = { ...b.arguments };
+function cloneBlock(b: unknown): RpcContentBlock {
+  if (!isRecord(b)) return {};
+  const copy: RpcContentBlock = { ...b };
+  if (isRecord(b.arguments)) copy.arguments = { ...b.arguments };
   return copy;
 }
 
@@ -763,9 +769,9 @@ function cloneBlock(b: any): any {
  * Start a live message from message_start's initial assistant message
  * (content blocks cloned; providers that seed blocks upfront keep them).
  */
-export function createLiveAssistantMessage(message: any): LiveAssistantMessage {
-  const content = Array.isArray(message?.content) ? message.content : [];
-  return { role: "assistant", content: content.map(cloneBlock) };
+export function createLiveAssistantMessage(message: unknown): LiveAssistantMessage {
+  const content = isRecord(message) && Array.isArray(message.content) ? message.content : [];
+  return { role: "assistant", content: content.map((b) => cloneBlock(b)) };
 }
 
 /**
@@ -777,14 +783,14 @@ export function createLiveAssistantMessage(message: any): LiveAssistantMessage {
  * fly; toolcall_end replaces the block with the authoritative toolCall.
  * Unknown delta types are ignored without touching the blocks.
  */
-export function applyAssistantDelta(live: LiveAssistantMessage, delta: any): void {
-  if (!delta || typeof delta !== "object" || typeof delta.type !== "string") return;
+export function applyAssistantDelta(live: LiveAssistantMessage, delta: unknown): void {
+  if (!isRpcDelta(delta)) return;
   const { type, contentIndex } = delta;
   if (typeof contentIndex !== "number" || contentIndex < 0) return;
   const blocks = live.content;
 
   /** Ensure a block of `kind` exists at `index` (fill gaps with text placeholders). */
-  function ensureBlock(index: number, kind: "text" | "thinking" | "toolCall"): any {
+  function ensureBlock(index: number, kind: "text" | "thinking" | "toolCall"): RpcContentBlock {
     while (blocks.length <= index) blocks.push({ type: "text", text: "" });
     const cur = blocks[index];
     if (cur.type === kind) return cur;
@@ -882,7 +888,7 @@ export function collapseBlankLines(lines: string[]): string[] {
  *   - thinking blocks hidden by default (toggleable per tab)
  * Layout rule: one blank line before each user/assistant block, none after.
  */
-export function buildBodyLines(messages: any[], opts: BuildBodyOptions): string[] {
+export function buildBodyLines(messages: RpcMessage[], opts: BuildBodyOptions): string[] {
   return collapseBlankLines(buildBodyRaw(messages, opts, false).lines);
 }
 
@@ -898,7 +904,7 @@ export function buildBodyLines(messages: any[], opts: BuildBodyOptions): string[
  * path to seed the incremental cache without a second build pass.
  */
 function buildBodyRaw(
-  messages: any[],
+  messages: RpcMessage[],
   opts: BuildBodyOptions,
   initialNeedSeparator: boolean,
   snapshotBeforeIndex = -1
@@ -938,7 +944,7 @@ function buildBodyRaw(
     }
 
     if (m.role === "assistant") {
-      const content: any[] = Array.isArray(m.content) ? m.content : [];
+      const content: RpcContentBlock[] = Array.isArray(m.content) ? m.content : [];
       let wroteHeader = false;
       for (const block of content) {
         if (!block || typeof block !== "object") continue;
@@ -1226,8 +1232,8 @@ export function isSinceOnMainChain(
  * 把比较预计算成可索引的键。
  */
 export function messageContentKey(m: unknown): string {
-  const mm = m as any;
-  return (mm?.role ?? "") + "\u0000" + JSON.stringify(mm?.content ?? null);
+  const mm = isRecord(m) ? m : {};
+  return (typeof mm.role === "string" ? mm.role : "") + "\u0000" + JSON.stringify(mm.content ?? null);
 }
 
 /**
@@ -1431,7 +1437,7 @@ export function canIncrementCache(
  */
 export function buildBodyLinesIncremental(
   cache: BodyBuildCache,
-  messages: any[],
+  messages: RpcMessage[],
   opts: BuildBodyOptions,
   limit?: number
 ): { lines: string[]; added: string[]; tailLen: number; mode: "full" | "incremental" } {
@@ -1791,14 +1797,14 @@ export class MemberInspectorState {
   // ── Live streaming state (message_start / message_update / message_end) ──
 
   /** Reset the tab's live message to a freshly started assistant message. */
-  setLiveMessage(name: string, message: any): void {
+  setLiveMessage(name: string, message: unknown): void {
     const tab = this.tabs.find((t) => t.name === name);
     if (!tab) return;
     tab.live = createLiveAssistantMessage(message);
   }
 
   /** Apply a stream delta to the tab's live message (lazily created on a missed message_start). */
-  applyLiveDelta(name: string, delta: any): void {
+  applyLiveDelta(name: string, delta: unknown): void {
     const tab = this.tabs.find((t) => t.name === name);
     if (!tab) return;
     if (!tab.live) tab.live = createLiveAssistantMessage({ role: "assistant", content: [] });
@@ -1810,9 +1816,9 @@ export class MemberInspectorState {
    * authoritative event message is kept so the display never loses the
    * message between message_end and the refetch that confirms it.
    */
-  completeLiveMessage(name: string, message: any): void {
+  completeLiveMessage(name: string, message: unknown): void {
     const tab = this.tabs.find((t) => t.name === name);
-    if (!tab || !message || typeof message !== "object") return;
+    if (!tab || !isRpcMessage(message)) return;
     tab.live = null;
     tab.pendingCompletions.push(message);
   }
@@ -1836,7 +1842,7 @@ export class MemberInspectorState {
    * 定位全部候选——O(p×m) → O(p+m)。键 = role + content 序列化；
    * “取 < scanBound 的最大下标”与旧向后扫描首个匹配一致。
    */
-  reconcilePending(name: string, messages: any[]): void {
+  reconcilePending(name: string, messages: RpcMessage[]): void {
     const tab = this.tabs.find((t) => t.name === name);
     const pending = tab?.pendingCompletions;
     if (!tab || !pending || pending.length === 0) return;

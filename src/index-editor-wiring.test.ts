@@ -22,6 +22,7 @@ const { editors } = vi.hoisted(() => ({ editors: [] as Array<{ setTeamMode: Retu
 
 vi.mock("./ui/team-mode-editor", () => ({
   isBashModeText: () => false,
+  toBorderTheme: (theme: unknown) => theme,
   TeamModeEditor: class {
     setTeamMode = vi.fn();
     constructor(_tui: unknown, _theme: unknown, _kb: unknown, _fullTheme: unknown) {

@@ -1,5 +1,6 @@
+import { toSessionUI } from "../../session/session-ui";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import type { TeamContext, SessionUI } from "../../session/context";
+import type { TeamContext } from "../../session/context";
 import { saveTeamDefinition } from "../save-team-definition";
 import { ensureToolRegistered } from "../shared/ensure-tool";
 import { registerTeamDefinitionTool } from "../shared/register-definition-tool";
@@ -16,7 +17,7 @@ export async function handleCreate(
   teamCtx.isCreatingTeam = true;
 
   // Install create-mode widget
-  teamCtx.onCreateStart?.(ctx.ui as unknown as SessionUI);
+  teamCtx.onCreateStart?.(toSessionUI(ctx.ui));
 
   // Register create_team_definition tool dynamically
   ensureToolRegistered(pi, "create_team_definition", () => {

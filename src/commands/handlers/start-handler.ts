@@ -1,5 +1,6 @@
+import { toSessionUI } from "../../session/session-ui";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import type { TeamContext, SessionUI } from "../../session/context";
+import type { TeamContext } from "../../session/context";
 import { startSession, getSessionState } from "../../session/state";
 import { ensureSharedContextFile } from "../../session/shared-context";
 import { setManifestRuntimeContext, syncActiveManifest } from "../../session/manifest";
@@ -48,7 +49,7 @@ export async function handleStart(
   // is only a defensive fallback (e.g. file deleted mid-session).
   ensureSharedContextFile(team, getSessionState().sessionId);
   // Install team status widget immediately
-  teamCtx.onSessionStart?.(ctx.ui as unknown as SessionUI);
+  teamCtx.onSessionStart?.(toSessionUI(ctx.ui));
   teamCtx.router!.updateMembers(team.members.map((m) => m.name));
 
   const tlToolNames = teamCtx.tlToolNames;

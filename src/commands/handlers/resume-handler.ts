@@ -1,6 +1,7 @@
+import { toSessionUI } from "../../session/session-ui";
 import { sessionDir } from "../../session/paths";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import type { TeamContext, SessionUI } from "../../session/context";
+import type { TeamContext } from "../../session/context";
 import { getSessionState, startSession, markSharedContextWritten } from "../../session/state";
 import { setGoalInternal } from "../../tools/goal-tools";
 import {
@@ -241,7 +242,7 @@ export async function handleResume(
   }
 
   // Widget + session-tool registration (onSessionStart also syncs the manifest)
-  teamCtx.onSessionStart?.(ctx.ui as unknown as SessionUI);
+  teamCtx.onSessionStart?.(toSessionUI(ctx.ui));
 
   // ── 临时设置恢复通道（阶段 3，用户需求核心）──
   // /team resume 恢复团队会话时保留临时设置：内存 overlay 为空则从目标会话目录

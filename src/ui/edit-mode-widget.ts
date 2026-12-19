@@ -1,10 +1,11 @@
 import { createBorderedModeWidget } from "./bordered-mode-widget";
+import type { WidgetUI, WidgetTheme } from "./widget-types";
 
 // ── Widget Factory ────────────────────────────────────────
 
 export interface EditModeWidget {
   /** Install the widget. Call when /team edit enters. */
-  install(ui: { setWidget: (key: string, content: any) => void }, theme: { fg: (...args: any[]) => string }): void;
+  install(ui: WidgetUI, theme: WidgetTheme): void;
   /** Uninstall the widget. Call when edit mode exits. */
   uninstall(): void;
 }

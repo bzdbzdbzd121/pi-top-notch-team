@@ -4,6 +4,8 @@ import type { TeamMember } from "../team/definition";
 import { UNNAMED_TEAM_DISPLAY, TEAM_NAME_MAX_WIDTH, isSyntheticTeamName } from "../team/team-name";
 import type { ActivityTracker } from "../channel/activity-tracker";
 import { nextStreamFlushDelay } from "./stream-flush";
+import type { WidgetUI, WidgetTheme } from "./widget-types";
+import { isRecord } from "../process/rpc-types";
 import type { MemberContextInfo } from "./member-inspector-state";
 
 // ── Types ─────────────────────────────────────────────────
@@ -12,8 +14,6 @@ import type { MemberContextInfo } from "./member-inspector-state";
 export type { MemberContextInfo };
 
 // ── Helpers ───────────────────────────────────────────────
-
-type WidgetTheme = { fg: (...args: any[]) => string };
 
 interface StatusSegment {
   icon: string;
@@ -93,7 +93,7 @@ function renderStatusLine(
 
 export interface TeamStatusWidget {
   /** Install the widget. Call once when session starts. */
-  install(ui: { setWidget: (key: string, content: any) => void }, theme: { fg: (...args: any[]) => string }): void;
+  install(ui: WidgetUI, theme: WidgetTheme): void;
   /** Uninstall the widget. Call when session ends. */
   uninstall(): void;
   /** Manually refresh display (render-side gate applies: unchanged → no setWidget). */
@@ -105,7 +105,7 @@ export interface TeamStatusWidget {
    * duration/toolName are gone from the display, so the signature is just
    * `logical|phase`); unchanged signature → no render scheduling.
    */
-  onMemberEvent(memberName: string, event: any): void;
+  onMemberEvent(memberName: string, event: unknown): void;
 }
 
 /** Poll interval when all members are idle (30s). */
@@ -167,8 +167,8 @@ export function createTeamStatusWidget(options: {
   let liveRefreshPending = false;
   let liveRefreshWindowMs = LIVE_REFRESH_WINDOW_MS;
   let lastBuildMs = 0;
-  let currentUi: { setWidget: (key: string, content: any) => void } | null = null;
-  let currentTheme: { fg: (...args: any[]) => string } | null = null;
+  let currentUi: WidgetUI | null = null;
+  let currentTheme: WidgetTheme | null = null;
 
   /** N1 scheduling side: per-member display signatures (last rendered decision). */
   const lastSignatures = new Map<string, string>();
@@ -353,7 +353,7 @@ export function createTeamStatusWidget(options: {
     return `${logical}|${phase}`;
   }
 
-  function onMemberEvent(memberName: string, event: any): void {
+  function onMemberEvent(memberName: string, event: unknown): void {
     if (!currentUi) return; // not installed
     const sig = memberSignature(memberName);
     // S1: process death must ALWAYS re-render promptly even when the signature
@@ -362,7 +362,7 @@ export function createTeamStatusWidget(options: {
     // would only surface at the next poll (up to 30s). The flush runs ≥120ms
     // later, by which time the event-handler's state machine update has landed.
     const isProcessDeath =
-      event?.type === "process_exit" || event?.type === "process_error";
+      isRecord(event) && (event.type === "process_exit" || event.type === "process_error");
     if (sig === lastSignatures.get(memberName) && !isProcessDeath) {
       return; // N1 scheduling gate
     }
@@ -434,7 +434,7 @@ export function createTeamStatusWidget(options: {
         try {
           const response = await handle.sendCommandAndWait(
             { type: "get_session_stats" },
-            (event: any) =>
+            (event) =>
               event.type === "response" && event.command === "get_session_stats",
             3000
           );
@@ -465,7 +465,7 @@ export function createTeamStatusWidget(options: {
 
   // ── Public API ──────────────────────────────────────────
   return {
-    install(ui: { setWidget: (key: string, content: any) => void }, theme: { fg: (...args: any[]) => string }) {
+    install(ui: WidgetUI, theme: WidgetTheme) {
       currentUi = ui;
       currentTheme = theme;
 

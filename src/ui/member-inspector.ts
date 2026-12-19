@@ -9,6 +9,8 @@ import { matchesKey, Key, visibleWidth, CURSOR_MARKER } from "@earendil-works/pi
 // 故 modifyOtherKeys 回退在本地按上游 keys.js 原样复刻（0.83.0/0.84.2 一致）。
 import { decodeCommandChar, decodePrintableKey } from "./pi-key-decode";
 import type { MemberProcessHandle } from "../process/member-process";
+import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+import { isRecord, isRpcDelta, isRpcMessage, type RpcMessage } from "../process/rpc-types";
 import type { MemberOperationalState } from "../session/context";
 import { derivePhase, type MemberActivity } from "../channel/activity-tracker";
 import type { OverviewAction, TimelineInfo } from "./member-overview-store";
@@ -89,7 +91,7 @@ export interface MemberInspectorHandle {
    * agent_end / ...). Routes streaming deltas to the live-tail path and
    * everything else to the dirty/refetch path.
    */
-  onMemberEvent(memberName: string, event: any): void;
+  onMemberEvent(memberName: string, event: unknown): void;
   /** Close the overlay programmatically (e.g. /team stop). */
   close(): void;
   isOpen(): boolean;
@@ -151,6 +153,29 @@ export const USER_DIRECT_PREFIX = "[用户直接指令（非 TL）]:";
 
 // ── Helpers ────────────────────────────────────────────────
 
+function isSessionEntry(value: unknown): value is SessionEntry {
+  return (
+    isRecord(value) &&
+    typeof value.type === "string" &&
+    typeof value.id === "string" &&
+    (value.parentId === null || typeof value.parentId === "string")
+  );
+}
+
+function parseSessionEntries(value: unknown): SessionEntry[] | null {
+  if (!Array.isArray(value)) return null;
+  if (!value.every((e): e is SessionEntry => isSessionEntry(e))) return null;
+  return value;
+}
+
+function messagesFromEntries(entries: SessionEntry[]): RpcMessage[] {
+  const out: RpcMessage[] = [];
+  for (const e of entries) {
+    if (isRpcMessage(e.message)) out.push(e.message);
+  }
+  return out;
+}
+
 function repeat(ch: string, n: number): string {
   return n > 0 ? ch.repeat(n) : "";
 }
@@ -173,7 +198,7 @@ function bodyHeight(): number {
  * isOpen() reports the current state.
  */
 export function openMemberInspector(
-  ctx: any,
+  ctx: { ui: Pick<ExtensionUIContext, "custom"> },
   deps: MemberInspectorDeps
 ): MemberInspectorHandle {
   const state = new MemberInspectorState(
@@ -187,7 +212,7 @@ export function openMemberInspector(
     markDirty(name: string) {
       component?.markDirty(name);
     },
-    onMemberEvent(name: string, event: any) {
+    onMemberEvent(name: string, event: unknown) {
       component?.onMemberEvent(name, event);
     },
     close() {
@@ -200,7 +225,7 @@ export function openMemberInspector(
   };
 
   const openPromise = ctx.ui.custom(
-    (tui: any, theme: any, _kb: any, done: (result: null) => void) => {
+    (tui, theme, _kb, done) => {
       component = new MemberInspectorComponent(tui, theme, done, deps, state);
       if (closed) {
         // close() was called before the factory ran — open and immediately close
@@ -264,7 +289,7 @@ export class MemberInspectorComponent {
    * (pending completions + in-progress message) is appended to for streaming
    * renders without waiting for the next get_messages round-trip.
    */
-  private lastMessages = new Map<string, any[]>();
+  private lastMessages = new Map<string, RpcMessage[]>();
   /**
    * P4: per-tab get_entries 游标（since = 最后已见 entry id；seen = 已见
    * parentId 映射供祖先链回溯；leafId = 上次响应主分支尾）。磁盘 entry id
@@ -289,7 +314,7 @@ export class MemberInspectorComponent {
    */
   private buildMessagesCache = new Map<
     string,
-    { msgs: any[]; history: any[]; pendingLen: number; live: any }
+    { msgs: RpcMessage[]; history: RpcMessage[]; pendingLen: number; live: RpcMessage | null }
   >();
 
   /**
@@ -306,7 +331,7 @@ export class MemberInspectorComponent {
    * 不变且每次 flush 都重新读取，故用 live 引用作键安全。若未来引入对
    * pending 元素的原地修改，必须同步改键。
    */
-  private getBuildMessages(name: string, history: any[], pending: any[], live: any): any[] {
+  private getBuildMessages(name: string, history: RpcMessage[], pending: RpcMessage[], live: RpcMessage | null): RpcMessage[] {
     if (pending.length === 0 && !live) return history; // plain history — no assembly
     const c = this.buildMessagesCache.get(name);
     if (c && c.history === history && c.pendingLen === pending.length && c.live === live) {
@@ -318,8 +343,8 @@ export class MemberInspectorComponent {
   }
 
   constructor(
-    private tui: any,
-    private theme: any,
+    private tui: { requestRender(): void },
+    private theme: InspectorTheme,
     private done: (result: null) => void,
     private deps: MemberInspectorDeps,
     private state: MemberInspectorState
@@ -385,7 +410,7 @@ export class MemberInspectorComponent {
    * live tail and rendered locally at STREAM_FLUSH_MS — no RPC refetch per
    * delta. All other events keep the legacy dirty → throttled refetch path.
    */
-  onMemberEvent(memberName: string, event: any): void {
+  onMemberEvent(memberName: string, event: unknown): void {
     if (this.disposed) return;
     let tab = this.state.tabs.find((t) => t.name === memberName);
     if (!tab) {
@@ -393,10 +418,13 @@ export class MemberInspectorComponent {
       tab = this.state.tabs.find((t) => t.name === memberName);
     }
     if (!tab) return;
-    switch (event?.type) {
-      case "message_start":
-        if (event.message?.role === "assistant") {
-          this.state.setLiveMessage(memberName, event.message);
+    const record = isRecord(event) ? event : {};
+    const type = typeof record.type === "string" ? record.type : "";
+    switch (type) {
+      case "message_start": {
+        const message = isRpcMessage(record.message) ? record.message : undefined;
+        if (message?.role === "assistant") {
+          this.state.setLiveMessage(memberName, message);
           this.scheduleStreamFlush();
         } else {
           // user / toolResult message started — completed messages arrive via
@@ -404,21 +432,24 @@ export class MemberInspectorComponent {
           this.markDirty(memberName);
         }
         return;
+      }
       case "message_update":
-        if (event.assistantMessageEvent) {
-          this.state.applyLiveDelta(memberName, event.assistantMessageEvent);
+        if (isRpcDelta(record.assistantMessageEvent)) {
+          this.state.applyLiveDelta(memberName, record.assistantMessageEvent);
           this.scheduleStreamFlush();
         }
         return;
-      case "message_end":
-        if (event.message?.role === "assistant") {
+      case "message_end": {
+        const message = isRpcMessage(record.message) ? record.message : undefined;
+        if (message?.role === "assistant") {
           // Keep the authoritative message visible (pending completion) until
           // the refetch confirms it in history — no end-of-message flicker.
-          this.state.completeLiveMessage(memberName, event.message);
+          this.state.completeLiveMessage(memberName, message);
           this.scheduleStreamFlush();
         }
         this.markDirty(memberName); // refetch: completed message lands in history
         return;
+      }
       case "agent_end":
         this.state.clearStreaming(memberName);
         this.markDirty(memberName);
@@ -698,22 +729,20 @@ export class MemberInspectorComponent {
       handle
         .sendCommandAndWait(
           cmd,
-          (event: any) =>
+          (event) =>
             event.type === "response" &&
             (event.command === "get_entries" ||
               event.command === "get_messages"),
           RPC_TIMEOUT_MS
         )
-        .then(async (response: any) => {
+        .then(async (response) => {
           // P1-④/S3: the overlay may have been closed while the fetch was
           // in flight — do not commit or render into a dead component.
           if (this.disposed) return;
-          const data = response?.data;
-          const entries: SessionEntry[] | null = Array.isArray(data?.entries)
-            ? data.entries
-            : null;
-          const leafId: string | null = data?.leafId ?? null;
-          let messages: any[];
+          const data = isRecord(response?.data) ? response.data : {};
+          const entries = parseSessionEntries(data.entries);
+          const leafId: string | null = typeof data.leafId === "string" ? data.leafId : null;
+          let messages: RpcMessage[];
           if (entries) {
             this.failedFetches.delete(tab.name);
             if (cursor?.since != null) {
@@ -727,7 +756,7 @@ export class MemberInspectorComponent {
               // 增量安全：祖先链过滤（旁支剔除）→ 追加尾部
               const fresh = mainChainEntries(entries, leafId, cursor.seen);
               const prev = this.lastMessages.get(tab.name) ?? [];
-              messages = [...prev, ...fresh.map((e) => e.message)];
+              messages = [...prev, ...messagesFromEntries(fresh)];
               // 游标推进：合并新 parentId、since = 最后一条 entry id、leafId 更新
               for (const e of entries) cursor.seen.set(e.id, e.parentId);
               const last = entries[entries.length - 1];
@@ -736,7 +765,7 @@ export class MemberInspectorComponent {
             } else {
               // 首次全量（或游标失效后的全量回退）：祖先链 message 全量替换
               const chain = mainChainEntries(entries, leafId);
-              messages = chain.map((e) => e.message);
+              messages = messagesFromEntries(chain);
               this.entryCursors.set(tab.name, {
                 since: entries.length ? entries[entries.length - 1].id : null,
                 leafId,
@@ -968,7 +997,7 @@ export class MemberInspectorComponent {
    */
   private async buildBodyLinesChunked(
     cache: BodyBuildCache,
-    messages: any[],
+    messages: RpcMessage[],
     opts: BuildBodyOptions
   ): Promise<{ lines: string[]; added: string[]; tailLen: number; mode: "full" | "incremental" }> {
     const total = messages.length;
@@ -1010,9 +1039,9 @@ export class MemberInspectorComponent {
           && this.deps.getHandle(tab.name) === handle
           && !["stopped", "crashed"].includes(this.deps.memberOpsStates.get(tab.name) ?? "");
         try {
-          const response: any = await handle.sendCommandAndWait(
+          const response = await handle.sendCommandAndWait(
             { type: "get_session_stats" },
-            (event: any) => event.type === "response" && event.command === "get_session_stats",
+            (event) => event.type === "response" && event.command === "get_session_stats",
             RPC_TIMEOUT_MS
           );
           if (!current()) continue;

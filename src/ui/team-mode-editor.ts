@@ -1,4 +1,23 @@
-import { CustomEditor, type Theme } from "@earendil-works/pi-coding-agent";
+import { CustomEditor } from "@earendil-works/pi-coding-agent";
+
+/** Border 渐变实际使用的主题能力（Theme 的结构子集，便于窄接口适配）。 */
+export interface BorderTheme {
+  getColorMode(): "truecolor" | "256color";
+  getFgAnsi(color: string): string;
+}
+
+/** 守卫式适配：仅当主题对象提供 getColorMode/getFgAnsi 时返回（真实 Theme 恒满足）。 */
+export function toBorderTheme(theme: unknown): BorderTheme {
+  const candidate = typeof theme === "object" && theme !== null ? theme : null;
+  if (
+    !candidate ||
+    typeof (candidate as { getColorMode?: unknown }).getColorMode !== "function" ||
+    typeof (candidate as { getFgAnsi?: unknown }).getFgAnsi !== "function"
+  ) {
+    throw new TypeError("TeamModeEditor: theme 需要 getColorMode/getFgAnsi");
+  }
+  return candidate as BorderTheme;
+}
 import {
   CYCLE_MS,
   borderAnimationEnabled,
@@ -76,14 +95,14 @@ export function isBashModeText(text: string | undefined | null): boolean {
 
 export class TeamModeEditor extends CustomEditor {
   private teamModeActive = false;
-  private fullTheme: Theme;
+  private fullTheme: BorderTheme;
   private readonly animator: BorderAnimator;
 
   constructor(
-    tui: any,
-    theme: any,
-    keybindings: any,
-    fullTheme: Theme,
+    tui: ConstructorParameters<typeof CustomEditor>[0],
+    theme: ConstructorParameters<typeof CustomEditor>[1],
+    keybindings: ConstructorParameters<typeof CustomEditor>[2],
+    fullTheme: BorderTheme,
     animator: BorderAnimator = sharedBorderAnimator,
   ) {
     super(tui, theme, keybindings);

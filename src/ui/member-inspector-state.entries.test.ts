@@ -227,7 +227,8 @@ describe("P4 R5: content hashing", () => {
     s.completeLiveMessage("a", { ...same, content: [{ type: "text", text: "相同" }] });
     s.reconcilePending("a", [{ role: "user", content: "prompt" }, same]);
     expect(s.tabs[0].pendingCompletions).toHaveLength(1);
-    expect(s.tabs[0].pendingCompletions[0].content[0].text).toBe("相同");
+    const pendingContent = s.tabs[0].pendingCompletions[0].content;
+    expect(Array.isArray(pendingContent) ? pendingContent[0]?.text : undefined).toBe("相同");
   });
 
   it("reconcilePending 哈希路径与内容比较语义一致（content 不同 role 相同的 pending 不确认）", () => {

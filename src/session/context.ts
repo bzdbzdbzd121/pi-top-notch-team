@@ -1,3 +1,5 @@
+import type { TUI, EditorTheme } from "@earendil-works/pi-tui";
+import type { KeybindingsManager } from "@earendil-works/pi-coding-agent";
 import type { Router } from "../channel/router";
 import type { MessageQueue } from "../channel/message-queue";
 import type { ResponseWaiter } from "../channel/response-waiter";
@@ -8,11 +10,20 @@ import type { MemberOperationalState } from "./state-machine";
 /** 兼容再导出：类型叶子已下沉到 state-machine.ts，既有导入方无需改动。 */
 export type { MemberOperationalState };
 
-/** UI object shape expected by onSessionStart (compatible with ExtensionUIContext at runtime). */
+/** UI object shape expected by onSessionStart（窄接口，经 toSessionUI 集中适配）。 */
 export interface SessionUI {
-  setWidget: (key: string, content: any) => void;
-  setStatus: (key: string, text: string | undefined) => void;
-  theme: { fg: (...args: any[]) => string };
+  setWidget(key: string, content: unknown): void;
+  setStatus(key: string, text: string | undefined): void;
+  theme: {
+    fg(color: string, text: string): string;
+    bold?(text: string): string;
+    getColorMode?(): "truecolor" | "256color";
+    getFgAnsi?(color: string): string;
+  };
+  /** 可选：真实 ctx.ui 提供（/team stop 恢复默认编辑器用）。 */
+  setEditorComponent?(
+    factory?: (tui: TUI, theme: EditorTheme, keybindings: KeybindingsManager) => unknown
+  ): void;
 }
 
 /**

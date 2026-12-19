@@ -1,5 +1,6 @@
+import { toSessionUI } from "../session/session-ui";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import type { TeamContext, SessionUI } from "../session/context";
+import type { TeamContext } from "../session/context";
 import { getSessionState } from "../session/state";
 import { bootstrapDynamicSession } from "../setup/dynamic-session-bootstrap";
 import { teardownTeamSession } from "../session/teardown";
@@ -151,7 +152,7 @@ export function registerStartTeamSessionTool(deps: AgentSessionToolsDeps): void 
       const boot = bootstrapDynamicSession(
         pi,
         teamCtx,
-        ctx.ui as unknown as SessionUI,
+        toSessionUI(ctx.ui),
         "agent",
         { teamName: requestedName },
       );
