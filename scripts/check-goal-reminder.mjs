@@ -14,7 +14,11 @@ function forbidMatch(label, text, pattern) {
   if (pattern.test(text)) failures.push(`${label}: forbidden ${pattern}`);
 }
 
-const source = read("src/tools/goal-tools.ts");
+const goalTools = read("src/tools/goal-tools.ts");
+const goalPure = read("src/tools/goal-pure.ts");
+// Pure reminder text/marker helpers moved in stage 6; scan both modules so every
+// existing requireMatch/forbidMatch/order check keeps its full scope.
+const source = goalTools + "\n" + goalPure;
 const index = read("index.ts");
 const agents = read("AGENTS.md");
 const design = read("DESIGN.md");

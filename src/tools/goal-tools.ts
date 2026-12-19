@@ -2,21 +2,18 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { getSessionState, isActive } from "../session/state";
 import { syncActiveManifest } from "../session/manifest";
 import type { ToolResult } from "./tool-types";
-
-/** 调用可能不返回 Promise 的宿主 API（pi 类型声明为 void，运行时可观察）。 */
-function invokeMaybeObservable(fn: unknown, thisArg: unknown, args: unknown[]): unknown {
-  if (typeof fn !== "function") return undefined;
-  return Reflect.apply(fn, thisArg, args);
-}
-
-function isThenable(value: unknown): value is PromiseLike<unknown> {
-  return (
-    value !== null &&
-    (typeof value === "object" || typeof value === "function") &&
-    typeof (value as { then?: unknown }).then === "function"
-  );
-}
-
+import {
+  buildReminderPrompt,
+  candidateMatchesCurrentGoal as candidateMatchesGoalState,
+  describeReminderFailure,
+  extractReminderMarker,
+  invokeMaybeObservable,
+  isThenable,
+  messageText,
+  reminderMarkerId,
+  REMINDER_MARKER_PREFIX,
+  REMINDER_MARKER_SUFFIX,
+} from "./goal-pure";
 
 // ── Types ──────────────────────────────────────────────────
 
@@ -125,9 +122,6 @@ interface StaleRolloverMarker {
 
 /** pi 0.83.0's sendUserMessage wrapper returns void; bound the no-ack fallback. */
 const REMINDER_SUBMISSION_ACK_TIMEOUT_MS = 1_000;
-const REMINDER_MARKER_PREFIX = "<!-- top-notch-team:goal-reminder:";
-const REMINDER_MARKER_SUFFIX = " -->";
-
 let nextRunId = 0;
 let goalGeneration = 0;
 let sessionEpoch = 0;
@@ -175,16 +169,6 @@ function clearPendingSubmission(): void {
     clearTimeout(pendingSubmission.watchdog);
     pendingSubmission = null;
   }
-}
-
-/** Parse the numeric ID from a validated complete reminder marker. */
-function reminderMarkerId(marker: string): number | null {
-  const idText = marker.slice(
-    REMINDER_MARKER_PREFIX.length,
-    marker.length - REMINDER_MARKER_SUFFIX.length,
-  );
-  const id = Number(idText);
-  return Number.isSafeInteger(id) && id > 0 ? id : null;
 }
 
 /** Retain an exact marker tombstone without retaining its full candidate. */
@@ -497,16 +481,12 @@ function ensureEndRun(ctx: unknown): GoalReminderRunState | null {
 }
 
 function candidateMatchesCurrentGoal(candidate: GoalReminderCandidate): boolean {
-  const session = currentSessionIdentity();
-  if (!session || !session.active || session.sessionId !== candidate.sessionId) {
-    return false;
-  }
-  return Boolean(
-    activeGoal &&
-    !activeGoal.completed &&
-    goalGeneration === candidate.goalGeneration &&
-    sessionEpoch === candidate.sessionEpoch
-  );
+  return candidateMatchesGoalState(candidate, {
+    session: currentSessionIdentity(),
+    hasActiveUncompletedGoal: Boolean(activeGoal && !activeGoal.completed),
+    goalGeneration,
+    sessionEpoch,
+  });
 }
 
 function readContextSignalState(ctx: unknown): { readable: boolean; aborted: boolean } {
@@ -528,29 +508,6 @@ function contextIsIdle(ctx: unknown): { readable: boolean; idle: boolean } {
   } catch {
     return { readable: false, idle: false };
   }
-}
-
-function buildReminderText(candidate: GoalReminderCandidate): string {
-  return (
-    `## ⚡ 目标提醒\n\n` +
-    `当前目标 **"${candidate.text}"** 仍处于激活状态（尚未调用 \`finish_goal\`）。\n\n` +
-    `**完成条件：**\n${candidate.criteria}\n\n` +
-    `---\n` +
-    `请逐条核对完成条件后，**执行下列唯一匹配的分支**：\n\n` +
-    `1. **如果全部完成条件已满足** — 调用 \`finish_goal\` 关闭目标，不要再派发任务\n` +
-    `2. **如果遇到不可解决的阻塞问题** — 调用 \`finish_goal\` 并向用户说明情况\n` +
-    `3. **如果需要用户提供关键信息或做决策才能继续** — 向用户提出一个具体问题并等待回复，不要调用 \`finish_goal\`\n` +
-    `4. **仅当确有未满足的完成条件且可以继续推进时** — 才调用 \`team_send_and_wait\` 派发下一轮任务`
-  );
-}
-
-/**
- * Carry a non-rendered correlation marker through pi's before_agent_start event.
- * The marker is an HTML comment so it does not alter the visible reminder,
- * while the exact prompt remains available to the LLM runtime.
- */
-function buildReminderPrompt(candidate: GoalReminderCandidate, marker: string): string {
-  return `${buildReminderText(candidate)}\n\n${marker}`;
 }
 
 function sendReminderSafely(
@@ -594,12 +551,6 @@ function sendReminderSafely(
     // behavior. Restore the candidate for a later settled boundary instead.
     recover(error);
   }
-}
-
-function describeReminderFailure(error: unknown): string {
-  if (error instanceof Error && error.message) return error.message;
-  if (typeof error === "string" && error) return error;
-  return "未知错误";
 }
 
 function notifyReminderFailure(pi: ExtensionAPI, error: unknown): void {
@@ -666,31 +617,6 @@ function armUnobservableSubmission(
     );
   }, REMINDER_SUBMISSION_ACK_TIMEOUT_MS);
   pendingSubmission = { candidate, marker, watchdog };
-}
-
-function extractReminderMarker(prompt: string): string | null {
-  const markerStart = prompt.lastIndexOf(REMINDER_MARKER_PREFIX);
-  if (markerStart < 0) return null;
-  const markerEnd = prompt.indexOf(REMINDER_MARKER_SUFFIX, markerStart);
-  if (markerEnd < 0) return null;
-  const marker = prompt.slice(markerStart, markerEnd + REMINDER_MARKER_SUFFIX.length);
-  const id = marker.slice(
-    REMINDER_MARKER_PREFIX.length,
-    marker.length - REMINDER_MARKER_SUFFIX.length,
-  );
-  return /^\d+$/.test(id) ? marker : null;
-}
-
-function messageText(message: unknown): string {
-  const content = (message as { content?: unknown } | null | undefined)?.content;
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .filter((part): part is { type?: unknown; text: string } =>
-      Boolean(part) && typeof part === "object" && typeof (part as { text?: unknown }).text === "string",
-    )
-    .map((part) => part.text)
-    .join("");
 }
 
 function acknowledgeReminderPrompt(prompt: unknown): boolean {
