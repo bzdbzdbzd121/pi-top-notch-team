@@ -2,8 +2,10 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { TeamContext } from "./context";
 import { getSessionState, endSession } from "./state";
 import { resetGoal } from "../tools/goal-tools";
-import { STOP_TEAM_SESSION_TOOL_NAME } from "../tools/agent-session-tool-names";
-import { SET_TEAM_NAME_TOOL_NAME } from "../tools/team-name-tool-names";
+import {
+  SET_TEAM_NAME_TOOL_NAME,
+  STOP_TEAM_SESSION_TOOL_NAME,
+} from "../tools/tool-names";
 import { markManifestStopped, resetManifestRuntimeContext } from "./manifest";
 
 /**

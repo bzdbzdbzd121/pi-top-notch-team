@@ -1,6 +1,5 @@
 /**
- * Leaf module (no imports) for the set_team_name tool name — mirrors
- * agent-session-tool-names.ts so wiring points can import the constant without
- * pulling in the tool implementation (avoids import cycles).
+ * 兼容门面：set_team_name 工具名常量已集中到 src/tools/tool-names.ts（零依赖
+ * 叶子），旧路径保留再导出。
  */
-export const SET_TEAM_NAME_TOOL_NAME = "set_team_name";
+export { SET_TEAM_NAME_TOOL_NAME } from "./tool-names";

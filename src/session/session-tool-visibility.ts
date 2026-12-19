@@ -1,9 +1,9 @@
-import { GOAL_TOOL_NAMES } from "../tools/goal-tools";
-import { SHARED_CONTEXT_TOOL_NAME } from "../tools/shared-context-tool";
 import {
+  GOAL_TOOL_NAMES,
+  SHARED_CONTEXT_TOOL_NAME,
   START_TEAM_SESSION_TOOL_NAME,
   STOP_TEAM_SESSION_TOOL_NAME,
-} from "../tools/agent-session-tool-names";
+} from "../tools/tool-names";
 
 /**
  * Session-only tool visibility enforcement.

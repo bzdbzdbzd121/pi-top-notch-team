@@ -791,7 +791,7 @@ const GOAL_REMINDER_LIFECYCLE_NOTICE =
 
 // ── Goal tool names (for setActiveTools lifecycle) ───────
 
-export const GOAL_TOOL_NAMES = ["set_goal", "finish_goal"];
+export { GOAL_TOOL_NAMES } from "./tool-names";
 
 // ── Register goal tools (called on-demand at session start) ─
 

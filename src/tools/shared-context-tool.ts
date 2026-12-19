@@ -4,6 +4,7 @@ import { getSharedContextPath } from "../session/shared-context";
 import { syncActiveManifest } from "../session/manifest";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { SHARED_CONTEXT_TOOL_NAME } from "./tool-names";
 
 /**
  * write_shared_context — the ONLY sanctioned way to write the team shared
@@ -28,7 +29,7 @@ import { dirname } from "node:path";
  * registry; outside a team session activeTools hides it and it is not callable.
  */
 
-export const SHARED_CONTEXT_TOOL_NAME = "write_shared_context";
+export { SHARED_CONTEXT_TOOL_NAME };
 
 /** Tool result shape (same as other TL tools). */
 interface ToolResult {
