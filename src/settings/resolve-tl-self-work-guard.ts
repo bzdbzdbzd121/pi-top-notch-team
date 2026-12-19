@@ -1,4 +1,4 @@
-import type { TeamSettings } from "./settings";
+import type { TeamSettings } from "./types";
 import {
   DEFAULT_TL_SELF_WORK_GUARD_THRESHOLD,
   MIN_TL_SELF_WORK_GUARD_THRESHOLD,
