@@ -903,6 +903,8 @@ export function registerTlTools(deps: TlToolsDeps): void {
     // P2：校验前规范化（prepareArguments，agent-loop 在 validateToolArguments
     // 之前调用）——string 解码 / 单对象包裹等确定性修复在框架校验前完成，
     // 减少 execute 内 parseTasks 的兜底面。契约见 prepareTeamSendAndWaitArgs。
+    // 豁免（TypeBox 豁免清单）：prepareArguments 的入参是未知原始 JSON（校验前修复层），
+    // 与 TypeBox Static<typeof parameters> 的宽松推导无法兼容；运行时行为不变。
     prepareArguments: prepareTeamSendAndWaitArgs as any,
     async execute(
       _toolCallId: string,

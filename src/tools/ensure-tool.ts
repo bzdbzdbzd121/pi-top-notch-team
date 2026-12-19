@@ -11,7 +11,7 @@ export function ensureToolRegistered(
   toolName: string,
   registrationFn: () => void,
 ): void {
-  const allTools = ((pi as any).getAllTools?.() ?? []) as Array<{ name: string }>;
+  const allTools = pi.getAllTools();
   if (!allTools.find((t) => t.name === toolName)) {
     registrationFn();
   }

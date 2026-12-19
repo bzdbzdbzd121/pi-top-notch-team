@@ -18,7 +18,7 @@ import {
   type SyncContext,
   type SyncPlan,
 } from "./plan";
-import { validateTeamDefinition } from "../team/schema";
+import { isValidTeamDefinition, validateTeamDefinition } from "../team/schema";
 import type { TeamDefinition } from "../team/definition";
 
 // ── 形态与选项集（§7.C 真值表 #5/#6/#7/#8）──────────────────
@@ -212,12 +212,11 @@ export function buildImportedTeamYaml(
     return { ok: false, error: "内容不是团队定义（顶层必须是映射）" };
   }
   const rewritten = { ...(data as Record<string, unknown>), name: newName };
-  const validation = validateTeamDefinition(rewritten);
-  if (!validation.valid) {
+  if (!isValidTeamDefinition(rewritten)) {
+    const validation = validateTeamDefinition(rewritten);
     return { ok: false, error: `团队校验失败：${validation.errors.join("；")}` };
   }
-  const definition = rewritten as unknown as TeamDefinition;
-  return { ok: true, content: stringifyYaml(definition, { lineWidth: 120 }), definition };
+  return { ok: true, content: stringifyYaml(rewritten, { lineWidth: 120 }), definition: rewritten };
 }
 
 // ── 差异文本（§7.D 第 2 步：系统临时目录 + git diff --no-index）──

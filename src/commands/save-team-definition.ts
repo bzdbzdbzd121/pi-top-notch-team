@@ -2,7 +2,8 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { TeamWorkflow, TeamDefinition } from "../team/definition";
 import { getTeamsDir, readTeam, writeTeam } from "../team/store";
-import { validateTeamDefinition } from "../team/schema";
+import { isValidTeamDefinition, validateTeamDefinition } from "../team/schema";
+import type { ToolResult } from "../tools/tool-types";
 
 export interface TeamSaveParams {
   name: string;
@@ -26,7 +27,7 @@ export async function saveTeamDefinition(
   params: TeamSaveParams,
   rootDir: string,
   isUpdate = false
-): Promise<any> {
+): Promise<ToolResult | null> {
   // Create 模式的「已存在」守卫（阶段 4 收尾裁决）：目标 teams/<name>.yaml 已存在
   // 时拒绝创建并引导 /team edit —— 绝不静默覆盖同名团队。云同步会把其它机器上的
   // 同名团队下载到本机，静默覆盖会直接丢掉那份定义。
@@ -99,8 +100,8 @@ export async function saveTeamDefinition(
     teamData.workflow = existingTeam.workflow;
   }
 
-  const validation = validateTeamDefinition(teamData);
-  if (!validation.valid) {
+  if (!isValidTeamDefinition(teamData)) {
+    const validation = validateTeamDefinition(teamData);
     return {
       details: {},
       content: [
@@ -112,6 +113,6 @@ export async function saveTeamDefinition(
     };
   }
 
-  writeTeam(teamData as unknown as TeamDefinition, rootDir);
+  writeTeam(teamData, rootDir);
   return null;
 }

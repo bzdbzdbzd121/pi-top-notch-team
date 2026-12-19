@@ -66,6 +66,8 @@ export default function (pi: ExtensionAPI) {
         },
       },
       required: ["to", "content"],
+    // 豁免（TypeBox 豁免清单）：本工具的 parameters 来自 prompt 构建的宽松 JSON schema，
+    // TypeBox Static<> 推断与运行时 schema 不一致，无法在不改变运行时 schema 的前提下收窄。
     } as any,
     async execute(
       _toolCallId: string,

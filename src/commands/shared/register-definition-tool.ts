@@ -9,7 +9,7 @@ export type DefinitionToolMode = "create" | "update";
 /** Dependencies for registerTeamDefinitionTool. */
 export interface RegisterDefinitionDeps {
   pi: ExtensionAPI;
-  saveFn: (params: TeamSaveParams, rootDir: string, isUpdate?: boolean) => Promise<any>;
+  saveFn: (params: TeamSaveParams, rootDir: string, isUpdate?: boolean) => Promise<ToolResult | null>;
   ctx: TeamContext;
   wfSchema: Record<string, unknown>;
   mode: DefinitionToolMode;

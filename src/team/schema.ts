@@ -1,6 +1,12 @@
+import type { TeamDefinition } from "./definition";
 export interface ValidationResult {
   valid: boolean;
   errors: string[];
+}
+
+/** 类型守卫：校验通过即窄化为 TeamDefinition（避免调用方校验后强转）。 */
+export function isValidTeamDefinition(data: unknown): data is TeamDefinition {
+  return validateTeamDefinition(data).valid;
 }
 
 const MEMBER_NAME_RE = /^[a-z][a-z0-9_-]*$/;

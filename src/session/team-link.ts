@@ -68,27 +68,30 @@ export interface TeamSessionPointer {
 /** 从一条会话条目里读出指针；不是指针（或被跳过）返回 null。 */
 function readPointer(entry: unknown): TeamSessionPointer | null {
   if (!entry || typeof entry !== "object") return null;
-  const e = entry as Record<string, any>;
+  const e = entry as Record<string, unknown>;
 
   // 现形态：appendEntry 的自定义条目 —— type:"custom" + data。
   // 注意不是 role:"custom"：那是 convertToLlm 之后的形状，读不回来。
   if (e.type === "custom" && e.customType === TEAM_SESSION_LINK_CUSTOM_TYPE) {
     const data = e.data;
     if (!data || typeof data !== "object") return null;
-    if (data.v !== 1) return null; // 只认 v1；未知版本一律丢弃（不猜字段含义）
-    if (typeof data.teamName !== "string") return null;
-    if (typeof data.sessionId !== "string" || data.sessionId === "") return null;
-    return { teamName: data.teamName, sessionId: data.sessionId, source: "link" };
+    const d = data as Record<string, unknown>;
+    if (d.v !== 1) return null; // 只认 v1；未知版本一律丢弃（不猜字段含义）
+    if (typeof d.teamName !== "string") return null;
+    if (typeof d.sessionId !== "string" || d.sessionId === "") return null;
+    return { teamName: d.teamName, sessionId: d.sessionId, source: "link" };
   }
 
   // 旧会话兜底：阶段 1 的进场通知已经是 custom_message，details 里带了团队名
   // 与 sessionId。只有 kind:"session-entry" 才是进入通知（退场/恢复通知不算）。
   if (e.type === "custom_message" && e.customType === SESSION_ENTRY_NOTICE_CUSTOM_TYPE) {
     const details = e.details;
-    if (!details || typeof details !== "object" || details.kind !== "session-entry") return null;
-    if (typeof details.teamName !== "string") return null;
-    if (typeof details.sessionId !== "string" || details.sessionId === "") return null;
-    return { teamName: details.teamName, sessionId: details.sessionId, source: "notice" };
+    if (!details || typeof details !== "object") return null;
+    const d = details as Record<string, unknown>;
+    if (d.kind !== "session-entry") return null;
+    if (typeof d.teamName !== "string") return null;
+    if (typeof d.sessionId !== "string" || d.sessionId === "") return null;
+    return { teamName: d.teamName, sessionId: d.sessionId, source: "notice" };
   }
 
   return null;

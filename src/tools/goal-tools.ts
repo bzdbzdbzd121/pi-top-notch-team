@@ -3,6 +3,21 @@ import { getSessionState, isActive } from "../session/state";
 import { syncActiveManifest } from "../session/manifest";
 import type { ToolResult } from "./tool-types";
 
+/** 调用可能不返回 Promise 的宿主 API（pi 类型声明为 void，运行时可观察）。 */
+function invokeMaybeObservable(fn: unknown, thisArg: unknown, args: unknown[]): unknown {
+  if (typeof fn !== "function") return undefined;
+  return Reflect.apply(fn, thisArg, args);
+}
+
+function isThenable(value: unknown): value is PromiseLike<unknown> {
+  return (
+    value !== null &&
+    (typeof value === "object" || typeof value === "function") &&
+    typeof (value as { then?: unknown }).then === "function"
+  );
+}
+
+
 // ── Types ──────────────────────────────────────────────────
 
 export interface GoalState {
@@ -565,8 +580,8 @@ function sendReminderSafely(
     // the underlying AgentSession Promise. Observable adapters can still
     // return a Promise; the void path is handled by the bounded agent_start
     // acknowledgement watchdog below.
-    const result = (pi.sendUserMessage as unknown as (content: string) => unknown)(text);
-    if (result && typeof (result as { then?: unknown }).then === "function") {
+    const result = invokeMaybeObservable(pi.sendUserMessage, pi, [text]);
+    if (isThenable(result)) {
       void Promise.resolve(result).then(accept, recover);
     } else if (result === undefined) {
       onUnobservable();
@@ -589,20 +604,12 @@ function describeReminderFailure(error: unknown): string {
 
 function notifyReminderFailure(pi: ExtensionAPI, error: unknown): void {
   try {
-    const sendMessage = (pi as unknown as {
-      sendMessage?: (message: {
-        customType: string;
-        content: string;
-        display: boolean;
-      }) => unknown;
-    }).sendMessage;
-    if (typeof sendMessage !== "function") return;
-    const result = sendMessage.call(pi, {
+    const result = invokeMaybeObservable(pi.sendMessage, pi, [{
       customType: "team-message",
       content: `⚠ 目标提醒提交失败（原因：${describeReminderFailure(error)}），已保留并将在下一次完全结算后重试。`,
       display: true,
-    });
-    if (result && typeof (result as { then?: unknown }).then === "function") {
+    }]);
+    if (isThenable(result)) {
       void Promise.resolve(result).catch(() => {
         // The diagnostic itself is best effort.
       });
@@ -615,22 +622,14 @@ function notifyReminderFailure(pi: ExtensionAPI, error: unknown): void {
 
 function notifyReminderUnconfirmed(pi: ExtensionAPI, error: unknown): void {
   try {
-    const sendMessage = (pi as unknown as {
-      sendMessage?: (message: {
-        customType: string;
-        content: string;
-        display: boolean;
-      }) => unknown;
-    }).sendMessage;
-    if (typeof sendMessage !== "function") return;
-    const result = sendMessage.call(pi, {
+    const result = invokeMaybeObservable(pi.sendMessage, pi, [{
       customType: "team-message",
       content:
         `⚠ 目标提醒未确认（原因：${describeReminderFailure(error)}）。` +
         "pi 当前版本不提供 sendUserMessage 的可观察结果，未将其他 agent_start 视为确认；在确认或会话/目标重置前不会再次提交该提醒。",
       display: true,
-    });
-    if (result && typeof (result as { then?: unknown }).then === "function") {
+    }]);
+    if (isThenable(result)) {
       void Promise.resolve(result).catch(() => {
         // The diagnostic itself is best effort.
       });
@@ -1143,9 +1142,16 @@ export function registerGoalAgentHandler(pi: ExtensionAPI): void {
     // Record structured cancellation from the final assistant message. An
     // abort signal can also flip after this callback, so dispatch re-checks the
     // captured signal rather than relying on this snapshot alone.
-    const messages = (event as any).messages ?? [];
-    const assistantMsg = messages.findLast?.((m: any) => m?.role === "assistant");
-    if (assistantMsg?.stopReason === "aborted") {
+    const messages = Array.isArray(event.messages) ? event.messages : [];
+    let assistantMsg: { role?: unknown; stopReason?: unknown } | undefined;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i] as { role?: unknown; stopReason?: unknown };
+      if (m && typeof m === "object" && m.role === "assistant") {
+        assistantMsg = m;
+        break;
+      }
+    }
+    if (assistantMsg && assistantMsg.stopReason === "aborted") {
       run.aborted = true;
     }
 

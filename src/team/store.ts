@@ -19,7 +19,7 @@ export function writeTeam(team: TeamDefinition, rootDir: string): void {
   const filePath = join(dir, `${team.name}.yaml`);
 
   // Defensive validation before writing
-  const validation = validateTeamDefinition(team as any);
+  const validation = validateTeamDefinition(team);
   if (!validation.valid) {
     console.warn(
       `[top-notch-team] writeTeam validation failed for "${team.name}":\n${validation.errors.join("\n")}`

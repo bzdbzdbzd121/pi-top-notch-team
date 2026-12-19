@@ -185,32 +185,53 @@ export function loadEffectiveSettings(rootDir: string): TeamSettings {
 /**
  * 纯函数：global 打底、overlay 深字段级补丁（两层：顶层字段 + 内部字段逐一覆盖）。
  * overlay 中 undefined 视为不覆盖；全部 structuredClone，杜绝引用共享，不改动输入。
+ * 显式按 9 个字段合并（不再经 Record 双重断言）。
  */
+function mergeShallowObject<T extends object>(base: T | undefined, patch: object): T {
+  const out: Record<string, unknown> = {};
+  if (base !== undefined) {
+    for (const [k, v] of Object.entries(base)) out[k] = structuredClone(v);
+  }
+  for (const [k, v] of Object.entries(patch)) {
+    if (v !== undefined) out[k] = structuredClone(v);
+  }
+  return out as T;
+}
+
 export function resolveEffectiveSettings(
   global: TeamSettings,
   overlay: DeepPartial<TeamSettings>
 ): TeamSettings {
-  const result = structuredClone(global) as unknown as Record<string, unknown>;
-  for (const key of Object.keys(overlay) as (keyof TeamSettings)[]) {
-    const patch = overlay[key];
-    if (patch === undefined) {
-      continue;
-    }
-    if (isPlainObject(patch)) {
-      // 内部字段级合并：过滤 undefined 字段（= 不覆盖），其余逐字段覆盖
-      const cleanPatch = structuredClone(
-        Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined))
-      ) as Record<string, unknown>;
-      const base = result[key];
-      result[key] = {
-        ...(isPlainObject(base) ? structuredClone(base) : {}),
-        ...cleanPatch,
-      };
-    } else {
-      result[key] = structuredClone(patch);
-    }
+  const result: TeamSettings = structuredClone(global);
+
+  if (overlay.memberModel !== undefined) {
+    result.memberModel = mergeShallowObject(result.memberModel, overlay.memberModel);
   }
-  return result as unknown as TeamSettings;
+  if (overlay.autoCompact !== undefined) {
+    result.autoCompact = mergeShallowObject(result.autoCompact, overlay.autoCompact);
+  }
+  if (overlay.waitTimeoutMinutes !== undefined) {
+    result.waitTimeoutMinutes = structuredClone(overlay.waitTimeoutMinutes);
+  }
+  if (overlay.memberThinkingLevel !== undefined) {
+    result.memberThinkingLevel = mergeShallowObject(result.memberThinkingLevel, overlay.memberThinkingLevel);
+  }
+  if (overlay.messageCoalescing !== undefined) {
+    result.messageCoalescing = mergeShallowObject(result.messageCoalescing, overlay.messageCoalescing);
+  }
+  if (overlay.allowPeerMessaging !== undefined) {
+    result.allowPeerMessaging = structuredClone(overlay.allowPeerMessaging);
+  }
+  if (overlay.allowAgentInitiatedSessions !== undefined) {
+    result.allowAgentInitiatedSessions = structuredClone(overlay.allowAgentInitiatedSessions);
+  }
+  if (overlay.tlSelfWorkGuard !== undefined) {
+    result.tlSelfWorkGuard = mergeShallowObject(result.tlSelfWorkGuard, overlay.tlSelfWorkGuard);
+  }
+  if (overlay.idleRelease !== undefined) {
+    result.idleRelease = mergeShallowObject(result.idleRelease, overlay.idleRelease);
+  }
+  return result;
 }
 
 /** 快照允许的顶层键集合（登记守卫断言 9 个 TeamSettings 键全覆盖）。 */

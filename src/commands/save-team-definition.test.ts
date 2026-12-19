@@ -18,6 +18,7 @@ vi.mock("../team/store", () => ({
 
 vi.mock("../team/schema", () => ({
   validateTeamDefinition: (...args: any[]) => mockValidate(...args),
+  isValidTeamDefinition: (...args: any[]) => Boolean(mockValidate(...args)?.valid),
 }));
 
 async function loadModule() {
@@ -202,8 +203,8 @@ describe("saveTeamDefinition — merge logic", () => {
     );
 
     expect(result).not.toBeNull();
-    expect(result.content[0].text).toContain("校验失败");
-    expect(result.content[0].text).toContain("名称不能为空");
+    expect(result!.content[0].text).toContain("校验失败");
+    expect(result!.content[0].text).toContain("名称不能为空");
     expect(mockWriteTeam).not.toHaveBeenCalled();
   });
 
@@ -386,7 +387,7 @@ describe("saveTeamDefinition — merge logic", () => {
       );
 
       expect(result).not.toBeNull();
-      const text = String(result.content[0].text);
+      const text = String(result!.content[0].text);
       expect(text).toContain("已存在");
       expect(text).toContain("/team edit dup");
       expect(mockWriteTeam).not.toHaveBeenCalled();

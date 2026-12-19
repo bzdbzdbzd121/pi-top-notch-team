@@ -333,13 +333,11 @@ export function findHintEntryWithSignature(
   if (!Array.isArray(entries)) return false;
   return entries.some((entry) => {
     if (!entry || typeof entry !== "object") return false;
-    const e = entry as Record<string, any>;
-    return (
-      e.customType === TEAM_RESUME_HINT_CUSTOM_TYPE &&
-      !!e.data &&
-      typeof e.data === "object" &&
-      e.data.signature === signature
-    );
+    const e = entry as Record<string, unknown>;
+    if (e.customType !== TEAM_RESUME_HINT_CUSTOM_TYPE) return false;
+    const data = e.data;
+    if (!data || typeof data !== "object") return false;
+    return (data as Record<string, unknown>).signature === signature;
   });
 }
 
@@ -486,7 +484,7 @@ export function isPidAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
-  } catch (error: any) {
-    return error?.code === "EPERM";
+  } catch (error: unknown) {
+    return typeof error === "object" && error !== null && (error as { code?: unknown }).code === "EPERM";
   }
 }

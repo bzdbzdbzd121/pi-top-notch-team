@@ -309,8 +309,11 @@ function diffOverlayPatch(
     return w !== g ? (w as DeepPartial<TeamSettings[typeof key]>) : undefined;
   }
   const patch: Record<string, unknown> = {};
-  const wObj = w as unknown as Record<string, unknown>;
-  const gObj = (g as unknown as Record<string, unknown> | undefined) ?? {};
+  const wObj: Record<string, unknown> = Object.fromEntries(Object.entries(w));
+  const gObj: Record<string, unknown> =
+    g !== undefined && typeof g === "object" && g !== null
+      ? Object.fromEntries(Object.entries(g))
+      : {};
   for (const [f, wv] of Object.entries(wObj)) {
     if (wv === undefined) continue; // undefined 字段不写（= 跟随全局）
     if (wv !== gObj[f]) patch[f] = wv;
