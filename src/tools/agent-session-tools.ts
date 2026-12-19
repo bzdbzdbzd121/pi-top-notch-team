@@ -8,6 +8,7 @@ import { START_TEAM_SESSION_TOOL_NAME, STOP_TEAM_SESSION_TOOL_NAME } from "./age
 import type { TeamSettings } from "../settings/settings";
 import { resolveAgentSessionAllowed } from "../settings/resolve-agent-session";
 import { MEMBER_REPLY_MAX_CHARS } from "../prompts/member-collab-rules";
+import { textResult, type ToolResult } from "./tool-types";
 
 /**
  * Agent-initiated team session tools (ADR-0003).
@@ -35,15 +36,6 @@ export interface AgentSessionToolsDeps {
    * 缺省/求值异常 = 允许（fail-open），现有测试与 embedder 零破坏。
    */
   getSettings?: () => TeamSettings;
-}
-
-type ToolResult = {
-  details: Record<string, unknown>;
-  content: Array<{ type: "text"; text: string }>;
-};
-
-function textResult(text: string, details: Record<string, unknown> = {}): ToolResult {
-  return { details, content: [{ type: "text" as const, text }] };
 }
 
 /**

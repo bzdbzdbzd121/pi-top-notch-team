@@ -338,31 +338,8 @@ export interface TlToolsDeps {
 
 // ── Tool result types ──────────────────────────────
 
-/** JSON Schema property descriptor (recursive). */
-export interface ToolParameterProperty {
-  type: string;
-  description?: string;
-  items?: ToolParameterProperty;
-  properties?: Record<string, ToolParameterProperty>;
-  required?: readonly string[];
-  enum?: readonly string[];
-  oneOf?: readonly Record<string, unknown>[];
-  // Allow additional JSON Schema fields
-  [key: string]: unknown;
-}
-
-/** JSON Schema for tool parameters (passed to LLM). */
-export interface ToolInputSchema {
-  type: "object";
-  description?: string;
-  properties: Record<string, ToolParameterProperty>;
-  required?: readonly string[];
-}
-
-export interface ToolResult {
-  details: Record<string, unknown>;
-  content: Array<{ type: "text"; text: string }>;
-}
+export type { ToolInputSchema, ToolParameterProperty, ToolResult } from "./tool-types";
+import type { ToolResult } from "./tool-types";
 
 // ── Register all TL tools ──────────────────────────────────
 

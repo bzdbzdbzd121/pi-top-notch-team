@@ -1,6 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { getSessionState, isActive } from "../session/state";
 import { syncActiveManifest } from "../session/manifest";
+import type { ToolResult } from "./tool-types";
 
 // ── Types ──────────────────────────────────────────────────
 
@@ -830,7 +831,7 @@ export function registerGoalTools(pi: ExtensionAPI): void {
     async execute(
       _toolCallId: string,
       params: { text: string; criteria: string }
-    ): Promise<{ details: Record<string, unknown>; content: Array<{ type: "text"; text: string }> }> {
+    ): Promise<ToolResult> {
       // Guard: only available during active team sessions
       if (!isActive()) {
         return {
@@ -872,7 +873,7 @@ export function registerGoalTools(pi: ExtensionAPI): void {
       type: "object",
       properties: {},
     },
-    async execute(): Promise<{ details: Record<string, unknown>; content: Array<{ type: "text"; text: string }> }> {
+    async execute(): Promise<ToolResult> {
       // Guard: only available during active team sessions
       if (!isActive()) {
         return {

@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { PeerMessagingMode } from "./src/settings/resolve-peer-messaging";
+import type { ToolResult } from "./src/tools/tool-types";
 import {
   buildMemberCollabRules,
   buildReplyTooLongText,
@@ -69,7 +70,7 @@ export default function (pi: ExtensionAPI) {
     async execute(
       _toolCallId: string,
       params: { to: string; subject?: string; content: string }
-    ): Promise<any> {
+    ): Promise<ToolResult> {
       const from = role;
       const to = params.to;
       const subject = params.subject ?? "";

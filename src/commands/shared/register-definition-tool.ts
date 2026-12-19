@@ -2,6 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { TeamContext } from "../../session/context";
 import type { TeamSaveParams } from "../save-team-definition";
 import { getRootDir } from "../../config";
+import type { ToolInputSchema, ToolResult } from "../../tools/tool-types";
 
 export type DefinitionToolMode = "create" | "update";
 
@@ -104,11 +105,11 @@ export function registerTeamDefinitionTool(deps: RegisterDefinitionDeps): void {
         workflow: wfSchema,
       },
       required: buildParametersRequired(mode),
-    },
+    } satisfies ToolInputSchema,
     async execute(
       _toolCallId: string,
       params: TeamSaveParams,
-    ) {
+    ): Promise<ToolResult> {
       const result = await saveFn(params, getRootDir(), cfg.isUpdate);
       if (result) return result;
 
