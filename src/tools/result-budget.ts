@@ -11,6 +11,4 @@
  */
 export const RESULT_INLINE_BYTE_BUDGET = 3600;
 
-export function utf8Bytes(text: string): number {
-  return Buffer.byteLength(text, "utf8");
-}
+export { utf8Bytes } from "../shared/utf8";

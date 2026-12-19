@@ -1,4 +1,5 @@
 import { MAX_COMMAND_SIZE } from "../shared/limits";
+import { utf8Bytes } from "../shared/utf8";
 import {
   DEFAULT_MAX_BATCH_SIZE,
   DEFAULT_MAX_BATCH_CHARS,
@@ -56,7 +57,7 @@ const HARD_GUARD_MARGIN = 2048;
  * loss).
  */
 function entrySize(e: CoalescedEntry): number {
-  return Buffer.byteLength(e.content, "utf8") + ENTRY_OVERHEAD_BYTES;
+  return utf8Bytes(e.content) + ENTRY_OVERHEAD_BYTES;
 }
 
 /**

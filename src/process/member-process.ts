@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { listMemberSessionFiles } from "./member-session";
 import type { PeerMessagingMode } from "../settings/resolve-peer-messaging";
 import { MAX_COMMAND_SIZE } from "../shared/limits";
+import { utf8Bytes } from "../shared/utf8";
 import type {
   MemberProcessHandle,
   MemberState,
@@ -35,11 +36,6 @@ export function hasSessionFiles(sessionDir: string): boolean {
 
 /** Maximum number of pending writes before dropping oldest entries (OOM guard). */
 export const MAX_PENDING_WRITES = 1000;
-
-/** Compute the UTF-8 byte length of a string. */
-function utf8ByteLength(str: string): number {
-  return Buffer.byteLength(str, "utf-8");
-}
 
 /**
  * 发信号并容忍失败（进程已退出/无权限/已释放）。停止路径不能因信号抛错而留下
@@ -188,7 +184,7 @@ export function createMemberProcess(
 
   function assertCommandSize(command: object): void {
     const json = JSON.stringify(command);
-    const byteLen = utf8ByteLength(json);
+    const byteLen = utf8Bytes(json);
     if (byteLen > MAX_COMMAND_SIZE) {
       throw new Error(
         `Command to member "${name}" exceeds MAX_COMMAND_SIZE (${byteLen} > ${MAX_COMMAND_SIZE} bytes)`
