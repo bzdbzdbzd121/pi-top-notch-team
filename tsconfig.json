@@ -10,7 +10,8 @@
     "outDir": "dist",
     "rootDir": ".",
     "declaration": true,
-    "verbatimModuleSyntax": true
+    "verbatimModuleSyntax": true,
+    "noFallthroughCasesInSwitch": true
   },
   "include": [
     "index.ts",
