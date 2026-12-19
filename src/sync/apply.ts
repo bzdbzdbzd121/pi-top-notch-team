@@ -64,9 +64,9 @@ export interface ApplySummary {
     path: string;
     choice: ConflictOption;
     shape: ConflictShape;
-    archivePath?: string;
-    importedName?: string;
-    importError?: string;
+    archivePath?: string | undefined;
+    importedName?: string | undefined;
+    importError?: string | undefined;
   }[];
   /** keep-both 写入 teams/ 的新团队（随下一次同步传播）。 */
   importedTeams: { name: string; path: string }[];

@@ -75,7 +75,7 @@ export interface ConflictDecision {
   /** 语义随形态而定（同 classify.ts 的选项语义）。 */
   choice: ConflictOption;
   /** 仅 keep-both：云端版本导入后的新团队名。 */
-  importName?: string;
+  importName?: string | undefined;
 }
 
 /** 决策的生效动作：工作区写入 + 索引动作 + 是否导入云端版本。 */
@@ -226,13 +226,13 @@ export interface ConflictDiff {
   shape: ConflictShape;
   localExists: boolean;
   localSize: number;
-  localMtimeMs?: number;
+  localMtimeMs?: number | undefined;
   remoteExists: boolean;
   remoteSize: number;
   /** 统一 diff 文本（无颜色）；失败时为空串并置 `error`。 */
   diffText: string;
   /** diff 生成失败的原因（视图降级为「仅两侧信息」）。 */
-  error?: string;
+  error?: string | undefined;
   gitDir: string;
   remoteSha: string;
   teamsDir: string;

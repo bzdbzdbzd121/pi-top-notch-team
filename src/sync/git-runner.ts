@@ -55,17 +55,17 @@ export interface GitRunOptions {
   /** 工作区/仓库目录，作为 `git -C <cwd>` 传入。 */
   cwd: string;
   /** 硬超时（毫秒）；到点 SIGTERM→SIGKILL。缺省 DEFAULT_GIT_TIMEOUT_MS。 */
-  timeoutMs?: number;
+  timeoutMs?: number | undefined;
   /** 在环境硬化之后追加的环境变量（如临时索引 GIT_INDEX_FILE）。 */
-  env?: Record<string, string>;
+  env?: Record<string, string> | undefined;
   /** 单条流的捕获上限（字节）。缺省 DEFAULT_MAX_BUFFER_BYTES。 */
-  maxBuffer?: number;
+  maxBuffer?: number | undefined;
   /** 写入子进程 stdin 的数据（写完后关闭）；缺省关闭 stdin。 */
-  stdin?: string;
+  stdin?: string | undefined;
   /** true = stdout 以 Buffer 收集（二进制安全）。 */
-  binaryStdout?: boolean;
+  binaryStdout?: boolean | undefined;
   /** git 可执行文件，仅测试注入用；缺省 "git"。 */
-  binary?: string;
+  binary?: string | undefined;
 }
 
 export interface SpawnCaptureResult {
@@ -92,11 +92,11 @@ export interface GitResult extends SpawnCaptureResult {
 export interface SpawnCaptureOptions {
   cwd: string;
   env: NodeJS.ProcessEnv;
-  timeoutMs?: number;
-  maxBuffer?: number;
-  stdin?: string;
+  timeoutMs?: number | undefined;
+  maxBuffer?: number | undefined;
+  stdin?: string | undefined;
   /** true = stdout 以 Buffer 收集（二进制安全；用于 `git cat-file blob`）。 */
-  binary?: boolean;
+  binary?: boolean | undefined;
 }
 
 /**

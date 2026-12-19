@@ -84,7 +84,7 @@ export interface SyncProgressUi {
 
 export interface SyncProgressOptions {
   /** 时钟（默认 `Date.now`）——测试注入以推进「时间」。 */
-  now?: () => number;
+  now?: (() => number) | undefined;
   /** 定时器（默认全局；测试注入假定时器）。 */
   setInterval?: (callback: () => void, ms: number) => unknown;
   /** 清除定时器（默认全局）。 */

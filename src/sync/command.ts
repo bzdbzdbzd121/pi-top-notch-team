@@ -253,7 +253,7 @@ export interface SyncStatusData {
   local: { uncommittedTeams: number; unpushedCommits: number };
   archive: { count: number; latest?: string };
   invalidTeams: { name: string; errors: string[] }[];
-  repo: { ok: boolean; note?: string };
+  repo: { ok: boolean; note?: string | undefined };
 }
 
 /** 状态输出（方案 §7.F 定稿格式的可实现子集；归档/异常等待阶段 4 填充）。 */

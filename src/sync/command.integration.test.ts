@@ -182,7 +182,7 @@ describe("阶段 2：/team sync 集成（真实 git，裸仓库做云端）", ()
   function makeHarness(options?: {
     confirm?: (title: string, message: string) => boolean | Promise<boolean>;
     input?: () => string | undefined | Promise<string | undefined>;
-    select?: (title: string, labels: string[]) => string | undefined | Promise<string | undefined>;
+    select?: ((title: string, labels: string[]) => string | undefined | Promise<string | undefined>) | undefined;
     mode?: "tui" | "rpc";
     /** 共享事件流（把 cloud-sync 状态写入与 git 调用放进同一条时间线，便于断言先后顺序）。 */
     events?: { kind: "status" | "git"; detail: string }[];

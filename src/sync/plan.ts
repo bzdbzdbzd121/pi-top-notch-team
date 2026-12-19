@@ -892,7 +892,7 @@ function orphanTemp(absPath: string, pid: number | null, now: number): boolean {
 
 export function cleanupSyncResiduals(
   ctx: SyncContext,
-  options?: { now?: number; gitDir?: string }
+  options?: { now?: number | undefined; gitDir?: string | undefined }
 ): string[] {
   const now = options?.now ?? Date.now();
   const removed: string[] = [];
