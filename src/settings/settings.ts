@@ -10,7 +10,6 @@ import {
   DEFAULT_IDLE_RELEASE_MINUTES,
   MAX_IDLE_RELEASE_MINUTES,
   MIN_IDLE_RELEASE_MINUTES,
-  normalizeIdleReleaseMinutes,
 } from "./idle-release-constants";
 import type { TeamSettings } from "./types";
 import {
