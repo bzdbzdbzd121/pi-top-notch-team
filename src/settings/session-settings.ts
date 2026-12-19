@@ -286,6 +286,8 @@ export function sanitizeSnapshotData(data: Record<string, unknown>): DeepPartial
  * （tmp+rename），成功后更新 binding。fs 失败 fail-open（内存照常生效，仅 resume 恢复能力
  * 降级），返回是否写入成功。失败时清理 .tmp 残留（审查 #3）。
  */
+// 刻意不并入 shared/atomic-file.ts：固定 .tmp 命名、无 fsync、失败 fail-open
+// 返回 false 并 console.warn（与同步抛错的同构实现语义不同）。
 export function saveSessionSettingsSnapshot(sessionDir: string): boolean {
   const filePath = getSessionSettingsSnapshotPath(sessionDir);
   const tmpPath = `${filePath}.tmp`;

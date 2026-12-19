@@ -133,6 +133,8 @@ function writeManifestFile(path: string, manifest: TeamSessionManifest): void {
   mkdirSync(join(path, ".."), { recursive: true });
   // Atomic-ish: write to temp file then rename so a crash mid-write cannot
   // leave a truncated manifest that readManifestFile would reject anyway.
+  // 刻意不并入 shared/atomic-file.ts：本实现无 fsync，且 rename 失败回退直接
+  // 覆盖（失败语义与三处同构实现不同）。
   const tmp = `${path}.tmp-${process.pid}`;
   const body = JSON.stringify(manifest, null, 2);
   writeFileSync(tmp, body, "utf-8");

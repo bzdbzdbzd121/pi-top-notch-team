@@ -10,8 +10,9 @@
  *
  * 唯一允许的中间态：本地已提交但推送失败（明确报告，重跑收敛）。
  */
+import { writeFileAtomic } from "../shared/atomic-file";
 import { errorMessage } from "../shared/errors";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync, openSync, fsyncSync, closeSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
 import type { ConflictOption, FileClass } from "./classify";
@@ -119,42 +120,6 @@ function emptySummary(plan: SyncPlan): ApplySummary {
     fastForward: false,
     noop: false,
   };
-}
-
-/** 尽力而为地 fsync（掉电不留下空文件；失败不改变写入语义）。 */
-function syncFileBestEffort(path: string): void {
-  let fd: number | undefined;
-  try {
-    fd = openSync(path, "r");
-    fsyncSync(fd);
-  } catch {
-    /* best-effort */
-  } finally {
-    if (fd !== undefined) {
-      try {
-        closeSync(fd);
-      } catch {
-        /* best-effort */
-      }
-    }
-  }
-}
-
-/** 原子写（同目录临时文件 + rename）；临时名不匹配 `*.yaml`；二进制安全。 */
-function writeFileAtomic(absPath: string, content: string | Buffer): void {
-  const tmpPath = `${absPath}.tmp-${process.pid}`;
-  try {
-    writeFileSync(tmpPath, content);
-    syncFileBestEffort(tmpPath);
-    renameSync(tmpPath, absPath);
-  } catch (err) {
-    try {
-      unlinkSync(tmpPath);
-    } catch {
-      /* 保留原始错误 */
-    }
-    throw err;
-  }
 }
 
 /** 清理本次运行新建的留档（回滚路径专用：已被还原的工作区不再需要冗余留档）。 */

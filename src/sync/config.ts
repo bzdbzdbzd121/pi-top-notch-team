@@ -9,8 +9,9 @@
  * 本模块只做数据层：读取/写入/地址校验/展示脱敏，全部纯函数或同步 IO；
  * 不调用 git、不签出任何状态（阶段 2 的命令层负责编排与引导）。
  */
+import { writeFileAtomic } from "../shared/atomic-file";
 import { errorMessage } from "../shared/errors";
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 
@@ -254,45 +255,10 @@ export function saveSyncConfig(config: SyncConfig, rootDir: string): void {
   }
 
   const yaml = stringifyYaml(merged, { lineWidth: 120 });
-  const tmpPath = `${filePath}.tmp-${process.pid}`;
-  // mode 0600（审查 #4）：配置可能含仓库地址等敏感信息，不让同机其他用户可读；
-  // 先清掉可能残留的同 pid 临时文件，保证 mode 生效。
-  rmSync(tmpPath, { force: true });
-  try {
-    writeFileSync(tmpPath, yaml, { encoding: "utf-8", mode: 0o600 });
-    syncFileBestEffort(tmpPath); // 掉电时不留下空配置文件（尽力而为）
-    renameSync(tmpPath, filePath);
-  } catch (err) {
-    // 任一步失败（含临时文件自身写入失败）都清理临时文件后原样上抛，
-    // 旧配置保持不变（审查建议 #3，与 store.ts 的 writeFileAtomic 同款）。
-    try {
-      rmSync(tmpPath, { force: true });
-    } catch {
-      /* 保留原始错误 */
-    }
-    throw err;
-  }
+  // 原子写（阶段 3 共享实现）：mode 0600（配置可能含敏感信息）+ rm-force 清理。
+  writeFileAtomic(filePath, yaml, { mode: 0o600, cleanup: "rm-force" });
   // 保存成功：复位 warn-once（审查建议 #6）
   warnedInvalidRemoteUrl.delete(filePath);
-}
-
-/** 尽力而为地把文件数据刷到磁盘（fsync 失败不改变写入语义，只影响掉电持久性）。 */
-function syncFileBestEffort(path: string): void {
-  let fd: number | undefined;
-  try {
-    fd = openSync(path, "r");
-    fsyncSync(fd);
-  } catch {
-    /* best-effort */
-  } finally {
-    if (fd !== undefined) {
-      try {
-        closeSync(fd);
-      } catch {
-        /* best-effort */
-      }
-    }
-  }
 }
 
 /** 读原始 YAML 对象（用于保留未知键）；缺失/损坏 → 空对象。 */
