@@ -2572,10 +2572,16 @@ describe("per-session settings wiring (阶段 2)", () => {
 
   it("wiring lock: index.ts reads settings ONLY through the getEffectiveSettings entry", async () => {
     const source = readFileSync(new URL("../index.ts", import.meta.url), "utf-8");
+    const gatewaySource = readFileSync(
+      new URL("../src/setup/gateway-wiring.ts", import.meta.url),
+      "utf-8"
+    );
     // 阶段 5：合并层入口收敛到 session-settings.loadEffectiveSettings——
-    // index.ts 内不得再有裸 loadSettings 调用点（静态扫描守卫覆盖全仓）
-    const loadSettingsCallSites = source.match(/\bloadSettings\(/g) ?? [];
-    expect(loadSettingsCallSites.length).toBe(0);
+    // index.ts 与拆出的 setup 接线模块内不得再有裸 loadSettings 调用点（静态扫描守卫覆盖全仓）
+    const loadSettingsCallSites =
+      (source.match(/\bloadSettings\(/g) ?? []).length +
+      (gatewaySource.match(/\bloadSettings\(/g) ?? []).length;
+    expect(loadSettingsCallSites).toBe(0);
     // 唯一入口形态：委托合并层
     expect(source).toContain("loadEffectiveSettings(getRootDir())");
     // 14 个消费点全部经 getEffectiveSettings：getAutoCompact×2 / getCoalescing /
@@ -2588,7 +2594,10 @@ describe("per-session settings wiring (阶段 2)", () => {
     // 闲置成员释放扫描器（阶段 1：每轮扫描实时读取开关与阈值）/
     // 唤醒服务的配置重建（阶段 2：唤醒时按当前设置重建成员配置）。
     // 计数是刻意锁死的：新增消费点必须经合并层，且这里要同步 +1（而不是静默漂移）。
-    const effectiveCalls = source.match(/getEffectiveSettings\(\)/g) ?? [];
+    const effectiveCalls = [
+      ...(source.match(/getEffectiveSettings\(\)/g) ?? []),
+      ...(gatewaySource.match(/getEffectiveSettings\(\)/g) ?? []),
+    ];
     expect(effectiveCalls.length).toBe(14);
   });
 });
