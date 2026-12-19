@@ -1,8 +1,51 @@
+import type { AutoCompactRuntime } from "../channel/auto-compact";
+import type { MessageQueue } from "../channel/message-queue";
+import type { ResponseWaiter } from "../channel/response-waiter";
+import type { TlWaitGate } from "../channel/tl-wait-gate";
+import type { QuiescenceSignal } from "../channel/quiescence-gate";
+import type { TeamSettings } from "../settings/settings";
+import type { MemberProcessHandle } from "../process/member-process";
+import type { MemberDisposition, WakeOutcome } from "../process/member-sleep";
+
+export interface SendAndWaitCtx {
+  responseWaiter: ResponseWaiter;
+  memberOpsStates: Map<string, MemberOperationalState>;
+  lastPendingCorrId: Map<string, string>;
+  messageQueue: MessageQueue;
+  /** Shared auto-compaction runtime — required for the batch barrier. Absent = legacy path. */
+  autoCompact?: AutoCompactRuntime | undefined;
+  /** Resolve the effective auto-compaction config. Absent = feature disabled. */
+  getAutoCompact?: (() => ResolvedAutoCompact) | undefined;
+  /**
+   * TL wait gate (S3): buffers member→TL messages during the wait; flushed
+   * via steer at all-idle gate open. Absent = no buffering/flush.
+   */
+  tlWaitGate?: TlWaitGate | undefined;
+  /**
+   * Resolve global team settings (per call). Powers the unified wait budget
+   * (`waitTimeoutMinutes`) for the all-idle deadline and the batch barrier.
+   * Absent = the 15-minute default.
+   */
+  getSettings?: (() => TeamSettings) | undefined;
+  /** Resolve a member's process handle (batch barrier compact RPC). */
+  getHandle?: ((name: string) => MemberProcessHandle | undefined) | undefined;
+  /** 休眠视角（阶段 2）：显式目标里的休眠成员在屏障前被唤醒。 */
+  getSleepDisposition?: ((name: string) => MemberDisposition) | undefined;
+  /** 唤醒（单飞）。Absent = 不唤醒（按旧行为拒绝）。 */
+  ensureAwake?: ((name: string, options?: { manual?: boolean }) => Promise<WakeOutcome>) | undefined;
+  /**
+   * 事件驱动的「已停」信号（阶段 2）。Absent = 旧 4×3s 轮询路径。
+   * 门控后对未回复目标取用代回复，避免「已停但没走回复工具」的答案丢失。
+   */
+  quiescence?: QuiescenceSignal | undefined;
+  /** 取用未回复成员的待发代回复文本（阶段 2）；null = 没有待发回复。 */
+  flushAutoReply?: ((name: string) => string | null) | undefined;
+}
+
 import { unrefTimer } from "../shared/timers";
 import type { ResolvedAutoCompact } from "../settings/resolve-auto-compact";
 import { resolveWaitTimeoutMinutes } from "../settings/resolve-wait-timeout";
 import type { MemberOperationalState } from "../session/context";
-import type { SendAndWaitCtx } from "./send-and-wait";
 
 /**
  * team_send_and_wait 批对齐屏障（阶段 6 从 tl-tools.ts 拆出：逐行搬移，
