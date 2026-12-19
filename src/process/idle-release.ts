@@ -1,4 +1,5 @@
 import { unrefTimer } from "../shared/timers";
+import { safeCall, createWarn } from "../shared/fail-open";
 import { errorMessage } from "../shared/errors";
 import type { TeamSettings } from "../settings/settings";
 import { resolveIdleRelease } from "../settings/resolve-idle-release";
@@ -151,21 +152,8 @@ export function createIdleReleaseService(deps: IdleReleaseDeps): IdleReleaseServ
   /** 「当前 pi 版本无法确认排队任务」提示：每会话一次。 */
   let probeUnsupportedNotifiedForSession: string | null | undefined;
 
-  const warn = (message: string): void => {
-    try {
-      console.warn(`[top-notch-team] idle-release: ${message}`);
-    } catch {
-      /* fail-open */
-    }
-  };
-
-  const safe = (fn: () => void): void => {
-    try {
-      fn();
-    } catch {
-      /* 观察者/通知异常绝不中断释放流程 */
-    }
-  };
+  const warn = createWarn("idle-release");
+  const safe = safeCall;
 
   function sessionStillCurrent(capturedSessionId: string | undefined, capturedEpoch: number): boolean {
     if (capturedEpoch !== epoch) return false;

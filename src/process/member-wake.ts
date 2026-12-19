@@ -1,4 +1,5 @@
 import { unrefTimer } from "../shared/timers";
+import { safeCall, createWarn } from "../shared/fail-open";
 import { errorMessage } from "../shared/errors";
 import { existsSync } from "node:fs";
 import { idleReleaseDebug, isIdleReleaseDebugEnabled } from "./idle-release-debug";
@@ -130,21 +131,8 @@ export function createMemberWakeService(deps: MemberWakeDeps): MemberWakeService
   const WAKE_FAILURE_NOTIFY_COOLDOWN_MS = 60_000;
   const notifyState = new Map<string, { lastAt: number; suppressed: number }>();
 
-  function safe(fn: () => void): void {
-    try {
-      fn();
-    } catch {
-      /* 观察者/通知异常绝不中断唤醒流程 */
-    }
-  }
-
-  function warn(message: string): void {
-    try {
-      console.warn(`[top-notch-team] member-wake: ${message}`);
-    } catch {
-      /* fail-open */
-    }
-  }
+  const safe = safeCall;
+  const warn = createWarn("member-wake");
 
   function snapshotSession(): WakeSessionSnapshot {
     try {
