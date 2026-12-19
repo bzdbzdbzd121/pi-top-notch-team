@@ -2,6 +2,7 @@ import type { TeamDefinition } from "../team/definition";
 import { GOAL_CLOSING_PROTOCOL_PROMPT } from "./goal-closing-protocol";
 import { TASK_DISPATCH_PROTOCOL_PROMPT } from "./task-dispatch-protocol";
 import { getSharedContextPath } from "../session/shared-context";
+import { formatMemberRosterLines } from "./member-roster";
 
 /**
  * Build the TL system prompt injection for an AGENT-INITIATED team session
@@ -35,15 +36,10 @@ export function buildAgentInitiatedPrompt(
 ): string {
   const sharedCtxPath = getSharedContextPath(team.name, sessionId ?? null);
 
-  const memberLines =
-    team.members.length > 0
-      ? team.members
-          .map(
-            (m) =>
-              `  - ${m.name}（${m.label ?? m.name}）— ${m.systemPrompt.slice(0, 80)}`
-          )
-          .join("\n")
-      : "  （尚无成员 — 使用 add_dynamic_member 添加）";
+  const memberLines = formatMemberRosterLines(
+    team,
+    "  （尚无成员 — 使用 add_dynamic_member 添加）"
+  );
 
   return `
 ## 当前任务：Team Lead（agent 自主团队会话 — ${phase === "design" ? "设计阶段" : "执行阶段"}）

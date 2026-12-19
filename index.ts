@@ -79,6 +79,7 @@ import {
 } from "./src/tools/team-gateway";
 import { isTeamGatewayEnabled } from "./src/tools/team-gateway-mode";
 import { getSharedContextPath } from "./src/session/shared-context";
+import { formatMemberRosterLines } from "./src/prompts/member-roster";
 import { openMemberInspector, type MemberInspectorHandle } from "./src/ui/member-inspector";
 import { createMemberOverviewStore, type MemberOverviewStore } from "./src/ui/member-overview-store";
 import {
@@ -1680,9 +1681,7 @@ export default function (pi: ExtensionAPI) {
           });
     } else if (session.active && session.teamDefinition) {
       const team = session.teamDefinition;
-      const memberLines = team.members
-        .map((m) => `  - ${m.name}（${m.label ?? m.name}）— ${m.systemPrompt.slice(0, 80)}`)
-        .join("\n");
+      const memberLines = formatMemberRosterLines(team);
 
       // Workflow prompt injection (operational, not declarative — see workflow-prompt.ts)
       const workflowText = buildWorkflowPrompt(team.workflow);
