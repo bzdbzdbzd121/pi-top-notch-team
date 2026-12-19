@@ -21,6 +21,7 @@ import { handleHelp } from "./handlers/help-handler";
 import { handleClean } from "./handlers/clean-handler";
 import { handleResume, type ResumeHandlerDeps } from "./handlers/resume-handler";
 import { handleSyncCommand } from "../sync/command";
+import { normalizeDiffLines, showSyncDiffView } from "../ui/sync-diff-view";
 
 /**
  * Register a single /team command that dispatches to subcommand handlers.
@@ -183,6 +184,9 @@ export function registerTeamCommand(
           await handleSyncCommand(ctx, subargs, {
             // 阶段 4：编辑模式确认需要「正在编辑哪个团队」（唯一注入点）
             getEditingTeamName: () => teamCtx.editingTeamName,
+            // 差异视图展示回调（sync 编排层不再值导入 ui 组件）
+            showSyncDiffView,
+            normalizeDiffLines,
           });
           return;
         case "setting":

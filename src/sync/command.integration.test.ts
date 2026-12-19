@@ -17,6 +17,7 @@ import { deflateSync } from "node:zlib";
 import { stringify as stringifyYaml } from "yaml";
 import { createMockContext } from "../test/fixtures/mock-extension-api";
 import { handleSyncCommand } from "./command";
+import { normalizeDiffLines, showSyncDiffView } from "../ui/sync-diff-view";
 import { acquireSyncLock } from "./lock";
 import { getSyncConfigPath, saveSyncConfig } from "./config";
 import { getTeamsDir } from "../team/store";
@@ -298,7 +299,7 @@ describe("阶段 2：/team sync 集成（真实 git，裸仓库做云端）", ()
     ctx: ExtensionCommandContext,
     deps?: { runGit?: typeof runGit; now?: () => Date; getEditingTeamName?: () => string | null }
   ): Promise<void> {
-    await handleSyncCommand(ctx, "", { rootDir, ...deps });
+    await handleSyncCommand(ctx, "", { rootDir, showSyncDiffView, normalizeDiffLines, ...deps });
   }
 
   /** 把团队 YAML 的 description 换掉（内容差异可被 YAML 重新序列化保留，便于断言导入内容）。 */

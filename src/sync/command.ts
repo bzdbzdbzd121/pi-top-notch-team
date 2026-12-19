@@ -21,7 +21,6 @@ import {
   type SyncConfig,
 } from "./config";
 import { acquireSyncLock, isSyncLockStale, readSyncLock } from "./lock";
-import { normalizeDiffLines, showSyncDiffView } from "../ui/sync-diff-view";
 import { createSyncProgress } from "./progress";
 import {
   cleanupConflictDiffs,
@@ -64,6 +63,16 @@ import {
 /** status 的短超时远端检查。 */
 const STATUS_CHECK_TIMEOUT_MS = 15_000;
 
+/** 差异视图的输入（与 ui/sync-diff-view 的 SyncDiffViewInput 结构兼容）。 */
+export interface SyncDiffDisplayInput {
+  path: string;
+  index: number;
+  total: number;
+  summaryLines: string[];
+  diffLines: string[];
+  actions: ConflictChoice[];
+}
+
 export interface SyncCommandDeps {
   rootDir?: string;
   runGit?: (args: string[], options: GitRunOptions) => Promise<GitResult>;
@@ -75,6 +84,16 @@ export interface SyncCommandDeps {
    * 缺省 = 无法判定编辑目标 → 跳过编辑模式确认（fail-open，不阻塞同步）。
    */
   getEditingTeamName?: () => string | null;
+  /**
+   * TUI 冲突差异视图展示回调（由命令装配层 commands/team.ts 注入）。
+   * 缺省 = 无 TUI 视图实现 → 走 RPC 降级路径（避免 sync 编排层值导入 ui 组件）。
+   */
+  showSyncDiffView?: (
+    ctx: ExtensionCommandContext,
+    input: SyncDiffDisplayInput
+  ) => Promise<ConflictOption | undefined>;
+  /** 差异文本 → 逻辑行（由命令装配层注入；缺省不进入 TUI 视图路径）。 */
+  normalizeDiffLines?: (diffText: string) => string[];
 }
 
 function buildContext(
@@ -515,7 +534,7 @@ export async function handleSyncCommand(
           if (!diff) continue;
           const choices = conflictChoices(diff.shape);
           progress.wait("decision", i + 1, conflictPaths.length);
-          const choice = await pickConflictChoice(ctx, diff, choices, i + 1, conflictPaths.length);
+          const choice = await pickConflictChoice(ctx, diff, choices, i + 1, conflictPaths.length, deps);
           if (!choice) {
             ctx.ui.notify("已取消，未做任何改动。", "info");
             return;
@@ -756,15 +775,18 @@ async function pickConflictChoice(
   diff: ConflictDiff,
   choices: ConflictChoice[],
   index: number,
-  total: number
+  total: number,
+  deps?: SyncCommandDeps
 ): Promise<ConflictOption | undefined> {
-  if (ctx.mode === "tui") {
-    return showSyncDiffView(ctx, {
+  const showView = deps?.showSyncDiffView;
+  const normalize = deps?.normalizeDiffLines;
+  if (ctx.mode === "tui" && showView && normalize) {
+    return showView(ctx, {
       path: diff.path,
       index,
       total,
       summaryLines: conflictSummaryLines(diff),
-      diffLines: normalizeDiffLines(diff.diffText),
+      diffLines: normalize(diff.diffText),
       actions: choices,
     });
   }
