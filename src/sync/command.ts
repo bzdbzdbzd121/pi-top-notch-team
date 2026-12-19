@@ -789,9 +789,3 @@ function conflictSummaryLines(diff: ConflictDiff): string[] {
   lines.push(diff.remoteExists ? `  云端版本：${diff.remoteSize} 字节` : "  云端版本：已删除");
   return lines;
 }
-
-/** 供团队会话白名单/帮助引用（保持单一事实来源）。 */
-export const SYNC_USAGE = [
-  "  /team sync              与云端双向同步（首次运行会引导配置仓库地址）",
-  "  /team sync status       查看云同步状态（不推送、不改团队文件与工作区；读取云端并更新 .git 内对象/远端跟踪引用，不写 FETCH_HEAD）",
-].join("\n");

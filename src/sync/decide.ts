@@ -12,7 +12,6 @@ import { tmpdir } from "node:os";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import type { ConflictOption } from "./classify";
 import {
-  listConflicts,
   runLocalGit,
   type PlanSnapshot,
   type SyncContext,
@@ -504,9 +503,4 @@ export function formatFinalPlanSummary(
   // 归档目录与 apply.ts 的 syncConflictsDir 同规则（本模块不依赖 apply，避免循环引用）
   lines.push(`  被放弃的一侧留档到：${join("<dataDir>", "sync-conflicts")}`);
   return lines.join("\n");
-}
-
-/** 计划中需要决策的冲突路径（调用点便捷封装）。 */
-export function conflictPathsOf(plan: SyncPlan): string[] {
-  return listConflicts(plan).map((c) => c.path);
 }

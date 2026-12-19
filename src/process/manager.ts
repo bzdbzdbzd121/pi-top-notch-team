@@ -82,18 +82,6 @@ export function createProcessManager(
   const operationalStates = new Map<string, MemberOperationalState>();
 
   /**
-   * Prune crash timestamps older than the tracking window,
-   * then return the count within the window.
-   */
-  function pruneCrashCount(name: string): number {
-    const now = Date.now();
-    const timestamps = crashTimestamps.get(name) ?? [];
-    const recent = timestamps.filter((t) => now - t < restartWindowMs);
-    crashTimestamps.set(name, recent);
-    return recent.length;
-  }
-
-  /**
    * Record a crash timestamp, prune old entries, and return { exceeded, count }.
    * count is the number of crashes within the sliding window (including current).
    */
@@ -207,7 +195,7 @@ export function createProcessManager(
         return;
       }
 
-      // Use the count from recordCrash directly (avoid redundant pruneCrashCount call)
+      // Use the count returned by recordCrash directly (no separate prune call)
       const delayMs = getBackoffDelay(count);
       const attempt = count;
 

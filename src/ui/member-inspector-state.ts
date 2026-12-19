@@ -841,18 +841,6 @@ export function applyAssistantDelta(live: LiveAssistantMessage, delta: any): voi
   }
 }
 
-/**
- * True when two messages render identically (role + content equality). Used
- * to confirm that a pending completion has landed in the fetched history —
- * the member process serializes everything, so reference equality is
- * impossible; message_end.message IS the object that get_messages returns,
- * so content equality is the precise signal.
- */
-function sameMessageContent(a: any, b: any): boolean {
-  if (!a || !b || a.role !== b.role) return false;
-  return JSON.stringify(a.content ?? null) === JSON.stringify(b.content ?? null);
-}
-
 // ── Body line building ─────────────────────────────────────
 
 export interface BuildBodyOptions {
@@ -1253,8 +1241,8 @@ export function isSinceOnMainChain(
 // ── P4 R5: reconcilePending 内容哈希化（O(p×m) stringify → O(p+m)）──
 
 /**
- * 消息内容键：role + content 序列化。与 sameMessageContent 的判定语义
- * 完全一致（role 相等 + content 严格相等），仅把比较预计算成可索引的键。
+ * 消息内容键：role + content 序列化。role 相等 + content 严格相等，
+ * 把比较预计算成可索引的键。
  */
 export function messageContentKey(m: unknown): string {
   const mm = m as any;
@@ -1633,14 +1621,6 @@ export function buildHeaderLine(
   return truncateLine(parts.join(" "), width);
 }
 
-// ── Footer line building ───────────────────────────────────
-
-export function stateIcon(state: MemberOpState): string {
-  // v2.2 图标微调（用户三次确认）：working → 💭（默认色，与 thinking 同图标靠
-  // 颜色区分——浮窗 footer 同理）；list_members 保持 D5 裁决的图标不改。
-  return state === "working" ? "💭" : state === "compacting" ? "🗜" : state === "idle" ? "✅" : state === "crashed" ? "💥" : "⏹";
-}
-
 // ── Inspector State ────────────────────────────────────────
 
 /**
@@ -1872,9 +1852,8 @@ export class MemberInspectorState {
    * completions are tolerated). Unconfirmed entries are kept.
    *
    * P4-R5: 预计算消息内容键索引（Map<key, 升序下标>），单次 stringify 即可
-   * 定位全部候选——O(p×m) → O(p+m)。语义与逐对 sameMessageContent 完全
-   * 等价（键 = role + content 序列化）；“取 < scanBound 的最大下标”与旧
-   * 向后扫描首个匹配一致。
+   * 定位全部候选——O(p×m) → O(p+m)。键 = role + content 序列化；
+   * “取 < scanBound 的最大下标”与旧向后扫描首个匹配一致。
    */
   reconcilePending(name: string, messages: any[]): void {
     const tab = this.tabs.find((t) => t.name === name);

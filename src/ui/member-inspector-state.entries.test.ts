@@ -178,7 +178,7 @@ describe("P4 entries: since-on-main-chain detection", () => {
 // ── R5: reconcilePending 哈希化（O(p×m) stringify → O(p+m)）──
 
 describe("P4 R5: content hashing", () => {
-  it("messageContentKey：role + content 序列化（与 sameMessageContent 语义一致）", () => {
+  it("messageContentKey：role + content 序列化", () => {
     const a = { role: "assistant", content: [{ type: "text", text: "hi" }], timestamp: 1 };
     const b = { role: "assistant", content: [{ type: "text", text: "hi" }], timestamp: 2 };
     const c = { role: "user", content: [{ type: "text", text: "hi" }], timestamp: 1 };

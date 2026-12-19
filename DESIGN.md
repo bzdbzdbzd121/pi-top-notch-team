@@ -1722,7 +1722,7 @@ tracker 生命周期随 widget install/uninstall（onSessionStart / onSessionEnd
 - 整行重建（O(N)，不做段级局部重绘，D8）；单行布局测试覆盖 0–160 列、中文/emoji/ANSI/组合字符、resize-only 重排、稳定排序、隐藏成员崩溃提升与精确溢出计数。
 - **v2 同图标同色语义**：tool-calling ↔ executing 切换 styled 输出完全相同 → 渲染闸门正确跳过 setWidget（视觉无差异 = 无需重绘，恰是 N1 语义）；两 phase 保持结构独立（多流优先级 D5 与签名区分），未来恢复显示差异时结构无需重建
 - **v2.2 同图标异色语义**：working 💭（默认色）与 thinking 💭（accent）同图标——颜色是唯一区分；渲染闸门键为 styled 行（含颜色），正确捕获 working↔thinking 双向切换（B1 颜色盲区守卫测试锁定，见 §20 N1 行）
-- **浮窗同步（R3）**：Member Inspector `stateIcon()` working → 💭（footer 消费点，v2.2 同步；与 thinking 同 💭 靠颜色区分）；toolCall 摘要行 🔧 与 thinking 💭 标签语义一致不改
+- **浮窗同步（R3）**：Member Inspector 曾以 `stateIcon()` 同步 working → 💭（旧文档误称其为 footer 消费点；该函数无调用，阶段 1 已删除；与 thinking 同 💭 靠颜色区分）；toolCall 摘要行 🔧 与 thinking 💭 标签语义一致不改
 - **list_members（D5 用户裁决）**：文本输出 working 图标 💦——**独立保持不改**（v2.1/v2.2 均未点名，状态栏兜底与浮窗已两次变更为 💭）
 
 ### 防卡死三层兜底
@@ -1754,12 +1754,12 @@ tracker 生命周期随 widget install/uninstall（onSessionStart / onSessionEnd
 | executing 图标 | ⚙（warning） | **🔧（warning，与 tool-calling 同）**——视觉不区分、结构仍独立；快速工具 <120ms 窗口吞没场景信息损失降为零（R1 次生症状消解） |
 | output 图标 | 📤（success） | **✍（success）** |
 | 签名（N1 调度侧） | `logical\|phase\|toolName\|秒取整时长` | **`logical\|phase`**——事件路径不再读时钟 |
-| 浮窗（Member Inspector） | footer working 🔧 | **🧱**（stateIcon 消费点；toolCall 摘要行 🔧 / thinking 💭 标签语义一致不改） |
+| 浮窗（Member Inspector） | footer working 🔧 | **🧱**（原 stateIcon，已删除；toolCall 摘要行 🔧 / thinking 💭 标签语义一致不改） |
 | list_members 文本 | working 🔧 | **💦**（D5 用户裁决——文本消息与状态栏区分） |
 | bugfix 方案（耗时/工具名修复、sticky） | 未实施（git 实证），零回滚 | **废弃**：仅文档记录决策演变；R1 次生症状（快速工具 executing 不渲染）在 v2 下信息损失降为零 |
 | 保留不动 | 节流/渲染闸门/轮询（N2/N3）/防卡死三层兜底/N6 护栏/overlay 优先级/百分比 | 全部保留 |
-| **v2.1 图标微调（用户二次确认）** | v2 状态：working 兜底 🧱、output ✍ | **output 💬（success 不变）、working 兜底 💦（默认色）——状态栏/浮窗 stateIcon/list_members 三处统一 💦**；仅字符替换，颜色/结构/闸门语义零变化 |
-| **v2.2 图标微调（用户三次确认）** | v2.1 状态：working 兜底 💦、output 💬 | **working 兜底 💦→💭（默认色）——与 thinking 💭 同图标靠颜色区分（默认 vs accent），渲染闸门（styled 含颜色）正确捕获 working↔thinking 双向切换（B1 颜色盲区守卫测试）；output 💬→✏（U+270F，去 VS16，success 不变）；浮窗 stateIcon 同步 💭；list_members 保持 💦 不改**；仅字符替换，颜色/结构/闸门语义零变化 |
+| **v2.1 图标微调（用户二次确认）** | v2 状态：working 兜底 🧱、output ✍ | **output 💬（success 不变）、working 兜底 💦（默认色）——状态栏/浮窗 stateIcon（后删除）/list_members 三处统一 💦**；仅字符替换，颜色/结构/闸门语义零变化 |
+| **v2.2 图标微调（用户三次确认）** | v2.1 状态：working 兜底 💦、output 💬 | **working 兜底 💦→💭（默认色）——与 thinking 💭 同图标靠颜色区分（默认 vs accent），渲染闸门（styled 含颜色）正确捕获 working↔thinking 双向切换（B1 颜色盲区守卫测试）；output 💬→✏（U+270F，去 VS16，success 不变）；浮窗 stateIcon（后删除）同步 💭；list_members 保持 💦 不改**；仅字符替换，颜色/结构/闸门语义零变化 |
 
 测试影响（v2 落实）：删除 D10（5 例）/P1/P2/A1（4 例）/phaseSince（2 例）/耗时格式（1 例）/秒边界（1 例）共 13 例；新增 start/update 等价断言、tool-calling↔executing 同视觉闸门去重断言、显示纯净断言（无 `\d+`/省略号/工具名）；N6 风暴护栏保持（setWidget 有界且非零）。
 
@@ -1831,7 +1831,7 @@ tracker 生命周期随 widget install/uninstall（onSessionStart / onSessionEnd
 | 性能验证 | 无专项断言 | **N6 性能护栏**：事件风暴断言 + 双向去重断言 + 单帧成本实测 + 无泄漏 |
 | 其余（数据来源、状态设计、显示方案、D1–D13 裁决、阶段边界） | — | 全部不变（D1–D13 裁决记录见 §19 与上表；N 系列为实现细节与验收标准，不构成新裁决、不与之冲突） |
 | 可选增强 | O1 时长 tick / 增强 B | 维持可选（**O1 随 v2 撤销**——耗时显示删除后失去载体；增强 B 保留 30s 兜底；O3 窗口参数一次性校准；O4 超宽缓解） |
-| **v2 纯减法简化（用户确认）** | 状态栏含耗时 + 工具名（D10 截断） | **只保留图标+label+百分比**：tracker 删 3 字段（toolName/toolNameTruncated/phaseSince）+ D10/P1/P2/A1 + start/update 合并；widget 删 formatDuration/时长/工具名渲染，签名 `logical|phase`；图标矩阵最终态（working 💭 默认 / tool-calling+executing 🔧 warning / output ✏ success，v2.2 微调后）；浮窗 stateIcon 💭；list_members 💦（D5，独立保持）；节流/闸门/轮询/防卡死/N6 全部保留；bugfix 方案废弃零回滚（仅文档记录，见 §19 决策演变表） |
+| **v2 纯减法简化（用户确认）** | 状态栏含耗时 + 工具名（D10 截断） | **只保留图标+label+百分比**：tracker 删 3 字段（toolName/toolNameTruncated/phaseSince）+ D10/P1/P2/A1 + start/update 合并；widget 删 formatDuration/时长/工具名渲染，签名 `logical|phase`；图标矩阵最终态（working 💭 默认 / tool-calling+executing 🔧 warning / output ✏ success，v2.2 微调后）；浮窗 stateIcon（后删除）💭；list_members 💦（D5，独立保持）；节流/闸门/轮询/防卡死/N6 全部保留；bugfix 方案废弃零回滚（仅文档记录，见 §19 决策演变表） |
 | 输入键位协议修复（场景 K/L，§17） | 字符插入无 CSI-u 解码；Ctrl+Enter 无 legacy 回退 | 插入路径经 `decodePrintableKey`（O(1) 单次正则，每键一次，性能零影响、无渲染路径变更）；alt+enter 双绑定 + `\n` 兜底；完整键位约束表/解码纪律/防误修复说明见 §17 |
 
 ### 风险与对策（性能视角）
