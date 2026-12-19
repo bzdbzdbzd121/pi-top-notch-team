@@ -21,6 +21,7 @@ import type { MessageCoalescer } from "../channel/message-coalescer";
 import { mkdirSync } from "node:fs";
 import { transitionState } from "../session/state-machine";
 import { detectDuplicateStart } from "../process/duplicate-start";
+export { detectDuplicateStart, type DuplicateStartBlock } from "../process/duplicate-start";
 import { ensureSharedContextFile } from "../session/shared-context";
 
 /**

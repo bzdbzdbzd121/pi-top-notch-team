@@ -10,12 +10,22 @@ import {
   resolveIdleRelease,
   describeIdleReleaseSetting,
 } from "./resolve-idle-release";
+import * as idleReleaseConstants from "./idle-release-constants";
 
 function makeSettings(partial?: Partial<TeamSettings>): TeamSettings {
   return { ...structuredClone(DEFAULT_SETTINGS), ...partial };
 }
 
 describe("resolveIdleRelease", () => {
+  it("复用 idle-release-constants 叶子（同一绑定，无独立副本）", () => {
+    expect(normalizeIdleReleaseMinutes).toBe(idleReleaseConstants.normalizeIdleReleaseMinutes);
+    expect(IDLE_RELEASE_AVAILABLE).toBe(idleReleaseConstants.IDLE_RELEASE_AVAILABLE);
+    expect(DEFAULT_IDLE_RELEASE_MINUTES).toBe(idleReleaseConstants.DEFAULT_IDLE_RELEASE_MINUTES);
+    expect(MIN_IDLE_RELEASE_MINUTES).toBe(idleReleaseConstants.MIN_IDLE_RELEASE_MINUTES);
+    expect(MAX_IDLE_RELEASE_MINUTES).toBe(idleReleaseConstants.MAX_IDLE_RELEASE_MINUTES);
+    expect(DEFAULT_IDLE_RELEASE_ENABLED).toBe(idleReleaseConstants.DEFAULT_IDLE_RELEASE_ENABLED);
+  });
+
   it("缺省设置 → 默认开启 + 30 分钟（阶段 3，方案 §4.13）", () => {
     expect(resolveIdleRelease(undefined)).toEqual({
       enabled: true,
