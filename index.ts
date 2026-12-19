@@ -56,6 +56,7 @@ import {
 import { splitModelRef } from "./src/settings/resolve-model";
 import { createMessageChannel } from "./src/setup/message-channel";
 import { createGatewayWiring } from "./src/setup/gateway-wiring";
+import { createOverviewSessionController } from "./src/setup/overview-wiring";
 import {
   blockNonMarkdownWrite,
   blockSharedContextWrite,
@@ -94,7 +95,6 @@ import { latestTeamModeHash, TEAM_GATEWAY, teamModeMessage } from "./src/tools/t
 import { getSharedContextPath } from "./src/session/shared-context";
 import { formatMemberRosterLines } from "./src/prompts/member-roster";
 import { openMemberInspector, type MemberInspectorHandle } from "./src/ui/member-inspector";
-import { createMemberOverviewStore, type MemberOverviewStore } from "./src/ui/member-overview-store";
 import {
   registerStartTeamSessionTool,
   registerStopTeamSessionTool,
@@ -215,24 +215,7 @@ export default function (pi: ExtensionAPI) {
 
   // ── Member Inspector (成员检视浮窗) ───────────────────────
   // Semantic traces live for a team session, including while the overlay is closed.
-  let overviewStore: MemberOverviewStore | null = null;
-  let overviewSessionId: string | null = null;
-  const clearOverview = () => {
-    overviewStore?.clear();
-    overviewStore = null;
-    overviewSessionId = null;
-  };
-  const syncOverviewSession = () => {
-    const session = getSessionState();
-    if (!session.active || !session.teamDefinition) return;
-    if (!overviewStore || overviewSessionId !== session.sessionId) {
-      clearOverview();
-      overviewStore = createMemberOverviewStore();
-      overviewSessionId = session.sessionId;
-    }
-    const names = session.teamDefinition.members.map(member => member.name);
-    overviewStore.syncMembers(names);
-  };
+  const overview = createOverviewSessionController();
   // Handle for the currently-open inspector overlay; null when closed.
   let inspectorHandle: MemberInspectorHandle | null = null;
 
@@ -264,19 +247,19 @@ export default function (pi: ExtensionAPI) {
       // Only during an active team session (decision #7: no reaction otherwise)
       if (!getSessionState().active) return;
       if (inspectorHandle?.isOpen()) return;
-      syncOverviewSession();
+      overview.syncOverviewSession();
       inspectorHandle = openMemberInspector(ctx, {
         getMembers: () => {
-          syncOverviewSession();
+          overview.syncOverviewSession();
           return getSessionState().teamDefinition?.members ?? [];
         },
         getHandle: (name: string) => teamCtx.getHandle(name),
         memberOpsStates,
         getActivity: (name) => activityTracker?.getActivity(name),
-        getRecentActions: (name) => overviewStore?.getRecentActions(name) ?? [],
-        getTimelineInfo: (name) => overviewStore?.getTimelineInfo(name) ?? { truncated: false, turns: [] },
-        getLastActivityAt: () => overviewStore?.getLastActivityAt(),
-        isCompacting: (name) => overviewStore?.isCompacting(name) ?? false,
+        getRecentActions: (name) => overview.getRecentActions(name),
+        getTimelineInfo: (name) => overview.getTimelineInfo(name),
+        getLastActivityAt: () => overview.getLastActivityAt(),
+        isCompacting: (name) => overview.isCompacting(name),
         // 阶段 2：浮窗直发到休眠成员 → 先唤醒再发送；控制命令对休眠成员 no-op。
         isReleased: (name) => sleepRegistry.isReleased(name, teamCtx.getHandle(name)),
         // 与工具层适配器同形态：透传 options（浮窗当前只传 name，但不得成为
@@ -466,7 +449,7 @@ export default function (pi: ExtensionAPI) {
         }
       }
       try {
-        if (overviewStore) overviewStore.onEvent(memberName, event);
+        overview.onEvent(memberName, event);
       } catch {
         /* isolate */
       }
@@ -524,7 +507,7 @@ export default function (pi: ExtensionAPI) {
       if (!alreadyRunning && isCurrent()) {
         // pi does not emit process_started. Reset display gates after a real
         // successful start, including manager-driven auto-restarts of this handle.
-        overviewStore?.onEvent(config.name, { type: "process_started" });
+        overview.onEvent(config.name, { type: "process_started" });
       }
     };
     return handle;
@@ -992,7 +975,7 @@ export default function (pi: ExtensionAPI) {
     // 保留供 /team resume）。必须无条件执行——不得包进下方 if (_session.active)
     // 团队会话条件内（无团队会话时同样要清，防止跨 /new 泄漏）。
     clearSessionSettingsMemory();
-    clearOverview();
+    overview.clearOverview();
     memberRunTracker.clearAll();
     const _session = getSessionState();
     if (_session.active) {
@@ -1281,7 +1264,7 @@ export default function (pi: ExtensionAPI) {
     registerTeamEditor(ui);
 
     // A repeated UI install must preserve traces for the same session identity.
-    syncOverviewSession();
+    overview.syncOverviewSession();
     // If already installed, skip
     if (teamStatusWidget) return;
     const session = getSessionState();
@@ -1334,7 +1317,7 @@ export default function (pi: ExtensionAPI) {
       activityTracker = null;
     }
 
-    clearOverview();
+    overview.clearOverview();
 
     // Close the Member Inspector if open
     inspectorHandle?.close();
@@ -1556,8 +1539,8 @@ ${TASK_DISPATCH_PROTOCOL_PROMPT}
     });
 
     // Trace lifecycle must not depend on whether a UI widget is installed.
-    if (session.active) syncOverviewSession();
-    else clearOverview();
+    if (session.active) overview.syncOverviewSession();
+    else overview.clearOverview();
 
     // Safety net: if widget wasn't installed by /team start (e.g., session resume),
     // install it here. Also clean up if session ended without /team stop.
