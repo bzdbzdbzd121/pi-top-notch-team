@@ -1,3 +1,4 @@
+import { unrefTimer } from "../shared/timers";
 import type { MemberOperationalState } from "../session/context";
 
 /**
@@ -90,12 +91,6 @@ export interface QuiescenceWaitOptions {
    * 「共享总预算用完」时及时交出诊断，而不是开一个新的等待窗口。
    */
   immediateOnly?: boolean;
-}
-
-function unrefTimer(timer: ReturnType<typeof setInterval> | ReturnType<typeof setTimeout>): void {
-  if (typeof (timer as NodeJS.Timeout).unref === "function") {
-    (timer as NodeJS.Timeout).unref();
-  }
 }
 
 /**

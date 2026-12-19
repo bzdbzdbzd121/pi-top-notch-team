@@ -15,6 +15,7 @@
  *    认证/权限、仓库不存在、地址不一致）→ 恰好一次通知 + 修法；需人工 → 静默（留给命令处理）。
  *  - **无用户在场的 UI**（rpc/json/print）→ 静默降级：不检测、不通知、不抛错。
  */
+import { unrefTimer } from "../shared/timers";
 import { existsSync } from "node:fs";
 import { sameRemoteUrl } from "./remote-url";
 import { getRootDir } from "../config";
@@ -113,7 +114,7 @@ async function runDetached(session: DetectSession, options: DetectOptions): Prom
   const deadline = new Promise<void>((resolve) => {
     timer = setTimeout(resolve, hardTimeoutMs);
     // 不持有事件循环（与批屏障/等待轮询同一纪律）
-    (timer as unknown as { unref?: () => void }).unref?.();
+    unrefTimer(timer);
   });
 
   try {

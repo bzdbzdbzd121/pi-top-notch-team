@@ -24,6 +24,7 @@
  * three bytes in UTF-8, so string length understates the traffic by ~10%.
  */
 
+import { unrefTimer } from "../shared/timers";
 import { CYCLE_CHARS } from "./border-gradient";
 
 /** Set to `0`, `false` or `off` to keep the static gradient and create no timer. */
@@ -155,12 +156,8 @@ export function createBorderAnimator(deps: AnimatorDeps = {}): BorderAnimator {
       if (timer !== null) return;
       timer = startTimer(tick, frameMs);
       // Never hold the event loop open for an animation (pi may be shutting down).
-      const handle = timer as { unref?: () => void } | null;
-      try {
-        handle?.unref?.();
-      } catch {
-        // Fail-open: unref is an optimisation, not a correctness requirement.
-      }
+      // Fail-open: unref is an optimisation, not a correctness requirement.
+      unrefTimer(timer);
     },
 
     noteRendered() {

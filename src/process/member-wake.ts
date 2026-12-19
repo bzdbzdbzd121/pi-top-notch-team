@@ -1,3 +1,4 @@
+import { unrefTimer } from "../shared/timers";
 import { errorMessage } from "../shared/errors";
 import { existsSync } from "node:fs";
 import { idleReleaseDebug, isIdleReleaseDebugEnabled } from "./idle-release-debug";
@@ -379,9 +380,7 @@ export function createMemberWakeService(deps: MemberWakeDeps): MemberWakeService
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<"timeout">((resolve) => {
       timer = setTimeout(() => resolve("timeout"), budgetMs);
-      if (typeof (timer as NodeJS.Timeout).unref === "function") {
-        (timer as NodeJS.Timeout).unref();
-      }
+      unrefTimer(timer);
     });
     let startResult: "started" | "timeout" | "rejected";
     try {

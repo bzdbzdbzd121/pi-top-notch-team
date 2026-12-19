@@ -1,3 +1,4 @@
+import { unrefTimer } from "../shared/timers";
 import { errorMessage } from "../shared/errors";
 import { matchesKey, Key, visibleWidth, CURSOR_MARKER } from "@earendil-works/pi-tui";
 // CSI-u 解码纪律：任何字符插入路径必须经 decodePrintableKey（与 pi 主输入框
@@ -554,7 +555,7 @@ export class MemberInspectorComponent {
       this.syncTimelineTimer();
     }, delay);
     // Never hold the process open for a repaint.
-    (this.timelineTimer as { unref?: () => void } | null)?.unref?.();
+    unrefTimer(this.timelineTimer);
   }
 
   private scheduleFlush(delay: number = REFRESH_THROTTLE_MS): void {

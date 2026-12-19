@@ -1,3 +1,4 @@
+import { unrefTimer } from "../shared/timers";
 import { errorMessage } from "../shared/errors";
 import type { MemberProcessHandle } from "../process/member-process";
 import { transitionState } from "../session/state-machine";
@@ -380,7 +381,7 @@ export function createAutoCompactRuntime(
         // initial timer was already unref'd; the rearm must match).
         const schedulePoll = (): NodeJS.Timeout => {
           const t = setTimeout(pollOnce, WAIT_COMPACTION_POLL_MS);
-          if (typeof t.unref === "function") t.unref();
+          unrefTimer(t);
           return t;
         };
         const pollOnce = async (): Promise<void> => {

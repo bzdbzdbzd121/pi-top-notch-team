@@ -1,3 +1,4 @@
+import { unrefTimer } from "../shared/timers";
 import { errorMessage } from "../shared/errors";
 import type { TeamSettings } from "../settings/settings";
 import { resolveIdleRelease } from "../settings/resolve-idle-release";
@@ -442,8 +443,7 @@ export function createIdleReleaseService(deps: IdleReleaseDeps): IdleReleaseServ
         });
       }, pollMs);
       // 不持有事件循环：会话结束后残留的定时器不得让进程无法退出。
-      const maybe = timerHandle as unknown as { unref?: () => void };
-      if (typeof maybe?.unref === "function") maybe.unref();
+      unrefTimer(timerHandle);
     },
 
     stop() {

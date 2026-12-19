@@ -12,6 +12,7 @@
  *  - **fail-open**：所有 UI 调用都在 try/catch 内；`ui`/`setStatus` 缺失时全部 no-op。
  *  - **可注入**：`now`/`setInterval`/`clearInterval` 可注入，便于单测与假定时器。
  */
+import { unrefTimer } from "../shared/timers";
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 
 /** 状态栏键名（与既有 `team-members-running`、`tl-pre-dispatch-guard` 等互不覆盖）。 */
@@ -155,11 +156,7 @@ export function createSyncProgress(ui: SyncProgressUi, options?: SyncProgressOpt
     // 句柄先登记再 unref：unref 抛错时定时器仍可被 end()/wait() 清理
     //（否则未 unref 的 interval 会阻止进程退出，且再无句柄可清）。
     timer = handle;
-    try {
-      (handle as { unref?: () => void } | undefined)?.unref?.();
-    } catch {
-      /* unref 失败：句柄已登记，clearInterval 仍然有效 */
-    }
+    unrefTimer(handle);
   };
 
   return {

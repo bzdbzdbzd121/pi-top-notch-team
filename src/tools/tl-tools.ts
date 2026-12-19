@@ -1,3 +1,4 @@
+import { unrefTimer } from "../shared/timers";
 import { errorMessage } from "../shared/errors";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { ProcessManager } from "../process/manager";
@@ -1113,9 +1114,7 @@ export async function waitForAllIdle(
     // Do not keep the process alive for the poll if the tool call is
     // abandoned (e.g. session teardown / Esc while the wait runs) — matches
     // the batch barrier's waitForMembersIdle (fixes the polling leak).
-    if (typeof (pollTimer as NodeJS.Timeout).unref === "function") {
-      (pollTimer as NodeJS.Timeout).unref();
-    }
+    unrefTimer(pollTimer);
   });
 }
 
@@ -1306,9 +1305,7 @@ function waitForMembersIdle(
     }, BARRIER_WAIT_POLL_MS);
     // Do not keep the process alive just for the poll if the tool call is
     // abandoned (e.g. session teardown while the barrier waits).
-    if (typeof (poll as NodeJS.Timeout).unref === "function") {
-      (poll as NodeJS.Timeout).unref();
-    }
+    unrefTimer(poll);
   });
 }
 
@@ -1537,9 +1534,7 @@ async function drainQueueWithBudget(queue: MessageQueue, budgetMs: number): Prom
       queue.drain(),
       new Promise<void>((resolve) => {
         timer = setTimeout(resolve, budgetMs);
-        if (typeof (timer as NodeJS.Timeout).unref === "function") {
-          (timer as NodeJS.Timeout).unref();
-        }
+        unrefTimer(timer);
       }),
     ]);
   } finally {
