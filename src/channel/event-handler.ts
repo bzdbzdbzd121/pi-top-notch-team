@@ -1,4 +1,5 @@
 import { errorMessage } from "../shared/errors";
+import { isMemberRpcEvent, type MemberRpcEvent, type RpcMessage } from "../process/rpc-types";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { MemberProcessHandle } from "../process/member-process";
 import { transitionState } from "../session/state-machine";
@@ -73,7 +74,7 @@ export interface EventHandlerDeps {
    * live partial message locally. Must be cheap — it fires on
    * high-frequency events like message_update.
    */
-  onMemberActivity?: (memberName: string, event: any) => void;
+  onMemberActivity?: (memberName: string, event: MemberRpcEvent) => void;
   /**
    * Member process handles by name (Phase 1). Powers the get_state query
    * after prompt rejections and the compaction_end flush dispatch. Absent =
@@ -173,11 +174,14 @@ export function parseTeamMessageTag(
 
 // ── Helper: extract assistant text from message_end event ──
 
-function extractAssistantText(message: any): string {
+function extractAssistantText(message: RpcMessage): string {
   if (typeof message.content === "string") return message.content;
   if (Array.isArray(message.content)) {
     return message.content
-      .map((c: any) => (typeof c === "object" ? c.text ?? "" : String(c)))
+      .map((c) => {
+        if (typeof c === "object" && c !== null) return c.text ?? "";
+        return String(c);
+      })
       .join(" ");
   }
   return "";
@@ -269,7 +273,7 @@ function scheduleAutoReply(memberName: string, deps: EventHandlerDeps): void {
 export function createMemberEventHandler(
   memberName: string,
   deps: EventHandlerDeps
-): (event: any) => void {
+): (event: unknown) => void {
   // Per-member state-event generation (review fix 建议 2): bumped on every
   // state-affecting event (agent_start / agent_end / process_exit /
   // process_error). The async rejection correction captures it at rejection
@@ -277,7 +281,8 @@ export function createMemberEventHandler(
   // / a crash) owns the state while the get_state answer was in flight.
   let stateGeneration = 0;
 
-  return (event: any) => {
+  return (event: unknown) => {
+    if (!isMemberRpcEvent(event)) return;
     const {
       memberOpsStates: states,
       messageQueue: mq,
@@ -482,9 +487,10 @@ export function createMemberEventHandler(
       // Always use the stored corr from lpc as ground truth — the member's
       // own corr tag is unreliable and often wrong. Set correlationId on the
       // TeamMessage object so sendToTl uses it directly (bypassing content parsing).
-      let content = teamMsg.content;
+      const to = typeof teamMsg.to === "string" ? teamMsg.to : "";
+      let content = typeof teamMsg.content === "string" ? teamMsg.content : "";
       let correlationId: string | undefined;
-      if (teamMsg.to === "tl") {
+      if (to === "tl") {
         const stored = lpc.get(trueFrom);
         if (stored) {
           correlationId = stored;
@@ -501,7 +507,7 @@ export function createMemberEventHandler(
       mq.enqueue({
         id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         from: trueFrom,
-        to: teamMsg.to,
+        to,
         subject: teamMsg.subject,
         content,
         correlationId,
@@ -550,14 +556,14 @@ export function createMemberEventHandler(
 
     // Handle process exit
     if (event.type === "process_exit") {
-      const exitMemberName = event.memberName;
+      const exitMemberName = event.memberName ?? memberName;
       // Bump the state-generation (see agent_start).
       stateGeneration++;
       // Clean up auto-reply tracking for this member
       cancelPendingAutoReply(exitMemberName, deps);
       deps.perTurnReplied?.delete(exitMemberName);
 
-      const exitCode: number | null = event.exitCode;
+      const exitCode: number | null = event.exitCode ?? null;
       const isNormalExit =
         exitCode === null || exitCode === 0 || exitCode === 143;
 
@@ -613,7 +619,7 @@ export function createMemberEventHandler(
     }
 
     if (event.type === "process_error") {
-      const errMemberName = event.memberName;
+      const errMemberName = event.memberName ?? memberName;
       // Bump the state-generation (see agent_start).
       stateGeneration++;
       // Clean up auto-reply tracking

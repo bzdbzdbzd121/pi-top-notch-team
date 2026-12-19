@@ -1,3 +1,4 @@
+import { isMemberRpcEvent, type MemberRpcEvent, type RpcMessage } from "../process/rpc-types";
 export type OverviewActionKind =
   | "thinking" | "output" | "read" | "modify" | "tool"
   | "complete" | "compacting" | "crashed" | "stopped";
@@ -35,7 +36,7 @@ export interface MemberOverviewStoreOptions {
 }
 
 export interface MemberOverviewStore {
-  onEvent(name: string, event: any): boolean;
+  onEvent(name: string, event: unknown): boolean;
   getRecentActions(name: string): readonly OverviewAction[];
   /** Confirmed member-side compaction, independent of dispatch reservations. */
   isCompacting(name: string): boolean;
@@ -101,7 +102,7 @@ function shortToolName(value: unknown): string | undefined {
 function classify(name: unknown): OverviewActionKind {
   return name === "read" ? "read" : name === "write" || name === "edit" ? "modify" : "tool";
 }
-function failed(event: any): boolean {
+function failed(event: MemberRpcEvent | RpcMessage): boolean {
   return event.isError === true || event.success === false || event.aborted === true ||
     Boolean(event.error) || Boolean(event.errorMessage);
 }
@@ -249,7 +250,7 @@ export function createMemberOverviewStore(options: MemberOverviewStoreOptions = 
     // The live compaction flag changed even if its old trail entry was evicted.
     return true;
   }
-  function execution(m: Member, event: any, end: boolean): boolean {
+  function execution(m: Member, event: MemberRpcEvent | RpcMessage, end: boolean): boolean {
     const id = toolId(event.toolCallId);
     const existing = id ? m.tools.get(id) : undefined;
     if (end) return update(existing, { status: failed(event) ? "error" : existing?.action.status === "error" ? "error" : "done" });
@@ -265,7 +266,7 @@ export function createMemberOverviewStore(options: MemberOverviewStoreOptions = 
 
   return {
     onEvent(name, event) {
-      if (!event || typeof event !== "object" || typeof event.type !== "string") return false;
+      if (!isMemberRpcEvent(event)) return false;
       const type = event.type;
       // get_state is member-side evidence. get_session_stats is not: its query
       // runs while dispatch temporarily reserves the logical compacting state.
@@ -290,7 +291,7 @@ export function createMemberOverviewStore(options: MemberOverviewStoreOptions = 
       }
       if (type === "process_exit" || type === "process_error") {
         if (m.dead) return false;
-        const normal = type === "process_exit" && [0, 143, null].includes(event.exitCode);
+        const normal = type === "process_exit" && [0, 143, null].includes(event.exitCode ?? null);
         close(m, normal ? "done" : "error", true);
         closeTurn(m);
         m.blocks.clear();
@@ -346,8 +347,9 @@ export function createMemberOverviewStore(options: MemberOverviewStoreOptions = 
       }
       if (type !== "message_update" || m.messageClosed) return false;
       const d = event.assistantMessageEvent;
-      const index = d?.contentIndex;
-      if (!Number.isSafeInteger(index) || index < 0) return false;
+      if (!d || typeof d.type !== "string") return false;
+      const index = d.contentIndex;
+      if (typeof index !== "number" || !Number.isSafeInteger(index) || index < 0) return false;
       if (d.type === "toolcall_start" || d.type === "toolcall_delta" || d.type === "toolcall_end") {
         // RPC strips partial on streaming updates. If no ID is observable, wait
         // for toolcall_end/tool_execution_start rather than guessing by position.

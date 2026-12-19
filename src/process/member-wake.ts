@@ -1,4 +1,5 @@
 import { unrefTimer } from "../shared/timers";
+import { isMemberRpcEvent } from "./rpc-types";
 import { safeCall, createWarn } from "../shared/fail-open";
 import { errorMessage } from "../shared/errors";
 import { existsSync } from "node:fs";
@@ -101,7 +102,7 @@ export interface MemberWakeService {
    * 生命周期观察：`process_exit` / `process_error` 时静默结算该成员 outbox
    * （等待链结算为未送达）；真正的失败通知由唤醒流程自己发，避免重复。
    */
-  onMemberEvent(name: string, event: any): void;
+  onMemberEvent(name: string, event: unknown): void;
   /**
    * 会话结束/新会话：递增 epoch 让在飞唤醒在下一个 await 边界中止（停掉迟到进程）。
    * outbox 与休眠登记由 registry.clearAll() 统一清空。
@@ -557,8 +558,8 @@ export function createMemberWakeService(deps: MemberWakeDeps): MemberWakeService
       return true;
     },
 
-    onMemberEvent(name: string, event: any): void {
-      if (!event) return;
+    onMemberEvent(name: string, event: unknown): void {
+      if (!isMemberRpcEvent(event)) return;
       if (event.type !== "process_exit" && event.type !== "process_error") return;
       // 进程已退出：唤醒不可能再成功，静默结算待发消息的等待链
       // （失败通知由唤醒流程自己发，避免同一次失败两条通知）。

@@ -2,6 +2,7 @@ import { errorMessage } from "../shared/errors";
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { listMemberSessionFiles } from "./member-session";
+import { isMemberRpcEvent, isRpcResponseEvent, type MemberRpcEvent, type RpcResponse } from "./rpc-types";
 import type { PeerMessagingMode } from "../settings/resolve-peer-messaging";
 import { MAX_COMMAND_SIZE } from "../shared/limits";
 import { utf8Bytes } from "../shared/utf8";
@@ -125,7 +126,7 @@ export function createMemberProcess(
   // Becomes true after the first successful start. Subsequent (re)starts then
   // resume the persisted session so a crash auto-restart does not lose context.
   let startedOnce = false;
-  const eventHandlers: Array<(event: any) => void> = [];
+  const eventHandlers: Array<(event: MemberRpcEvent) => void> = [];
 
   // Write queue for handling backpressure (drain event)
   let pendingWrites: string[] = [];
@@ -192,7 +193,7 @@ export function createMemberProcess(
     }
   }
 
-  function notifyHandlers(event: any) {
+  function notifyHandlers(event: MemberRpcEvent) {
     for (const handler of eventHandlers) {
       try {
         handler(event);
@@ -211,7 +212,7 @@ export function createMemberProcess(
       return { name, pid, status };
     },
 
-    onEvent(handler: (event: any) => void) {
+    onEvent(handler: (event: MemberRpcEvent) => void) {
       eventHandlers.push(handler);
     },
 
@@ -225,9 +226,9 @@ export function createMemberProcess(
 
     sendCommandAndWait(
       command: object,
-      matchFn: (event: any) => boolean,
+      matchFn: (event: MemberRpcEvent) => boolean,
       timeoutMs: number = 15000
-    ): Promise<any> {
+    ): Promise<RpcResponse> {
       if (!child || status !== "running") {
         return Promise.reject(new Error(`Member "${name}" is not running`));
       }
@@ -254,10 +255,10 @@ export function createMemberProcess(
           reject(new Error(`Command to "${name}" timed out after ${timeoutMs}ms`));
         }, timeoutMs);
 
-        function handler(event: any) {
+        function handler(event: MemberRpcEvent) {
           if (settled) return;
           try {
-            if (event.type === "response" && event.id === id && matchFn(event)) {
+            if (isRpcResponseEvent(event) && event.id === id && matchFn(event)) {
               settled = true;
               cleanup();
               resolve(event);
@@ -377,13 +378,13 @@ export function createMemberProcess(
           const trimmed = line.trim();
           if (!trimmed) continue;
           try {
-            const event = JSON.parse(trimmed);
+            const parsed: unknown = JSON.parse(trimmed);
             // Resolve ready promise on first valid JSON event (indicates RPC is up)
             if (!readyResolved) {
               readyResolved = true;
               resolveReady();
             }
-            notifyHandlers(event);
+            if (isMemberRpcEvent(parsed)) notifyHandlers(parsed);
           } catch {
             // Not valid JSON, skip (only log first few for debugging)
             if (trimmed.length < 200 && !trimmed.startsWith("{")) {

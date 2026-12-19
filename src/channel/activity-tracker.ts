@@ -1,3 +1,4 @@
+import { isMemberRpcEvent } from "../process/rpc-types";
 // ── Constants ──────────────────────────────────────────────
 
 /**
@@ -151,10 +152,11 @@ function finalize(
  */
 export function applyActivityEvent(
   state: MemberActivity,
-  event: any,
+  event: unknown,
   now: number
 ): MemberActivity {
-  const type = typeof event?.type === "string" ? event.type : "";
+  if (!isMemberRpcEvent(event)) return state;
+  const type = event.type;
 
   // Idle gate: events arriving after agent_end belong to the finished turn
   // (delayed delivery) — discard until the next agent_start. Never-started
@@ -185,7 +187,8 @@ export function applyActivityEvent(
 
     case "message_update": {
       const sub = event?.assistantMessageEvent?.type;
-      const stream = typeof sub === "string" ? STREAM_BY_SUBTYPE[sub] : undefined;
+      if (typeof sub !== "string") return state;
+      const stream = STREAM_BY_SUBTYPE[sub];
       if (!stream) return state; // unknown/absent subtype — idempotent
       const active = !sub.endsWith("_end");
       return finalize(state, { ...state.streams, [stream]: active }, now);
@@ -256,7 +259,7 @@ export interface ActivityTracker {
    * write back. No string building, no UI access, no allocation for ignored
    * events (applyActivityEvent returns the same reference → no Map write).
    */
-  onEvent(memberName: string, event: any): void;
+  onEvent(memberName: string, event: unknown): void;
   /** Current activity of one member (phase derived with staleness at read
    *  time). Undefined when the member has no tracked state yet. */
   getActivity(memberName: string, now?: number): MemberActivity | undefined;
@@ -281,13 +284,7 @@ export function createActivityTracker(): ActivityTracker {
 
   return {
     onEvent(memberName, event) {
-      if (
-        typeof event !== "object" ||
-        event === null ||
-        typeof event.type !== "string"
-      ) {
-        return;
-      }
+      if (!isMemberRpcEvent(event)) return;
       // P4: single clock read — lastDeltaAt stays same-source.
       const now = Date.now();
       const current = members.get(memberName) ?? createInitialState(now);

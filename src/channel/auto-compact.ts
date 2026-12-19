@@ -203,7 +203,7 @@ async function queryCompactionStateRpc(handle: MemberProcessHandle): Promise<boo
   try {
     const resp = await handle.sendCommandAndWait(
       { type: "get_state" },
-      (event: any) => event.type === "response" && event.command === "get_state",
+      (event) => event.type === "response" && event.command === "get_state",
       STATS_QUERY_TIMEOUT_MS
     );
     if (!resp || resp.success === false) return null;
@@ -255,7 +255,7 @@ export function createAutoCompactRuntime(
       try {
         const statsResp = await handle.sendCommandAndWait(
           { type: "get_session_stats" },
-          (event: any) => event.type === "response" && event.command === "get_session_stats",
+          (event) => event.type === "response" && event.command === "get_session_stats",
           STATS_QUERY_TIMEOUT_MS
         );
         const usage = statsResp?.data?.contextUsage;
@@ -311,7 +311,7 @@ export function createAutoCompactRuntime(
       try {
         const compactResp = await handle.sendCommandAndWait(
           { type: "compact" },
-          (event: any) => event.type === "response" && event.command === "compact",
+          (event) => event.type === "response" && event.command === "compact",
           cfg.timeoutMinutes * 60_000
         );
         if (!compactResp || compactResp.success === false) {

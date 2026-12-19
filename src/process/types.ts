@@ -5,6 +5,8 @@
  * member-process.ts 保留全部旧导出（再导出本文件符号）以兼容既有导入方。
  */
 
+import type { MemberRpcEvent, RpcResponse } from "./rpc-types";
+
 export type MemberStatus = "stopped" | "running" | "error";
 
 export interface MemberState {
@@ -31,12 +33,12 @@ export interface MemberProcessHandle {
   start(): Promise<void>;
   stop(): Promise<StopOutcome>;
   getState(): MemberState;
-  onEvent(handler: (event: any) => void): void;
+  onEvent(handler: (event: MemberRpcEvent) => void): void;
   sendCommand(command: object): void;
   /** Send a command and wait for a matching response event. */
   sendCommandAndWait(
     command: object,
-    matchFn: (event: any) => boolean,
+    matchFn: (event: MemberRpcEvent) => boolean,
     timeoutMs?: number
-  ): Promise<any>;
+  ): Promise<RpcResponse>;
 }

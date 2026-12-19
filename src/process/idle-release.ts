@@ -1,4 +1,5 @@
 import { unrefTimer } from "../shared/timers";
+import { isMemberRpcEvent } from "./rpc-types";
 import { safeCall, createWarn } from "../shared/fail-open";
 import { errorMessage } from "../shared/errors";
 import type { TeamSettings } from "../settings/settings";
@@ -91,7 +92,7 @@ export interface IdleReleaseService {
    * 之间若没有扫描，旧起点不会被清，扫描会立刻把刚干完活的成员释放掉。
    * 扫描时的盖章保留为兜底（成员启动后从不产生事件也能计时）。
    */
-  onMemberEvent(name: string, event: any): void;
+  onMemberEvent(name: string, event: unknown): void;
 }
 
 /** 退出码 0（正常收尾）或 143（128+SIGTERM 的 shell 约定）视为正常退出。 */
@@ -441,8 +442,8 @@ export function createIdleReleaseService(deps: IdleReleaseDeps): IdleReleaseServ
       timerHandle = null;
     },
 
-    onMemberEvent(name: string, event: any) {
-      if (!event || typeof event !== "object" || typeof event.type !== "string") return;
+    onMemberEvent(name: string, event: unknown) {
+      if (!isMemberRpcEvent(event)) return;
       const now = deps.now?.() ?? Date.now();
       // 两个权威的「回合结束」信号都盖章。`agent_end` 之后 pi 还会发
       // `agent_settled`（自动重试/压缩续跑均已结束），用它兼底更接近“真的闲了”。

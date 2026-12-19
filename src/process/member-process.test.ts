@@ -610,7 +610,7 @@ describe("createMemberProcess", () => {
 
       const result = await resultPromise;
       expect(result.success).toBe(true);
-      expect(result.data.messages).toHaveLength(1);
+      expect(result.data?.messages).toHaveLength(1);
     });
 
     it("rejects on oversized command", async () => {

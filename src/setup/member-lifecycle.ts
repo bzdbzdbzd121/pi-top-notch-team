@@ -1,4 +1,5 @@
 import { memberSessionDir as buildMemberSessionDirPath } from "../session/paths";
+import type { MemberRpcEvent } from "../process/rpc-types";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -52,7 +53,7 @@ export interface MemberLifecycleDeps {
   /** Auto-reply tracking: pending setTimeout refs for scheduled auto-replies. */
   pendingAutoReplies?: Map<string, NodeJS.Timeout>;
   /** Activity hook forwarded to the event handler (Member Inspector). Receives the full member RPC event. */
-  onMemberActivity?: (memberName: string, event: any) => void;
+  onMemberActivity?: (memberName: string, event: MemberRpcEvent) => void;
   /**
    * 阶段 2：主事件处理器之后的原始事件观察者（成员运行生命周期跟踪器）。
    * 刻意用第二个 `handle.onEvent` 而不是复用 onMemberActivity：后者在主处理器
@@ -61,7 +62,7 @@ export interface MemberLifecycleDeps {
    * 在前、观察者在后（member-process 按注册顺序逐个调用，单个抛错互相隔离）。
    * Absent = 不挂观察者（零行为变化）。
    */
-  onMemberRawEvent?: (memberName: string, event: any) => void;
+  onMemberRawEvent?: (memberName: string, event: MemberRpcEvent) => void;
   /**
    * Member process handles by name — forwarded to the event handler (Phase 1:
    * the get_state query after prompt rejections + the compaction_end flush
@@ -269,7 +270,7 @@ export async function getMemberLog(
 ): Promise<string> {
   const response = await handle.sendCommandAndWait(
     { type: "get_messages" },
-    (event: any) =>
+    (event) =>
       event.type === "response" && event.command === "get_messages"
   );
 
@@ -278,11 +279,11 @@ export async function getMemberLog(
   const messages = response?.data?.messages ?? [];
   const recent = messages.slice(-maxLines);
   return recent
-    .map((m: any) => {
+    .map((m) => {
       let content =
         typeof m.content === "string"
           ? m.content
-          : JSON.stringify(m.content);
+          : JSON.stringify(m.content) ?? "";
 
       // Truncate at character level (UTF-16 code units), reserving 3 chars for "..."
       if (content.length > effectiveMaxLen) {

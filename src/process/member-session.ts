@@ -1,4 +1,5 @@
 import { sessionsRoot as sessionsRootPath } from "../session/paths";
+import type { MemberRpcEvent } from "./rpc-types";
 import {
   existsSync,
   lstatSync,
@@ -288,7 +289,7 @@ export async function probeResumedSession(
   try {
     const response = await handle.sendCommandAndWait(
       { type: "get_state" },
-      (event: any) => event?.type === "response" && event?.command === "get_state",
+      (event: MemberRpcEvent) => event.type === "response" && event.command === "get_state",
       timeoutMs
     );
     const data = response?.data;
@@ -340,7 +341,7 @@ export async function queryMemberRuntimeState(
   try {
     const response = await handle.sendCommandAndWait(
       { type: "get_state" },
-      (event: any) => event?.type === "response" && event?.command === "get_state",
+      (event: MemberRpcEvent) => event.type === "response" && event.command === "get_state",
       timeoutMs
     );
     const data = response?.data;
