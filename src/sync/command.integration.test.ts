@@ -1809,8 +1809,15 @@ describe("阶段 2：/team sync 集成（真实 git，裸仓库做云端）", ()
       const isNetwork = args.includes("ls-remote") || args.includes("fetch");
       if (!isNetwork) return runGit(args, options);
       networkCalls += 1;
-      // 模拟真实网络窗口：命令在飞期间进度必须已经可见，而聊天区必须零新增行
-      if (networkCalls === 2) await new Promise((resolve) => setTimeout(resolve, 1_200));
+      // 模拟真实网络窗口：命令在飞期间进度必须已经可见，而聊天区必须零新增行。
+      // 等状态栏真正出现 ≥1s 的刷新（1s 定时器在满载 CI 上可能晚于固定 1.2s 延迟才执行），
+      // 避免用固定延时赌定时器调度。
+      if (networkCalls === 2) {
+        const deadline = Date.now() + 5_000;
+        while (Date.now() < deadline && !/（[1-9]\d*s）/.test(trace.current() ?? "")) {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+      }
       const result = await runGit(args, options);
       inFlight.push({
         call: args.join(" "),
@@ -1832,7 +1839,7 @@ describe("阶段 2：/team sync 集成（真实 git，裸仓库做云端）", ()
       expect(sample.status).toMatch(/（\d+s）/); // 秒数格式在位（真机递增性由 progress 单测的注入时钟覆盖）
       expect(sample.chatLines).toBe(0); // 在飞期间聊天区零新增行（唯一反馈通道 = 状态栏）
     }
-    // 延迟 1.2s 的那次网络调用时，秒数已推进到 ≥1s（时间戳差值 + 1s 刷新）
+    // 延迟等待后的那次网络调用时，秒数已推进到 ≥1s（时间戳差值 + 1s 刷新）
     const seconds = inFlight.map((s) => Number.parseInt(/（(\d+)s）/.exec(s.status ?? "")?.[1] ?? "0", 10));
     expect(Math.max(...seconds)).toBeGreaterThanOrEqual(1);
 
